@@ -298,7 +298,7 @@ describe("toc-engine", () => {
   });
 
   it("tags documentIndex across a 2-document source scope and preserves array order", () => {
-    const style = tocStyleOf({});
+    const style = tocStyleOf({ includeBookDocuments: true });
     const docA = buildMinimalDoc({
       id: "a",
       pageId: "pa",
@@ -672,6 +672,7 @@ describe("toc-engine", () => {
   it("attachTextAnchorsForToc anchors only the entries of the requested documentIndex (book seed)", () => {
     const style = tocStyleOf({
       createTextAnchors: true,
+      includeBookDocuments: true,
       entries: [{ sourceStyleName: "H1", level: 1, pageNumberPosition: "none" }],
     });
     const doc0 = buildMinimalDoc({
@@ -825,7 +826,7 @@ describe("toc-engine", () => {
     expect(f1Rects[0]!.absHeight).toBeCloseTo(sel0[0]!.height, 4);
   });
 
-  it("collectTocEntryLinkRects skips entries whose snapshot range no longer matches the edited story text", () => {
+  it("수동 편집된 TOC 스토리의 텍스트가 링크 rect와 아웃라인 제목에 반영된다", () => {
     const style = tocStyleOf({
       title: "",
       entries: [{ sourceStyleName: "H1", level: 1, pageNumberPosition: "after" }],
@@ -902,18 +903,30 @@ describe("toc-engine", () => {
       ),
     });
 
-    // 첫 항목을 편집하면 이후 오프셋이 밀려 두 항목 모두 스냅샷과 어긋난다.
+    // 첫 항목을 편집하면 이후 오프셋이 밀리지만 현재 스토리 블록 순서로 항목을 재대응해 링크를 유지한다.
     const editedFirst = editTocStoryText({ 0: "첫째" });
-    expect(collectTocEntryLinkRects(editedFirst, createAndLayoutDocEngine(editedFirst))).toEqual([]);
+    const editedFirstEngine = createAndLayoutDocEngine(editedFirst);
+    expect(collectTocEntryLinkRects(editedFirst, editedFirstEngine)).toHaveLength(2);
+    expect(
+      resolveTocOutlineNodes(editedFirst, gen!.tocInstance, editedFirstEngine).map((n) => n.title),
+    ).toEqual(["첫째", "둘째 장"]);
 
-    // 둘째 항목만 편집하면 첫 항목 링크는 유지된다.
+    // 둘째 항목만 편집해도 첫 항목과 둘째 항목 링크가 모두 유지되고 아웃라인 제목이 갱신된다.
     const editedSecond = editTocStoryText({ 4: "둘째" });
-    expect(collectTocEntryLinkRects(editedSecond, createAndLayoutDocEngine(editedSecond))).toHaveLength(1);
+    const editedSecondEngine = createAndLayoutDocEngine(editedSecond);
+    expect(collectTocEntryLinkRects(editedSecond, editedSecondEngine)).toHaveLength(2);
+    expect(
+      resolveTocOutlineNodes(editedSecond, gen!.tocInstance, editedSecondEngine).map((n) => n.title),
+    ).toEqual(["첫째 장", "둘째"]);
 
-    // 갱신하면 스냅샷이 현재 본문과 다시 일치한다.
+    // 명시적 갱신(TOC 업데이트) 시 스냅샷·스토리가 현재 문서 기준으로 재생성되어 수동 편집이 덮어써진다.
     const refreshed = generateOrUpdateToc(editedSecond, style.id, undefined, createAndLayoutDocEngine(editedSecond));
     expect(refreshed).not.toBeNull();
-    expect(collectTocEntryLinkRects(refreshed!.doc, createAndLayoutDocEngine(refreshed!.doc))).toHaveLength(2);
+    const refreshedEngine = createAndLayoutDocEngine(refreshed!.doc);
+    expect(collectTocEntryLinkRects(refreshed!.doc, refreshedEngine)).toHaveLength(2);
+    expect(
+      resolveTocOutlineNodes(refreshed!.doc, refreshed!.tocInstance, refreshedEngine).map((n) => n.title),
+    ).toEqual(["첫째 장", "둘째 장"]);
   });
 
   it("canonicalizeTocStyle omits defaults and strips legacy fields; upsertTocStylePure is immutable", () => {

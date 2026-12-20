@@ -97,7 +97,7 @@ try {
       columns: 6,
       gap: 3,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
       textStyle: { fontSize: 4 },
       pages: [
@@ -208,7 +208,7 @@ try {
   // ═══ rev 7 연속 공간 — canvas 렌더 모드 잉크 관통 (앱 기본 모드) ═══
   // renderMode='dom' 검증은 컬럼 DOM만 보므로, 앱 기본 canvas의 실제 비트맵
   // 잉크가 스팬 전폭(소유 면 경계 밖)까지 페인트되는지 픽셀로 단언한다.
-  // 주의: 픽스처의 소유 면 p2는 pageStart:'right' 스프레드의 row1(≈y 985px)에
+  // 주의: 픽스처의 소유 면 p2는 홀짝(page-number) 스프레드의 row1(≈y 985px)에
   // 있고 canvas fill은 오프스크린 스킵이므로 뷰포트를 세로로 확대해 가시권을
   // 확보한다 (position:fixed 문서는 scrollIntoView로 이동하지 않는다).
   await page.setViewportSize({ width: 1600, height: 1800 });
@@ -221,8 +221,7 @@ try {
     docEl.crossPageSpan = true;
     docEl.data = {
       id: 'render-doc-cv', width: 190, height: 260, columns: 6, gap: 3,
-      spreadPages: 2, pageStart: 'right',
-      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+      spreadPages: 2,      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
       textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
       stories: [{ id: 'cv-chain', textFrameIds: ['cv-span-text'], content: TEXT }],
       pages: [

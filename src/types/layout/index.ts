@@ -17,3 +17,4 @@ export * from "./cross-reference.type";
 export * from "./toc.type";
 export * from "./index-entry.type";
 export * from "./note.type";
+export * from "./book.type";

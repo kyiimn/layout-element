@@ -74,10 +74,10 @@ function pageData(pageNumber, width = 190) {
   };
 }
 
-async function scenario(page, docWidth, spread, pageStart) {
+async function scenario(page, docWidth, spread, slotMode) {
   const pages = [pageData(1), pageData(2), pageData(3), pageData(4)];
   const table = buildRowTable(
-    { width: docWidth, height: 100, spread, pageStart, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 } },
+    { width: docWidth, height: 100, spread, ...(slotMode === 'positional' && { slotMode }), paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 } },
     pages,
   );
   const expected = [...table.values()].map(e => ({
@@ -87,18 +87,18 @@ async function scenario(page, docWidth, spread, pageStart) {
     pos: e.pos,
     leftMm: e.leftMm,
   }));
-  const dom = await page.evaluate(async ({ pages, docWidth, spread, pageStart }) => {
+  const dom = await page.evaluate(async ({ pages, docWidth, spread, slotMode }) => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const docEl = document.createElement('x-layout-document');
     document.body.appendChild(docEl);
     docEl.data = {
-      id: `rowdoc-${spread}-${pageStart}`,
+      id: `rowdoc-${spread}-${slotMode}`,
       width: docWidth,
       height: 100,
       columns: 2,
       gap: 2,
       spreadPages: spread,
-      pageStart,
+      ...(slotMode === 'positional' && { slotMode }),
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontSize: 4 },
       pages,
@@ -115,7 +115,7 @@ async function scenario(page, docWidth, spread, pageStart) {
     }
     docEl.remove();
     return out;
-  }, { pages, docWidth, spread, pageStart });
+  }, { pages, docWidth, spread, slotMode });
   return { expected, dom };
 }
 
@@ -127,10 +127,10 @@ try {
   await page.goto(`${baseUrl}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-  for (const [spread, pageStart] of [[2, 'left'], [2, 'right'], [1, 'left'], [4, 'left']]) {
-    const { expected, dom } = await scenario(page, 190, spread, pageStart);
+  for (const [spread, slotMode] of [[2, 'page-number'], [1, 'page-number'], [4, 'page-number'], [2, 'positional']]) {
+    const { expected, dom } = await scenario(page, 190, spread, slotMode);
     const domById = new Map(dom.map(d => [d.id, d]));
-    const label = `spread=${spread} pageStart=${pageStart}`;
+    const label = `spread=${spread} slotMode=${slotMode}`;
     for (const exp of expected) {
       const actual = domById.get(exp.id);
       check(`${label} · ${exp.id} leftMm`, !!actual && Math.abs(actual.left - exp.leftMm) <= 1e-3, `dom=${actual?.left} table=${exp.leftMm}`);

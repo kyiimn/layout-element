@@ -101,7 +101,12 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
 
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null) continue;
-    const rawEntry = entry as { name?: unknown; continueAcrossStories?: unknown; continueAcrossPages?: unknown };
+    const rawEntry = entry as {
+      name?: unknown;
+      continueAcrossStories?: unknown;
+      continueAcrossPages?: unknown;
+      continueAcrossBook?: unknown;
+    };
     if (typeof rawEntry.name !== "string") continue;
     const name = rawEntry.name.trim();
     if (name.length === 0 || seen.has(name)) continue;
@@ -110,6 +115,7 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
       name,
       ...(typeof rawEntry.continueAcrossStories === "boolean" && { continueAcrossStories: rawEntry.continueAcrossStories }),
       ...(typeof rawEntry.continueAcrossPages === "boolean" && { continueAcrossPages: rawEntry.continueAcrossPages }),
+      ...(typeof rawEntry.continueAcrossBook === "boolean" && { continueAcrossBook: rawEntry.continueAcrossBook }),
     });
   }
 
@@ -456,8 +462,11 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
  * ```
  */
 export const normalizeDocumentData = (raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData => {
+  // slotMode는 omit-when-default — 'positional'만 보존하고 'page-number'는 방출하지 않는다.
+  const { slotMode: rawSlotMode, ...rawWithoutSlotMode } = raw;
+  const slotModeField = rawSlotMode === 'positional' ? ({ slotMode: 'positional' } as const) : {};
   const base: Required<Pick<DocumentData, "pages">> & DocumentData = raw.pages !== undefined
-    ? { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 }
+    ? { ...rawWithoutSlotMode, ...slotModeField, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 }
     : (() => {
         const legacyChildren = raw.children ?? [];
         const legacy = raw as DocumentData & {
@@ -465,7 +474,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
           columns?: number | number[]; gap?: number | number[];
         };
         return {
-          ...raw,
+          ...rawWithoutSlotMode,
+          ...slotModeField,
           pageStart: raw.pageStart ?? 'right',
           spreadPages: raw.spreadPages ?? 1,
           pages: [{

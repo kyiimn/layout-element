@@ -5,6 +5,7 @@ import {
   resolvePageSlotPosMap,
 } from "./master-resolver";
 import { resolvePageEffectiveNumbers } from "./page-order";
+import { pageSpreadRowOf } from "./cross-page-geometry";
 
 /** 면의 제본선 기준 방향. 'single'은 단면(좌/우), 'left'는 왼면(Verso), 'right'는 오른면(Recto). */
 export type FacingSide = "single" | "left" | "right";
@@ -203,11 +204,10 @@ export const resolveMasterSlotMarginsForTarget = (
 export const resolveInsertedPageSlotPos = (params: {
   pages: ReadonlyArray<PageData>;
   spreadPages: number;
-  pageStart: "left" | "right";
   activePageId: string | null;
   requestedPageNumber?: number;
 }): { effectivePageNumber: number; slotPos: number; facingSide: FacingSide } => {
-  const { pages, spreadPages, pageStart, activePageId, requestedPageNumber } = params;
+  const { pages, spreadPages, activePageId, requestedPageNumber } = params;
   const spread = Math.max(1, Math.floor(spreadPages));
   const items: Array<{ id: string; pageNumber?: number }> = pages.map((p, idx) => ({
     id: p.id ?? `__existing_${idx}`,
@@ -245,8 +245,7 @@ export const resolveInsertedPageSlotPos = (params: {
   const nextEffective = resolvePageEffectiveNumbers(nextItems);
   const effectivePageNumber = nextEffective[insertAt] ?? 1;
 
-  const lead = pageStart === "left" ? 0 : spread - 1;
-  const slotPos = (lead + effectivePageNumber - 1) % spread;
+  const slotPos = pageSpreadRowOf(effectivePageNumber, spread).pos;
   const facingSide = resolveFacingSide(spread, slotPos);
 
   return { effectivePageNumber, slotPos, facingSide };
@@ -299,7 +298,7 @@ export const applyMarginsAndBleedFromSlot = (page: PageData, slot: PageData): Pa
 };
 
 /**
- * 문서 구조 변경(페이지 추가/삭제/재정렬/면번호) 또는 문서 설정 변경(`spreadPages`/`pageStart`) 후
+ * 문서 구조 변경(페이지 추가/삭제/재정렬/면번호) 또는 문서 설정 변경(`spreadPages`/`slotMode`) 후
  * 모든 페이지의 여백·도련을 인디자인 표준 대칭 규칙에 맞게 동기화한다.
  */
 export const syncDocumentSpreadMargins = (
@@ -316,9 +315,9 @@ export const syncDocumentSpreadMargins = (
 
   const prevSpread = Math.max(1, Math.floor(prevDoc.spreadPages ?? 1));
   const nextSpread = Math.max(1, Math.floor(nextDoc.spreadPages ?? 1));
-  const prevStart = prevDoc.pageStart ?? "right";
-  const nextStart = nextDoc.pageStart ?? "right";
-  const docLayoutChanged = prevSpread !== nextSpread || prevStart !== nextStart;
+  // 폐기된 pageStart 대신 슬롯 모드 전환을 레이아웃 변경으로 판정한다.
+  const docLayoutChanged =
+    prevSpread !== nextSpread || prevDoc.slotMode !== nextDoc.slotMode;
   const syncDocumentToggle = options?.syncDocumentToggleToPages !== false;
 
   const prevSlotMap = resolvePageSlotPosMap(prevDoc);

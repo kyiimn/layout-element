@@ -76,3 +76,8 @@ export * from "./note-numbering";
 export * from "./footnote-layout";
 export * from "./endnote-sync";
 export * from "./note-reference-remap";
+export * from "./book-normalize";
+export * from "./book-numbering";
+export * from "./book-sync";
+export * from "./list-numbering";
+export * from "./book-process";

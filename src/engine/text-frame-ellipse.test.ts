@@ -308,7 +308,7 @@ describe('TextFrameEngine — 타원 오버플로 및 걸침 프레임 변환 �
       width: 100,
       height: 100,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       columns: 1,
       gap: 0,
       paragraphStyle: { lineGap: 1.25 },

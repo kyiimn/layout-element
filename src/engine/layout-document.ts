@@ -420,7 +420,6 @@ export const createDocumentSkeleton = (structData: PageStructData): DocumentSkel
     ...(normalizedStyleName !== undefined && { styleName: normalizedStyleName }),
     ...(structData.paragraphStyle && { paragraphStyle: structData.paragraphStyle }),
     ...(structData.textStyle && { textStyle: structData.textStyle }),
-    pageStart: "right",
     spreadPages: 1,
     pages: [page],
   };

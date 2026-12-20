@@ -250,7 +250,9 @@ const resolveVariableToken = (item: VariableToken, ctx: PageVariableContext): Te
       ? ctx.pageNumber
       : item.variable === 'pageCount'
         ? ctx.pageCount
-        : ctx.sectionName;
+        : item.variable === 'chapterNumber'
+          ? (ctx.chapterNumber ?? '')
+          : ctx.sectionName;
   return {
     ...item,
     content: toVariableDisplay(resolved),
@@ -291,6 +293,8 @@ export const canonicalizeVariablePlaceholder = (
       return '##';
     case 'sectionName':
       return '§';
+    case 'chapterNumber':
+      return '¶';
     case 'dataField':
       return fieldName ? `${DATA_FIELD_PLACEHOLDER_OPEN}${fieldName}${DATA_FIELD_PLACEHOLDER_CLOSE}` : '';
   }
@@ -313,6 +317,8 @@ export const resolveVariableContextValue = (
       return ctx.pageCount;
     case 'sectionName':
       return ctx.sectionName;
+    case 'chapterNumber':
+      return ctx.chapterNumber ?? '';
     case 'dataField':
       return undefined;
   }
@@ -349,7 +355,7 @@ export const resolvePageSlotPosMap = (doc: DocumentData): Map<string, number> =>
       width: doc.width,
       height: doc.height,
       spread: doc.spreadPages ?? 1,
-      pageStart: doc.pageStart ?? "right",
+      ...(doc.slotMode !== undefined && { slotMode: doc.slotMode }),
     },
     pages,
   );

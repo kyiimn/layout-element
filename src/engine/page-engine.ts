@@ -265,6 +265,7 @@ export class PageEngine {
       prevCtx?.pageNumber !== variableContext.pageNumber ||
       prevCtx?.pageCount !== variableContext.pageCount ||
       prevCtx?.sectionName !== variableContext.sectionName ||
+      prevCtx?.chapterNumber !== variableContext.chapterNumber ||
       !dataRecordsEqual(prevCtx?.dataRecord, variableContext.dataRecord);
 
     if (!projChanged && !ctxChanged) return false;

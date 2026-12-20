@@ -3,6 +3,7 @@
  */
 
 import type { DocumentData } from "./document.type";
+import type { BookDocumentScope } from "./book.type";
 
 export type TocPageNumberPosition = "after" | "before" | "none";
 
@@ -75,6 +76,10 @@ export type TocGeneratedEntry = {
   pageIndex: number;
   /** 목차 스토리 content 평문 기준 항목 텍스트 구간 [start, end) (하이퍼링크 rect용). */
   textRange: { start: number; end: number };
+  /** 북 소속 시 문서 ID. omit-when-undefined. */
+  documentId?: string;
+  /** 북 소속 시 문서 순번(0-based). 단일 문서(index 0)는 생략된다. */
+  documentIndex?: number;
 };
 
 export type TocInstanceData = {
@@ -89,7 +94,7 @@ export type TocInstanceData = {
 };
 
 /** `EditManager.generateToc`/`saveTocStyleAndGenerateToc`의 배치 옵션. */
-export type TocGenerateOptions = { placement?: "auto" | "place-gun" };
+export type TocGenerateOptions = { placement?: "auto" | "place-gun"; bookScope?: BookDocumentScope };
 
 /** 해석 함수 (단일 소스 — 레거시 필드 읽기는 여기만). */
 export const resolveTocEntryStyle = (

@@ -3361,7 +3361,7 @@ export class LayoutFrameElement extends HTMLElement {
       width: engine.data.width,
       height: engine.data.height,
       spread: engine.data.spreadPages,
-      pageStart: engine.data.pageStart,
+      ...(engine.data.slotMode !== undefined && { slotMode: engine.data.slotMode }),
       paragraphStyle: engine.data.paragraphStyle ?? {},
       textStyle: engine.data.textStyle ?? {},
     };

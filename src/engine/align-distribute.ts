@@ -1485,7 +1485,7 @@ const buildAlignDistributeDocument = (
     width: doc.width,
     height: doc.height,
     spread: doc.spreadPages ?? 1,
-    pageStart: doc.pageStart,
+    ...(doc.slotMode !== undefined && { slotMode: doc.slotMode }),
     paragraphStyle: doc.paragraphStyle,
     textStyle: doc.textStyle,
   };
@@ -1500,11 +1500,21 @@ const buildAlignDistributeDocument = (
   let containerRefRect: AlignRect | undefined;
   if (reference === 'spread') {
     const firstUnit = units[0];
-    const page = pages[firstUnit.ownerPageIndex ?? -1];
+    const ownerPageIndex = firstUnit.ownerPageIndex ?? -1;
+    const page = pages[ownerPageIndex];
     if (page) {
-      const pageNumber = typeof page.pageNumber === 'number' && page.pageNumber > 0
-        ? page.pageNumber
-        : (firstUnit.ownerPageIndex ?? 0) + 1;
+      let rowEntryPageNumber: number | undefined;
+      for (const entry of table.values()) {
+        if (entry.pageIndex === ownerPageIndex) {
+          rowEntryPageNumber = entry.pageNumber;
+          break;
+        }
+      }
+      const pageNumber =
+        rowEntryPageNumber ??
+        (typeof page.pageNumber === 'number' && page.pageNumber > 0
+          ? page.pageNumber
+          : ownerPageIndex + 1);
       const rowPages = rowPagesOf(table, pageNumber);
       if (rowPages.length > 0) {
         const first = rowPages[0]!;

@@ -11,6 +11,7 @@ import {
   isTocPdfInteractive,
   resolveTocEntryStyle,
   resolveTocNumberedParagraphs,
+  type BookData,
   type DocumentData,
   type FrameData,
   type PageData,
@@ -22,6 +23,7 @@ import {
   type TocGeneratedEntry,
   type TocInstanceData,
   type TocNumberedParagraphs,
+  type TocPageNumberPosition,
   type TocStyleDefinition,
 } from "../types";
 import { fnv1aHex } from "./id-hash";
@@ -33,6 +35,7 @@ import {
   extractPlainParagraphText,
   splitInlineContentIntoBlocks,
 } from "./document-walker";
+import { resolveBookNumbering } from "./book-numbering";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { resolveParagraphListMarkerTexts } from "./paragraph-list-marker";
 
@@ -40,6 +43,12 @@ import { resolveParagraphListMarkerTexts } from "./paragraph-list-marker";
 export type TocSourceDocument = {
   doc: DocumentData;
   documentEngine?: DocumentEngine;
+  /** 북 소속 시 문서 ID. 단일 문서면 생략. */
+  documentId?: string;
+  /** 북 번호 계산 결과의 포맷 페이지 번호 배열. 생략 시 단일 문서 resolvePageEffectiveNumbers 폴백. */
+  formattedPageNumbers?: readonly string[];
+  /** 북 번호 계산 결과의 수치 페이지 번호 배열. */
+  effectivePageNumbers?: readonly number[];
 };
 
 /** 목차 소스 범위 — 수집 순서 = 배열 순서(북에서는 북 순서). */
@@ -50,12 +59,51 @@ export const toTocSourceScope = (
   documentEngine?: DocumentEngine,
 ): TocSourceScope => [{ doc, ...(documentEngine !== undefined && { documentEngine }) }];
 
+/**
+ * 북 매니페스트와 문서 맵으로 북 TOC 소스 범위를 구성한다.
+ * 각 소스 문서에 `resolveBookNumbering` 산출 페이지 번호와 `documentId`를 주입한다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param enginesById - 문서 ID → 레이아웃 엔진 맵 (선택)
+ * @returns 북 순서 TOC 소스 범위
+ * @throws 없음
+ */
+export const buildBookTocScope = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): TocSourceScope => {
+  const numbering = resolveBookNumbering(book, docsById);
+  const scope: TocSourceDocument[] = [];
+  for (let i = 0; i < book.documents.length; i++) {
+    const entry = book.documents[i];
+    if (entry === undefined) continue;
+    const doc = docsById.get(entry.id);
+    if (doc === undefined) continue;
+    const num = numbering.documents[i];
+    const engine = enginesById?.get(entry.id);
+    scope.push({
+      doc,
+      documentId: entry.id,
+      ...(engine !== undefined && { documentEngine: engine }),
+      ...(num !== undefined && {
+        formattedPageNumbers: num.formattedPageNumbers,
+        effectivePageNumbers: num.effectivePageNumbers,
+      }),
+    });
+  }
+  return scope;
+};
+
 export type CollectedTocEntry = {
   text: string;
   pageNumber: string;
   pageIndex: number;
   /** 소스 범위 내 문서 순번(단일 문서 0) — 북 확장에서 문서 식별에 사용. */
   documentIndex: number;
+  /** 북 소속 시 문서 ID. 단일 문서면 생략. */
+  documentId?: string;
   level: number;
   mapping: TocEntryMapping;
   frameId?: string;
@@ -187,8 +235,10 @@ export const collectTocEntries = (
   const includeHidden = tocStyle.includeHidden === true;
   const numberedParagraphs = resolveTocNumberedParagraphs(tocStyle);
   const collected: CollectedTocEntry[] = [];
+  const scanDocumentCount =
+    tocStyle.includeBookDocuments === true && scope.length > 0 ? scope.length : 1;
 
-  for (let documentIndex = 0; documentIndex < scope.length; documentIndex++) {
+  for (let documentIndex = 0; documentIndex < scanDocumentCount; documentIndex++) {
     const source = scope[documentIndex];
     if (source === undefined) continue;
     const doc = source.doc;
@@ -196,9 +246,12 @@ export const collectTocEntries = (
     const pages = doc.pages ?? [];
     if (pages.length === 0) continue;
 
-    const effectiveNumbers = resolvePageEffectiveNumbers(
-      pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
-    );
+    const effectiveNumbers = source.effectivePageNumbers !== undefined
+      ? [...source.effectivePageNumbers]
+      : resolvePageEffectiveNumbers(
+          pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+        );
+    const formattedPages = source.formattedPageNumbers;
 
     const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index", "endnote"]);
 
@@ -247,6 +300,7 @@ export const collectTocEntries = (
           pageNumber: placement.pageNumber,
           pageIndex: placement.pageIndex,
           documentIndex,
+          ...(source.documentId !== undefined && { documentId: source.documentId }),
           level: mapping.level,
           mapping,
           ...(ctx.frameId !== undefined && { frameId: ctx.frameId }),
@@ -265,7 +319,10 @@ export const collectTocEntries = (
       for (const { textFrame } of framePairs) {
         const tfId = textFrame.id;
         const story = tfId ? storyByFrameId.get(tfId) : undefined;
-        const pageNumberOf = (idx: number): string => String(effectiveNumbers[idx] ?? idx + 1);
+        const pageNumberOf = (idx: number): string =>
+          formattedPages !== undefined
+            ? (formattedPages[idx] ?? String(effectiveNumbers[idx] ?? idx + 1))
+            : String(effectiveNumbers[idx] ?? idx + 1);
 
         if (story) {
           const sKey = story.id ?? (story.textFrameIds ?? []).join("|");
@@ -280,7 +337,11 @@ export const collectTocEntries = (
             resolvePlacement: (bIdx) => {
               const loc = resolveParagraphLocationInDocument(doc, documentEngine, tfId, story.id, bIdx);
               const pageIndex = loc?.pageIndex ?? pageIdx;
-              return { pageIndex, pageNumber: loc?.pageNumber ?? pageNumberOf(pageIndex) };
+              const fallback = loc?.pageNumber ?? String(effectiveNumbers[pageIndex] ?? pageIndex + 1);
+              return {
+                pageIndex,
+                pageNumber: formattedPages !== undefined ? (formattedPages[pageIndex] ?? fallback) : fallback,
+              };
             },
           });
           continue;
@@ -384,6 +445,12 @@ export const buildTocStoryPayload = (
   }
 
   const numberedParagraphs = resolveTocNumberedParagraphs(tocStyle);
+  const scannedSourceCount =
+    tocStyle.includeBookDocuments === true && scope.length > 0 ? scope.length : 1;
+  const scannedSources = scope.slice(0, scannedSourceCount);
+  const includesBookIdentity = scannedSources.some(
+    (s) => s.documentId !== undefined || s.formattedPageNumbers !== undefined,
+  );
   const hashSeed = JSON.stringify({
     title: tocStyle.title,
     titleStyleName: tocStyle.titleStyleName,
@@ -394,6 +461,10 @@ export const buildTocStoryPayload = (
       return {
         text: e.text,
         pageNumber: e.pageNumber,
+        ...(includesBookIdentity && {
+          documentId: e.documentId ?? null,
+          documentIndex: e.documentIndex,
+        }),
         level: e.level,
         pos: e.mapping.pageNumberPosition ?? "after",
         between: e.mapping.betweenEntryAndNumber ?? NORMAL_TAB_CHAR,
@@ -403,6 +474,12 @@ export const buildTocStoryPayload = (
         sortAlpha: e.mapping.sortAlphabetically === true,
         ...(entryStyle?.type === "sameAsSource" && { sameStyle: true }),
       };
+    }),
+    ...(includesBookIdentity && {
+      documents: scannedSources.map((s) => ({
+        id: s.documentId ?? null,
+        pages: s.formattedPageNumbers ?? null,
+      })),
     }),
     ...(numberedParagraphs === "includeNumbersOnly" && { numbersOnly: true }),
     ...(tocStyle.runIn === true && { runIn: true }),
@@ -524,6 +601,34 @@ export const attachTextAnchorsForToc = (
   return { doc: nextDoc, entries: updatedEntries };
 };
 
+/**
+ * 북 소스 범위의 각 문서에 해당 `documentIndex` 앵커를 분산 삽입한다.
+ *
+ * @param scope - TOC 소스 범위 (북 순서)
+ * @param entries - 수집된 목차 항목
+ * @returns 변경된 문서의 `documentIndex → DocumentData` 맵과 갱신된 항목
+ * @throws 없음
+ */
+export const attachTextAnchorsForBookToc = (
+  scope: TocSourceScope,
+  entries: CollectedTocEntry[],
+): { documents: Map<number, DocumentData>; entries: CollectedTocEntry[] } => {
+  let currentEntries = entries;
+  const documents = new Map<number, DocumentData>();
+  for (let documentIndex = 0; documentIndex < scope.length; documentIndex++) {
+    const source = scope[documentIndex];
+    if (source === undefined) continue;
+    const needsAnchor = currentEntries.some(
+      (e) => e.documentIndex === documentIndex && e.targetAnchorId === undefined,
+    );
+    if (!needsAnchor) continue;
+    const anchored = attachTextAnchorsForToc(source.doc, currentEntries, documentIndex);
+    currentEntries = anchored.entries;
+    if (anchored.doc !== source.doc) documents.set(documentIndex, anchored.doc);
+  }
+  return { documents, entries: currentEntries };
+};
+
 /** 수집 결과 + 스토리로부터 인스턴스 스냅샷(`generatedEntries`·`bookmarks`)을 만든다. */
 const createTocInstance = (
   base: TocInstanceData,
@@ -536,11 +641,14 @@ const createTocInstance = (
     const entry = payload.entries[i];
     const range = payload.entryTextRanges[i];
     if (entry === undefined || range === undefined) continue;
+    const includeDocumentFields = entry.documentId !== undefined || entry.documentIndex !== 0;
     generatedEntries.push({
       text: entry.text,
       level: entry.level,
       pageIndex: entry.pageIndex,
       textRange: { start: range.start, end: range.end },
+      ...(entry.documentId !== undefined && { documentId: entry.documentId }),
+      ...(includeDocumentFields && { documentIndex: entry.documentIndex }),
     });
   }
   return {
@@ -669,6 +777,243 @@ export const refreshTocInstances = (
   return refreshedCount > 0 ? { doc: working, refreshedCount } : null;
 };
 
+const upsertTocStory = (
+  doc: DocumentData,
+  storyId: string,
+  payload: ReturnType<typeof buildTocStoryPayload>,
+  nextInstances: TocInstanceData[],
+): DocumentData => {
+  const storyExists = (doc.stories ?? []).some((s) => s.id === storyId);
+  if (storyExists) {
+    return {
+      ...doc,
+      stories: (doc.stories ?? []).map((s) =>
+        s.id === storyId
+          ? { ...s, role: "toc" as const, content: payload.content, paragraphs: payload.paragraphs }
+          : s,
+      ),
+      tocInstances: nextInstances,
+    };
+  }
+  const createdStory: StoryData = {
+    id: storyId,
+    role: "toc",
+    textFrameIds: [],
+    content: payload.content,
+    paragraphs: payload.paragraphs,
+  };
+  return {
+    ...doc,
+    stories: [...(doc.stories ?? []), createdStory],
+    tocInstances: nextInstances,
+  };
+};
+
+const regenerateTocInstanceWithScope = (
+  doc: DocumentData,
+  instance: TocInstanceData,
+  tocStyle: TocStyleDefinition,
+  scope: TocSourceScope,
+): { doc: DocumentData; tocInstance: TocInstanceData } | null => {
+  const payload = buildTocStoryPayload(scope, tocStyle);
+  const tocInstance = createTocInstance(
+    instance,
+    payload,
+    instance.storyId,
+    tocStyle.createPdfBookmarks !== false,
+  );
+  const nextInstances = (doc.tocInstances ?? []).map((inst) =>
+    inst.id === instance.id ? tocInstance : inst,
+  );
+  return {
+    doc: upsertTocStory(doc, instance.storyId, payload, nextInstances),
+    tocInstance,
+  };
+};
+
+/**
+ * 북 전체 문서의 TOC 인스턴스를 갱신한다.
+ *
+ * `includeBookDocuments === true`인 스타일은 북 전체 문서를 스코프로, 아니면 해당 문서만
+ * 스코프로 재생성한다. `createTextAnchors === true`이면 앵커를 각 소스 문서에 분산 삽입한다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param enginesById - 문서 ID → 레이아웃 엔진 맵 (선택)
+ * @returns 변경된 문서 ID → 새 문서 데이터 맵
+ * @throws 없음
+ */
+export const refreshBookTocInstances = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): Map<string, DocumentData> => {
+  const working = new Map<string, DocumentData>(docsById);
+  const changed = new Map<string, DocumentData>();
+  const recordChange = (docId: string, doc: DocumentData): void => {
+    working.set(docId, doc);
+    changed.set(docId, doc);
+  };
+
+  for (const entry of book.documents) {
+    const startDoc = working.get(entry.id);
+    if (startDoc === undefined) continue;
+    const instanceIds = (startDoc.tocInstances ?? []).map((instance) => instance.id);
+    let doc = startDoc;
+    let docChanged = false;
+    const engine = enginesById?.get(entry.id);
+    const isBookScope = book.documents.length > 0;
+
+    for (const instanceId of instanceIds) {
+      const currentDoc = doc;
+      const instance = currentDoc.tocInstances?.find((i) => i.id === instanceId);
+      if (instance === undefined) continue;
+      const tocStyle = currentDoc.tocStyles?.find((s) => s.id === instance.tocStyleId);
+      if (tocStyle === undefined) continue;
+
+      const useBookScope = tocStyle.includeBookDocuments === true && isBookScope;
+      let scope: TocSourceScope = useBookScope
+        ? buildBookTocScope(book, working, enginesById)
+        : toTocSourceScope(currentDoc, engine);
+
+      let activeDoc = currentDoc;
+      if (tocStyle.createTextAnchors === true) {
+        const baseEntries = collectTocEntries(scope, tocStyle);
+        const anchored = attachTextAnchorsForBookToc(scope, baseEntries);
+        for (const [documentIndex, anchoredDoc] of anchored.documents) {
+          const source = scope[documentIndex];
+          if (source === undefined) continue;
+          if (source.documentId === undefined || source.documentId === entry.id) {
+            activeDoc = anchoredDoc;
+          } else {
+            recordChange(source.documentId, anchoredDoc);
+          }
+        }
+        if (useBookScope) {
+          if (activeDoc !== currentDoc) working.set(entry.id, activeDoc);
+          scope = buildBookTocScope(book, working, enginesById);
+        } else {
+          scope = toTocSourceScope(activeDoc, engine);
+        }
+      }
+
+      const res = regenerateTocInstanceWithScope(activeDoc, instance, tocStyle, scope);
+      if (res === null) continue;
+      doc = res.doc;
+      docChanged = true;
+      working.set(entry.id, doc);
+    }
+
+    if (docChanged) recordChange(entry.id, doc);
+  }
+
+  return changed;
+};
+
+/**
+ * 북 스코프 TOC를 생성하거나 기존 인스턴스를 제자리 갱신한다.
+ *
+ * `includeBookDocuments === true`이면 북 전체 문서를 스코프로, 아니면 대상 문서만
+ * 스코프로 사용한다. `createTextAnchors === true`이면 앵커를 각 소스 문서에 분산 삽입한다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param tocStyleId - TOC 스타일 ID
+ * @param targetDocumentId - TOC 인스턴스를 소유할 문서 ID
+ * @param targetStoryOrFrameId - 생성 스토리에 연결할 대상 스토리/프레임 ID (선택)
+ * @param enginesById - 문서 ID → 레이아웃 엔진 맵 (선택)
+ * @returns 변경된 문서 맵·인스턴스·생성 스토리 (스타일/문서 없으면 null). `documents`는 변경되지 않은 문서를 포함한 전체 working 맵이다 (`refreshBookTocInstances`는 변경분만 반환).
+ * @throws 없음
+ */
+export const generateOrUpdateBookToc = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  tocStyleId: string,
+  targetDocumentId: string,
+  targetStoryOrFrameId?: string,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): { documents: Map<string, DocumentData>; tocInstance: TocInstanceData; createdStory?: StoryData } | null => {
+  const working = new Map<string, DocumentData>(docsById);
+  const targetDoc0 = working.get(targetDocumentId);
+  if (targetDoc0 === undefined) return null;
+  const tocStyle = targetDoc0.tocStyles?.find((s) => s.id === tocStyleId);
+  if (tocStyle === undefined) return null;
+
+  const useBookScope = tocStyle.includeBookDocuments === true && book.documents.length > 0;
+  let scope: TocSourceScope = useBookScope
+    ? buildBookTocScope(book, working, enginesById)
+    : toTocSourceScope(targetDoc0, enginesById?.get(targetDocumentId));
+
+  let targetDoc = targetDoc0;
+  if (tocStyle.createTextAnchors === true) {
+    const baseEntries = collectTocEntries(scope, tocStyle);
+    const anchored = attachTextAnchorsForBookToc(scope, baseEntries);
+    for (const [documentIndex, anchoredDoc] of anchored.documents) {
+      const source = scope[documentIndex];
+      if (source === undefined) continue;
+      if (source.documentId === undefined || source.documentId === targetDocumentId) {
+        targetDoc = anchoredDoc;
+      } else {
+        working.set(source.documentId, anchoredDoc);
+      }
+    }
+    working.set(targetDocumentId, targetDoc);
+    scope = useBookScope
+      ? buildBookTocScope(book, working, enginesById)
+      : toTocSourceScope(targetDoc, enginesById?.get(targetDocumentId));
+  }
+
+  const payload = buildTocStoryPayload(scope, tocStyle);
+  const existingInstance =
+    tocStyle.replaceExisting !== false
+      ? targetDoc.tocInstances?.find((inst) => inst.tocStyleId === tocStyleId)
+      : undefined;
+
+  if (existingInstance !== undefined) {
+    const tocInstance = createTocInstance(
+      existingInstance,
+      payload,
+      existingInstance.storyId,
+      tocStyle.createPdfBookmarks !== false,
+    );
+    const nextInstances = (targetDoc.tocInstances ?? []).map((inst) =>
+      inst.id === existingInstance.id ? tocInstance : inst,
+    );
+    const nextDoc = upsertTocStory(targetDoc, existingInstance.storyId, payload, nextInstances);
+    working.set(targetDocumentId, nextDoc);
+    return { documents: working, tocInstance };
+  }
+
+  const existingStoryIds = new Set((targetDoc.stories ?? []).map((st) => st.id));
+  let storyId = `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}`)}`;
+  let serial = 1;
+  while (existingStoryIds.has(storyId)) {
+    storyId = `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}:${serial}`)}`;
+    serial++;
+  }
+  const instanceId = `toc-${fnv1aHex(`${tocStyleId}:${storyId}`)}`;
+  const createdStory: StoryData = {
+    id: storyId,
+    role: "toc",
+    textFrameIds: targetStoryOrFrameId ? [targetStoryOrFrameId] : [],
+    content: payload.content,
+    paragraphs: payload.paragraphs,
+  };
+  const tocInstance = createTocInstance(
+    { id: instanceId, tocStyleId, storyId, sourceHash: payload.sourceHash },
+    payload,
+    storyId,
+    tocStyle.createPdfBookmarks !== false,
+  );
+  const nextDoc: DocumentData = {
+    ...targetDoc,
+    stories: [...(targetDoc.stories ?? []), createdStory],
+    tocInstances: [...(targetDoc.tocInstances ?? []), tocInstance],
+  };
+  working.set(targetDocumentId, nextDoc);
+  return { documents: working, tocInstance, createdStory };
+};
+
 /** Place Gun 배치가 필요한지(배치된 인스턴스가 아직 없는지) 판정한다. */
 export const needsTocPlacement = (doc: DocumentData, tocStyleId: string): boolean => {
   const tocStyle = doc.tocStyles?.find((s) => s.id === tocStyleId);
@@ -690,15 +1035,29 @@ export const findTocInstanceForFrame = (
   return undefined;
 };
 
+export type TocOutlineNode = {
+  title: string;
+  level: number;
+  pageIndex: number;
+  documentId?: string;
+  documentIndex?: number;
+};
+
 /** PDF 북마크 노드(스냅샷 우선, 레거시 폴백) — pdf-gen이 레벨 트리를 만들기 전 단일 소스. */
 export const resolveTocOutlineNodes = (
   doc: DocumentData,
   instance: TocInstanceData,
   documentEngine?: DocumentEngine,
-): { title: string; level: number; pageIndex: number }[] => {
+): TocOutlineNode[] => {
   if (!isTocPdfInteractive(doc, instance)) return [];
   if (instance.generatedEntries !== undefined) {
-    return instance.generatedEntries.map((g) => ({ title: g.text, level: g.level, pageIndex: g.pageIndex }));
+    return resolveEffectiveTocEntries(doc, instance).map((entry) => ({
+      title: entry.text,
+      level: entry.level,
+      pageIndex: entry.pageIndex,
+      ...(entry.documentId !== undefined && { documentId: entry.documentId }),
+      ...(entry.documentIndex !== undefined && { documentIndex: entry.documentIndex }),
+    }));
   }
   const style = doc.tocStyles?.find((s) => s.id === instance.tocStyleId);
   if (style === undefined) return [];
@@ -706,6 +1065,8 @@ export const resolveTocOutlineNodes = (
     title: e.text,
     level: e.level,
     pageIndex: e.pageIndex,
+    ...(e.documentId !== undefined && { documentId: e.documentId }),
+    ...(e.documentIndex !== 0 && { documentIndex: e.documentIndex }),
   }));
 };
 
@@ -713,16 +1074,184 @@ export type TocEntryLinkRect = {
   sourcePageIndex: number;
   rects: CrossRefLinkRect["rects"];
   targetPageIndex: number;
+  /** 북 소속 항목의 대상 문서 ID. omit-when-undefined. */
+  targetDocumentId?: string;
 };
 
 /** 스토리 content의 평문 — 스냅샷 `textRange`가 현재 본문을 가리키는지 검증한다. */
 const plainTextOfStoryContent = (content: StoryData["content"]): string =>
   extractPlainParagraphText(typeof content === "string" ? [content] : (content ?? []));
 
+/** 목차 스토리의 현재 표시 내용을 반영한 유효 항목(수동 편집 반영). */
+export type EffectiveTocEntry = {
+  text: string;
+  level: number;
+  pageIndex: number;
+  /** 현재 스토리 평문 기준 항목 제목 구간. 해석 불가 시 생략(링크 미생성). */
+  textRange?: { start: number; end: number };
+  documentId?: string;
+  documentIndex?: number;
+};
+
+type StoryBlockRange = { start: number; end: number; text: string };
+
+const collectStoryBlockRanges = (content: StoryData["content"]): StoryBlockRange[] => {
+  const blocks = splitInlineContentIntoBlocks(content);
+  const out: StoryBlockRange[] = [];
+  let cursor = 0;
+  for (const block of blocks) {
+    const text = extractPlainParagraphText(block);
+    out.push({ start: cursor, end: cursor + text.length, text });
+    cursor += text.length + 1;
+  }
+  return out;
+};
+
 /**
- * 목차 항목 하이퍼링크 rect를 엔진 단일 소스로 산출한다(스냅샷 `textRange` → `collectRangeHits`).
- * 갱신 없이 목차 텍스트를 수동 편집해 스냅샷 구간이 현재 본문과 어긋난 항목은
- * 잘못된 위치의 링크 대신 내보내지 않는다.
+ * 항목 블록 평문에서 제목(페이지 번호 제외) 구간을 분리한다.
+ *
+ * TOC 스타일의 `pageNumberPosition`·`betweenEntryAndNumber`를 사용해 `after`는 마지막
+ * 구분자 이후를 페이지 번호로, `before`는 첫 구분자 이전을 페이지 번호로 본다.
+ */
+const resolveHeadingInText = (
+  text: string,
+  position: TocPageNumberPosition,
+  between: string,
+): { text: string; start: number; end: number } | null => {
+  let start = 0;
+  let end = text.length;
+  if (position === "after" && between.length > 0) {
+    const idx = text.lastIndexOf(between);
+    if (idx >= 0) end = idx;
+  } else if (position === "before" && between.length > 0) {
+    const idx = text.indexOf(between);
+    if (idx >= 0) start = idx + between.length;
+  }
+  const sliced = text.slice(start, end);
+  const trimmed = sliced.trim();
+  if (trimmed.length === 0) return null;
+  const lead = sliced.length - sliced.trimStart().length;
+  return { text: trimmed, start: start + lead, end: start + lead + trimmed.length };
+};
+
+/**
+ * TOC 인스턴스의 스냅샷 항목에 현재 TOC 스토리(수동 편집 포함)를 반영한 유효 항목을 산출한다.
+ *
+ * - 스냅샷 `textRange` 구간이 현재 평문과 일치하면(미편집·스타일만 편집) 스냅샷을 그대로 사용한다.
+ * - 텍스트가 편집되어 구간이 어긋나면 현재 스토리 블록(문단) 순서로 항목을 대응시키고,
+ *   TOC 스타일의 페이지 번호 위치·구분자로 제목 구간을 재산출한다(런인 모드는 항목 구분자로 분할).
+ * - 해석 실패 항목은 스냅샷 텍스트를 유지하되 `textRange`를 생략해 링크를 만들지 않는다.
+ *
+ * @param doc - 문서 데이터
+ * @param instance - TOC 인스턴스(스냅샷 포함)
+ * @returns 현재 스토리 내용을 반영한 유효 항목 목록
+ * @throws 없음
+ */
+export const resolveEffectiveTocEntries = (
+  doc: DocumentData,
+  instance: TocInstanceData,
+): EffectiveTocEntry[] => {
+  const generated = instance.generatedEntries;
+  if (generated === undefined || generated.length === 0) return [];
+  const snapshotEntries: EffectiveTocEntry[] = generated.map((ge) => ({
+    text: ge.text,
+    level: ge.level,
+    pageIndex: ge.pageIndex,
+    textRange: { ...ge.textRange },
+    ...(ge.documentId !== undefined && { documentId: ge.documentId }),
+    ...(ge.documentIndex !== undefined && { documentIndex: ge.documentIndex }),
+  }));
+  const story = (doc.stories ?? []).find((s) => s.id === instance.storyId);
+  if (story === undefined) return snapshotEntries;
+  const storyPlainText = plainTextOfStoryContent(story.content);
+  const blocks = collectStoryBlockRanges(story.content);
+  const tocStyle = doc.tocStyles?.find((s) => s.id === instance.tocStyleId);
+  const titleBlocks =
+    tocStyle !== undefined
+      ? tocStyle.title.length > 0
+        ? 1
+        : 0
+      : blocks.length > generated.length
+        ? blocks.length - generated.length
+        : 0;
+  const mappingForLevel = (level: number): TocEntryMapping | undefined =>
+    tocStyle?.entries.find((entry) => entry.level === level);
+
+  let runInSegments: { start: number; end: number; text: string }[] | null = null;
+  if (tocStyle?.runIn === true) {
+    const entryBlock = blocks[titleBlocks];
+    if (entryBlock !== undefined) {
+      const segments: { start: number; end: number; text: string }[] = [];
+      let cursor = 0;
+      let valid = true;
+      for (let i = 0; i < generated.length; i++) {
+        if (i === generated.length - 1) {
+          segments.push({
+            start: entryBlock.start + cursor,
+            end: entryBlock.end,
+            text: entryBlock.text.slice(cursor),
+          });
+        } else {
+          const sepIdx = entryBlock.text.indexOf(RUN_IN_ENTRY_SEPARATOR, cursor);
+          if (sepIdx < 0) {
+            valid = false;
+            break;
+          }
+          segments.push({
+            start: entryBlock.start + cursor,
+            end: entryBlock.start + sepIdx,
+            text: entryBlock.text.slice(cursor, sepIdx),
+          });
+          cursor = sepIdx + RUN_IN_ENTRY_SEPARATOR.length;
+        }
+      }
+      if (valid) runInSegments = segments;
+    }
+  }
+
+  return generated.map((ge, index): EffectiveTocEntry => {
+    const base = snapshotEntries[index]!;
+    const range = ge.textRange;
+    if (storyPlainText.slice(range.start, range.end) === ge.text) return base;
+    const mapping = mappingForLevel(ge.level);
+    const position = mapping?.pageNumberPosition ?? "after";
+    const between = mapping?.betweenEntryAndNumber ?? NORMAL_TAB_CHAR;
+
+    if (runInSegments !== null) {
+      const segment = runInSegments[index];
+      if (segment !== undefined) {
+        const heading = resolveHeadingInText(segment.text, position, between);
+        if (heading !== null) {
+          return {
+            ...base,
+            text: heading.text,
+            textRange: { start: segment.start + heading.start, end: segment.start + heading.end },
+          };
+        }
+      }
+      const { textRange: _omitRange, ...withoutRange } = base;
+      return withoutRange;
+    }
+
+    const block = blocks[titleBlocks + index];
+    if (block !== undefined) {
+      const heading = resolveHeadingInText(block.text, position, between);
+      if (heading !== null) {
+        return {
+          ...base,
+          text: heading.text,
+          textRange: { start: block.start + heading.start, end: block.start + heading.end },
+        };
+      }
+    }
+    const { textRange: _omitRange, ...withoutRange } = base;
+    return withoutRange;
+  });
+};
+
+/**
+ * 목차 항목 하이퍼링크 rect를 엔진 단일 소스로 산출한다(유효 항목 구간 → `collectRangeHits`).
+ * 수동 편집된 TOC 스토리도 `resolveEffectiveTocEntries`가 현재 텍스트 구간을 재산출해 링크를 유지한다.
  */
 export const collectTocEntryLinkRects = (
   doc: DocumentData,
@@ -731,16 +1260,23 @@ export const collectTocEntryLinkRects = (
   const out: TocEntryLinkRect[] = [];
   for (const inst of doc.tocInstances ?? []) {
     if (!isTocPdfInteractive(doc, inst)) continue;
-    const generatedEntries = inst.generatedEntries;
-    if (generatedEntries === undefined || generatedEntries.length === 0) continue;
+    const entries = resolveEffectiveTocEntries(doc, inst);
+    if (entries.length === 0) continue;
     const story = (doc.stories ?? []).find((s) => s.id === inst.storyId);
     if (story === undefined) continue;
     const storyPlainText = plainTextOfStoryContent(story.content);
-    for (const ge of generatedEntries) {
-      if (storyPlainText.slice(ge.textRange.start, ge.textRange.end) !== ge.text) continue;
-      const hits = collectRangeHits(doc, documentEngine, story.id, undefined, ge.textRange.start, ge.textRange.end);
+    for (const entry of entries) {
+      const range = entry.textRange;
+      if (range === undefined) continue;
+      if (range.start < 0 || range.end > storyPlainText.length || range.end <= range.start) continue;
+      const hits = collectRangeHits(doc, documentEngine, story.id, undefined, range.start, range.end);
       for (const [sourcePageIndex, rects] of collectHitRectGroups(hits)) {
-        out.push({ sourcePageIndex, rects, targetPageIndex: ge.pageIndex });
+        out.push({
+          sourcePageIndex,
+          rects,
+          targetPageIndex: entry.pageIndex,
+          ...(entry.documentId !== undefined && { targetDocumentId: entry.documentId }),
+        });
       }
     }
   }

@@ -71,8 +71,7 @@ function buildDoc(pages, storyText, textFrameIds) {
   const docData = {
     id: 'thread-doc', pages,
     width: 190, height: 260, columns: 6, gap: 3,
-    spreadPages: 2, pageStart: 'right',
-    paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+    spreadPages: 2,    paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
     textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
     stories: [{ id: 'chain', textFrameIds, content: storyText }],
   };

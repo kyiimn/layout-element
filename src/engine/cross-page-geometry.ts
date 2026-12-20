@@ -42,7 +42,8 @@ export type RowTableDocMeta = {
   width: number;
   height: number;
   spread?: number;
-  pageStart?: 'left' | 'right';
+  /** 슬롯 단일 소스 선택. 기본 `'page-number'`(유효 번호 홀짝), `'positional'`은 배열 인덱스=위치. */
+  slotMode?: 'page-number' | 'positional';
   /** 라인 높이 정합용 — `PageEngine.effectiveParagraphStyle`과 동일 병합 규칙으로 소비된다. */
   paragraphStyle?: ParagraphStyle;
   /** 라인 높이 정합용 — `PageEngine.effectiveTextStyle`과 동일 병합 규칙으로 소비된다. */
@@ -107,17 +108,33 @@ const createGridCalculator = (
 
 /**
  * 페이지 번호를 스프레드 행/슬롯 좌표로 환산한다.
- * `buildRowTable`과 각주 spread 번호 재시작 그룹 계산이 공유하는 단일 공식이다.
+ *
+ * `buildRowTable`과 각주 spread 번호 재시작 그룹 계산이 공유하는 문서·북의 단일
+ * 공식이다(인디자인 대조: 홀수=우/recto, 짝수=좌/verso, 1페이지=첫 행 우측 끝).
  */
 export function pageSpreadRowOf(
   pageNumber: number,
   spread: number,
-  pageStart: "left" | "right" | undefined,
 ): { row: number; pos: number } {
-  const sp = Math.max(1, Math.floor(spread));
-  const lead = (pageStart ?? "right") === "left" ? 0 : sp - 1;
-  const shifted = lead + Math.max(1, Math.floor(pageNumber)) - 1;
+  const sp = Number.isFinite(spread) ? Math.max(1, Math.floor(spread)) : 1;
+  const pn = Number.isFinite(pageNumber) ? Math.max(1, Math.floor(pageNumber)) : 1;
+  const shifted = sp - 1 + pn - 1;
   return { row: Math.floor(shifted / sp), pos: shifted % sp };
+}
+
+/**
+ * 배열 인덱스(0-based)를 스프레드 행/슬롯 좌표로 환산한다.
+ *
+ * 마스터 슬롯·위치 투영의 단일 공식이다(슬롯0=첫 위치=좌, …). 구 'left' 시작의
+ * 위치 매핑과 동일하다(페이지 번호가 순차일 때 인덱스 = 번호-1).
+ */
+export function positionalRowOf(
+  index: number,
+  spread: number,
+): { row: number; pos: number } {
+  const sp = Number.isFinite(spread) ? Math.max(1, Math.floor(spread)) : 1;
+  const i = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
+  return { row: Math.floor(i / sp), pos: i % sp };
 }
 
 /**
@@ -144,7 +161,10 @@ export function buildRowTable(
 
   const slots = pages.map((pageData, pageIndex) => {
     const num = effectiveNumbers[pageIndex]!;
-    const point = pageSpreadRowOf(num, spread, docMeta.pageStart);
+    const point =
+      docMeta.slotMode === 'positional'
+        ? positionalRowOf(pageIndex, spread)
+        : pageSpreadRowOf(num, spread);
     return {
       pageData,
       pageIndex,

@@ -64,7 +64,7 @@ try {
     document.body.appendChild(docEl);
     docEl.crossPageSpan = true;
     docEl.data = {
-      id: 'vp-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: 2, pageStart: 'left',
+      id: 'vp-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: 2, slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 }, pages,
     };
     await docEl.render();

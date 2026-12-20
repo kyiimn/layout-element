@@ -186,12 +186,12 @@ try {
     docEl.data = {
       width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      pageStart: 'left', spreadPages: 4,
+      slotMode: 'positional', spreadPages: 4,
       pages: [mkPage('q1', 0, '가'), mkPage('q2', 0, '나')],
     };
     await sleep(200);
-    out.spreadKept = docEl.pageStart === 'left' && docEl.spreadPages === 4
-      && docEl.data.pageStart === 'left' && docEl.data.spreadPages === 4;
+    out.spreadKept = docEl.spreadPages === 4 && docEl.data.spreadPages === 4
+      && docEl.data.slotMode === 'positional';
     // 생략 시 기본값은 fresh 요소에서 확인 (setter는 생략 필드 유지가 규약)
     docEl.remove();
     const docEl2 = document.createElement('x-layout-document');
@@ -203,7 +203,8 @@ try {
     };
     await sleep(200);
     out.spreadDefaults = docEl2.pageStart === 'right' && docEl2.spreadPages === 1
-      && docEl2.data.pageStart === 'right' && docEl2.data.spreadPages === 1;
+      && docEl2.data.pageStart === 'right' && docEl2.data.spreadPages === 1
+      && docEl2.data.slotMode === undefined;
     docEl2.remove();
 
     // (i) pageNumber 슬롯 그리드 배치 + 건너뜀 공간 확보
@@ -212,7 +213,7 @@ try {
     docEl.data = {
       width: 190, height: 100, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      spreadPages: 2, pageStart: 'right',
+      spreadPages: 2,
       pages: [
         { ...mkPage('o1', 0, '가'), pageNumber: 5 },
         { ...mkPage('o2', 0, '나'), pageNumber: 1 },
@@ -220,7 +221,7 @@ try {
       ],
     };
     await sleep(300);
-    // 펼침면 오프셋 배치 (spread=2, pageStart 'right' → lead 1). 행 사이
+    // 펼침면 오프셋 배치 (spread=2, 홀짝 슬롯). 행 사이
     // 간격(gapMm)만큼 top이 누적 이동한다:
     // 행 0=[o2 단독, 앵커=right → left 190, top 0], 행 1=[o3 → left 0,
     // top 100+gap], 행 2=[o1(번호 5, linear 5 → pos 1) → left 190,
@@ -240,13 +241,13 @@ try {
     out.gapDetail = `o2=${out.grid.o2} o3=${out.grid.o3} o1=${out.grid.o1} doc=${out.grid.docW}x${out.grid.docH}`;
     out.extractOrderOk = (docEl.data.pages ?? []).map(p => p.id).join(',') === 'o2,o3,o1';
 
-    // (i-2) verso 시작 배치 (spread=2, pageStart 'left' → lead 0):
+    // (i-2) positional 배치 (spread=2, slotMode 'positional' → 인덱스=위치):
     // 1페이지가 첫 슬롯을 채우고 행이 가득 차게 이어진다 —
     // 행 0=[v1 left 0, v2 left 190, top 0], 행 1=[v3, v4 top 100+gap].
     docEl.data = {
       width: 190, height: 100, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      spreadPages: 2, pageStart: 'left',
+      spreadPages: 2, slotMode: 'positional',
       pages: [
         { ...mkPage('v1', 0, '가'), pageNumber: 1 },
         { ...mkPage('v2', 0, '나'), pageNumber: 2 },
@@ -280,12 +281,12 @@ try {
   check('F. appendChildData 문서 기준값 보충', r.appendDefaults === true, r.appendDefaultsDetail);
   check('G. 페이지 번호 자동 부여 (1,2)', r.autoNumbered === true);
   check('G. 호스트 지정 번호 보존 (99)', r.hostNumberKept === true);
-  check('I. pageNumber 슬롯 그리드 배치 (spread 2, pageStart right)', r.orderOk === true, r.gapDetail);
-  check('I. verso 시작 배치 (spread 2, pageStart left)', r.leftOrderOk === true, r.leftOrderDetail);
+  check('I. pageNumber 슬롯 그리드 배치 (spread 2, 홀짝 기본)', r.orderOk === true, r.gapDetail);
+  check('I. positional 배치 (spread 2, slotMode positional)', r.leftOrderOk === true, r.leftOrderDetail);
   check(`I. 건너뜀 행 공간 확보 (docH ${300 + SPREAD_ROW_GAP_MM * 2} = 3행+간격)`, r.gapOk === true, r.gapDetail);
   check('I. extractData 순서 추종', r.extractOrderOk === true);
-  check('H. 읽기 방향·펼침면 지정값 왕복 (left/4)', r.spreadKept === true);
-  check('H. 생략 시 기본값 (right/1)', r.spreadDefaults === true);
+  check('H. 슬롯모드·펼침면 지정값 왕복 (positional/4)', r.spreadKept === true);
+  check('H. 생략 시 기본값 (pageStart right/1, slotMode 미방출)', r.spreadDefaults === true);
 
   await browser.close();
 } finally {

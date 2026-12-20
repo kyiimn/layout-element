@@ -1324,10 +1324,10 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 
 **행·슬롯 배치 공식** (`LayoutDocumentElement._layoutPageOrder`와 100% 일치 — `verify-row-table.mjs`가 드리프트를 단언):
 
-- `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread − 1`.
-- 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
+- `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = spread − 1` — 좌/우 슬롯 단일 소스는 페이지 번호 홀짝이다(§30 `pageSpreadRowOf`, 인디자인 대조: 1페이지=첫 행 우측 끝).
+- 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread` — `pageSpreadRowOf(pageNumber, spread)`와 동일. `docMeta.slotMode === 'positional'`이면 배열 인덱스가 위치를 정한다(`positionalRowOf`, §30).
 - 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
-- `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)` — **물리 행-로컬 좌측(무갭)**. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
+- `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)` — **물리 행-로컬 좌측(무갭)**. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — 홀짝 recto 시작의 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
 - **뷰/물리 분리**: `_layoutPageOrder`의 DOM `colStarts`는 pages 모드에서 인접 면 사이에 bleed 거터를 더해 **뷰** 좌표가 되고, `buildRowTable`의 `leftMm`은 무갭 **물리**다. 변환은 `buildRowGutters`(행별 `RowGutters`)·`viewXToPhysicalX`·`physicalXToViewX`·`pageViewLeftMm`이 담당하며, 편집 브리지(px↔mm)와 편집기 스팬 렌더(`resolveCrossPage(gutters?)`, `DocumentEngine.viewGutterEnabled` — DOM 호스트만 `true`)만 뷰를 소비한다. 저장 데이터·인코더·`crossPagePrintSnippets`·`pdf-gen`은 무갭 물리 유지.
 - **선행 빈 행 비소비**: 첫 행(`lastRow === -1`)은 `skipped = 0`으로 계산한다 — `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)`. 따라서 `pageNumber`가 1보다 큰 단일 면(예: 3면 → `pageNumber: 3`)도 선행 갭만큼 아래로 밀리지 않고 문서 상단(top 0)에 놓인다. `pageNumber`가 없는 문서는 `rowOfSlot(1) = 0`이라 기존 배치가 변하지 않는다. (구현: `LayoutDocumentElement._layoutPageOrder` — JSDoc과 코드의 단일 계약.)
 
@@ -2839,13 +2839,29 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   `entryStyleName` 읽기만 유지(쓰기 금지).
 - **Run-in**: `runIn: true`는 제목 뒤 `\n` 개행 후 모든 항목을 한 문단으로 이어 쓴다(`; ` 구분자).
   문단 스타일은 첫 항목의 Entry Style(U-1).
-- **링크 rect 단일 경로**: `collectTocEntryLinkRects`가 스냅샷 `textRange`를
-  `collectRangeHits` + `collectHitRectGroups`(cross-ref-engine 공용)로 프레임 로컬
-  rect로 변환한다. 프레임 전체 rect 근사 금지. 갱신 없이 목차 텍스트를 수동 편집해
-  스냅샷 구간이 현재 스토리 평문과 어긋난 항목(`storyPlainText.slice(start, end) !== text`)은
-  잘못된 위치의 링크 대신 내보내지 않는다 — 목차를 갱신하면 다시 일치한다.
+- **링크 rect·아웃라인 유효 항목(수동 편집 반영)**: `resolveEffectiveTocEntries`가
+  스냅샷 `textRange` 구간이 현재 스토리 평문과 일치하면 스냅샷을 그대로 사용하고(미편집·스타일만
+  편집), 텍스트가 수동 편집되어 어긋나면 현재 스토리 블록(문단) 순서와 TOC 스타일의 페이지 번호
+  위치·구분자로 제목 구간을 재산출한다(런인 모드는 항목 구분자로 분할). `collectTocEntryLinkRects`는
+  유효 항목 구간을 `collectRangeHits` + `collectHitRectGroups`(cross-ref-engine 공용)로 프레임
+  로컬 rect로 변환하고, `resolveTocOutlineNodes`도 유효 항목 제목을 사용한다 — 생성 후 TOC를 직접
+  편집한 텍스트·스타일이 본문·링크·아웃라인 PDF에 동일하게 반영된다. 명시적 TOC 업데이트
+  (`refreshTocInstances`/`generateOrUpdateToc`)만 현재 문서 기준으로 스토리·스냅샷을 재생성해
+  수동 편집을 덮어쓴다. 해석 불가 항목은 잘못된 링크 대신 링크를 생략한다.
 - **텍스트 앵커**: `attachTextAnchorsForToc(doc, entries, documentIndex)`는 소스 범위에서
   `documentIndex`가 일치하는 항목의 원본 문단에만 `ta-toc-*` 앵커를 삽입한다(북 확장 §9의 심).
 - **해시 안정**: `sourceHash` 시드는 레거시 키·값을 유지하고 비기본값 신규 필드만
   추가 키로 기록한다(`JSON.stringify`의 `undefined` 속성 생략에 의존) — 업그레이드
   후에도 기존 인스턴스의 해시가 변하지 않아 오탐 out-of-date를 막는다.
+
+## 30. 펼침면 슬롯 단일 소스 (Spread Slot Single-Source — 엔진 계약, 2026-12-20)
+
+> 설계서: `docs/SPREAD_SLOT_SINGLE_SOURCE_DESIGN.md` (단일 소스). 이 절은 엔진 계약 요약이다.
+
+- **두 단일 소스** — 각 객체의 슬롯은 정확히 하나의 소스에서 유도한다:
+  - **문서·북 페이지** → 페이지 유효 번호의 **홀짝** (`pageSpreadRowOf(pageNumber, spread)`): 홀수=우(recto), 짝수=좌(verso), 1페이지=첫 행 우측 끝(lead = spread − 1). 인디자인과 동일(어도비 헬프: "Odd-numbered pages always appear on the right").
+  - **마스터 슬롯·위치 투영** → **배열 인덱스(0-based)** (`positionalRowOf(index, spread)`): 슬롯0=좌. `buildRowTable`의 `docMeta.slotMode === 'positional'`.
+- **`slotMode`** (`DocumentData.slotMode?: 'page-number' | 'positional'`, omit-when-default `'page-number'`): 렌더 전용 마킹. `'positional'`은 마스터 편집 뷰 투영(`buildMasterEditViewData`)과 위치 테스트 픽스처만 소유 — 저장 문서에는 기록되지 않는다(normalize가 `'positional'`만 보존). `DocumentEngine`·DOM `_layoutPageOrder`·`buildRowTable`·`resolveCrossPage`는 모두 이 두 함수만 호출한다(lead 공식 3중복 제거).
+- **`pageStart` 폐기**: `@deprecated` — 어떤 슬롯 계산도 읽지 않는다. 직렬화 호환(byte-identity)을 위해 normalize·`extractData`/`_rawData`·getter로 round-trip만 보존. 공유 DTO `PageSetPropsOp.pageStart`(packages/dto, Tier 1)도 deprecated 패스스루로 유지.
+- **북 전역 번호 주입**: `generateBookPdf`는 문서를 추출하기 전 각 페이지에 북 전역 유효 번호(`resolveBookNumbering.effectivePageNumbers`)를 `pageNumber`로 주입한다(인디자인 북 재페이지네이션). 전역 짝수(verso) 시작 문서가 좌측 슬롯부터 행을 채우고, `#9` 자동 빈 페이지 병합(짝수→다음 문서 첫 행 좌측, 홀수→이전 문서 마지막 행 우측)과 정합한다.
+- **UI**: 문서 규격 다이얼로그의 좌/우 시작 선택기 제거(인디자인처럼 시작 면은 페이지 번호로 표현). 검증: `src/engine/spread-slot.test.ts`.

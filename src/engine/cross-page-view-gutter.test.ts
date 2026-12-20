@@ -55,7 +55,7 @@ const pageOf = (
  */
 const rowOf = (pages: readonly PageData[]) => {
   const table = buildRowTable(
-    { width: 100, height: 200, spread: 2, pageStart: 'left', paragraphStyle: {}, textStyle: {} },
+    { width: 100, height: 200, spread: 2, slotMode: 'positional', paragraphStyle: {}, textStyle: {} },
     [...pages],
   );
   const owner = table.get(1)!;
@@ -100,14 +100,15 @@ describe('buildRowGutters', () => {
   });
 
   it('비인접 슬롯(pos 차이 > 1) → 거터 0', () => {
+    // page-number 모드(spread 3): 2번·4번은 같은 row 1의 pos 0·pos 2 — 비인접.
     const table = buildRowTable(
-      { width: 100, height: 200, spread: 3, pageStart: 'left', paragraphStyle: {}, textStyle: {} },
+      { width: 100, height: 200, spread: 3, paragraphStyle: {}, textStyle: {} },
       [
-        pageOf('p1', 1, { bleedRight: 3 }),
-        pageOf('p3', 3, { bleedLeft: 2 }),
+        pageOf('p2', 2, { bleedRight: 3 }),
+        pageOf('p4', 4, { bleedLeft: 2 }),
       ],
     );
-    const row = rowPagesOf(table, 1);
+    const row = rowPagesOf(table, 2);
     expect(row.length).toBe(2);
     const gutters = buildRowGutters(row, 'pages');
     expect(gutters.pair).toEqual([0]);
@@ -179,7 +180,7 @@ describe('viewXToPhysicalX / physicalXToViewX / pageViewLeftMm', () => {
 
   it('3면 누적 거터 — cum 합산', () => {
     const table = buildRowTable(
-      { width: 100, height: 200, spread: 3, pageStart: 'left', paragraphStyle: {}, textStyle: {} },
+      { width: 100, height: 200, spread: 3, slotMode: 'positional', paragraphStyle: {}, textStyle: {} },
       [
         pageOf('p1', 1, { bleedRight: 2 }),
         pageOf('p2', 2, { bleedRight: 2, bleedLeft: 2 }),
@@ -213,7 +214,7 @@ describe('resolveCrossPage gutters', () => {
     pageOf('p1', 1, { bleedRight: 3 }),
     pageOf('p2', 2, { bleedLeft: 2 }),
   ];
-  const docMeta = { width: 100, height: 200, spread: 2, pageStart: 'left' as const, paragraphStyle: {}, textStyle: {} };
+  const docMeta = { width: 100, height: 200, spread: 2, slotMode: 'positional' as const, paragraphStyle: {}, textStyle: {} };
   const frame = (): FrameData => ({
     type: 'frame',
     left: 0,
@@ -272,7 +273,7 @@ describe('DocumentEngine.viewGutterEnabled', () => {
     paragraphStyle: {},
     textStyle: {},
     spreadPages: 2,
-    pageStart: 'left',
+    slotMode: 'positional',
   });
 
   const commit = (engine: DocumentEngine, data: DocumentData): void => {
@@ -409,7 +410,7 @@ describe('DocumentEngine foreignOverlays 뷰 거터 dx', () => {
     paragraphStyle: {},
     textStyle: {},
     spreadPages: 2,
-    pageStart: 'left',
+    slotMode: 'positional',
   });
 
   const commit = (engine: DocumentEngine, data: DocumentData): void => {

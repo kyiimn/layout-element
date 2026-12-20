@@ -8,6 +8,7 @@
 
 import {
   DEFAULT_CROSS_REF_FORMATS,
+  type BookData,
   type CrossReferenceBuildingBlock,
   type CrossReferenceData,
   type CrossReferenceFormatData,
@@ -21,6 +22,7 @@ import {
   type TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
+import { resolveBookNumbering } from "./book-numbering";
 import { FrameEngine } from "./frame-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import {
@@ -44,9 +46,29 @@ export type ResolvedParagraphLocation = {
   paraNum: string;
   paraText: string;
   styleName?: string;
+  /** 북 컨텍스트의 챕터 번호 문자열 (단일 문서 기본값 '1'). omit-when-undefined. */
+  chapterNumber?: string;
 };
 
-export type CrossReferenceStatus = "ok" | "outOfDate" | "unresolved";
+export type CrossReferenceStatus = "ok" | "outOfDate" | "unresolved" | "targetDocMissing";
+
+export type BookCrossRefDocEntry = {
+  documentId: string;
+  documentIndex: number;
+  doc: DocumentData;
+  engine?: DocumentEngine;
+  formattedPageNumbers: readonly string[];
+  effectivePageNumbers: readonly number[];
+  effectiveSections: readonly string[];
+  formattedChapterNumber: string;
+};
+
+export type BookCrossRefContext = {
+  /** 현재 평가 중인 소스 문서의 ID */
+  sourceDocumentId: string;
+  /** documentId → 북 문서 엔트리 맵 */
+  documentsById: ReadonlyMap<string, BookCrossRefDocEntry>;
+};
 
 export type EvaluatedCrossReference = {
   status: CrossReferenceStatus;
@@ -297,6 +319,9 @@ const evaluateBuildingBlock = (
     case "sectionName":
       content = targetLoc.sectionName;
       break;
+    case "chapterNum":
+      content = targetLoc.chapterNumber ?? "1";
+      break;
   }
   return {
     content,
@@ -304,35 +329,83 @@ const evaluateBuildingBlock = (
   };
 };
 
+const resolveLocationInDocument = (
+  doc: DocumentData,
+  xref: CrossReferenceData,
+  engine?: DocumentEngine,
+): ResolvedParagraphLocation | undefined =>
+  xref.destinationType === "textAnchor"
+    ? xref.targetAnchorId !== undefined
+      ? resolveTextAnchorLocationInDocument(doc, engine, xref.targetAnchorId)
+      : undefined
+    : resolveParagraphLocationInDocument(
+        doc,
+        engine,
+        xref.targetFrameId,
+        xref.targetStoryId,
+        xref.targetParagraphIndex ?? 0,
+      );
+
+const applyBookNumberingToLocation = (
+  loc: ResolvedParagraphLocation,
+  entry: BookCrossRefDocEntry,
+): ResolvedParagraphLocation => ({
+  ...loc,
+  pageNumber: entry.formattedPageNumbers[loc.pageIndex] ?? loc.pageNumber,
+  sectionName: entry.effectiveSections[loc.pageIndex] ?? loc.sectionName,
+  chapterNumber: entry.formattedChapterNumber,
+});
+
 /**
- * 단일 상호 참조(`CrossReferenceData`)를 평가해 상태(`ok` / `outOfDate` / `unresolved`)와
- * 생성된 인라인 런을 반환한다.
+ * 상호 참조(`CrossReferenceData`)를 평가해 상태(`ok` / `outOfDate` / `unresolved` /
+ * `targetDocMissing`)와 생성된 인라인 런을 반환한다.
+ *
+ * `bookContext`를 전달하면 타 문서 참조(`targetDocumentId`)를 대상 문서 엔트리에서
+ * 해석하고, 동일 문서 참조도 북 번호 결과(`formattedPageNumbers`·`formattedChapterNumber`)를
+ * 사용한다. 미전달 시 기존 단일 문서 경로와 100% 동일하다.
+ *
+ * @param doc - 소스 문서
+ * @param xref - 평가할 상호 참조
+ * @param engine - 소스 문서 엔진 (선택)
+ * @param bookContext - 북 상호 참조 컨텍스트 (선택)
+ * @returns 평가 상태·텍스트·런·대상 위치
+ * @throws 없음
  */
 export const evaluateCrossReference = (
   doc: DocumentData,
   xref: CrossReferenceData,
   engine?: DocumentEngine,
+  bookContext?: BookCrossRefContext,
 ): EvaluatedCrossReference => {
   const format = resolveFormatById(doc, xref.formatId);
   if (!format) {
     return { status: "unresolved", text: xref.lastResolvedText, runs: [] };
   }
 
-  const targetLoc =
-    xref.destinationType === "textAnchor"
-      ? xref.targetAnchorId !== undefined
-        ? resolveTextAnchorLocationInDocument(doc, engine, xref.targetAnchorId)
-        : undefined
-      : resolveParagraphLocationInDocument(
-          doc,
-          engine,
-          xref.targetFrameId,
-          xref.targetStoryId,
-          xref.targetParagraphIndex ?? 0,
-        );
+  const targetDocId = xref.targetDocumentId;
+  const isExternal =
+    targetDocId !== undefined && targetDocId !== bookContext?.sourceDocumentId;
 
-  if (!targetLoc) {
-    return { status: "unresolved", text: xref.lastResolvedText, runs: [] };
+  let targetLoc: ResolvedParagraphLocation | undefined;
+  if (isExternal && targetDocId !== undefined) {
+    const targetEntry = bookContext?.documentsById.get(targetDocId);
+    if (targetEntry === undefined) {
+      return { status: "targetDocMissing", text: xref.lastResolvedText, runs: [] };
+    }
+    const baseLoc = resolveLocationInDocument(targetEntry.doc, xref, targetEntry.engine);
+    if (!baseLoc) {
+      return { status: "unresolved", text: xref.lastResolvedText, runs: [] };
+    }
+    targetLoc = applyBookNumberingToLocation(baseLoc, targetEntry);
+  } else {
+    targetLoc = resolveLocationInDocument(doc, xref, engine);
+    if (!targetLoc) {
+      return { status: "unresolved", text: xref.lastResolvedText, runs: [] };
+    }
+    const sourceEntry = bookContext?.documentsById.get(bookContext.sourceDocumentId);
+    if (sourceEntry !== undefined) {
+      targetLoc = applyBookNumberingToLocation(targetLoc, sourceEntry);
+    }
   }
 
   const runs = format.buildingBlocks
@@ -546,6 +619,7 @@ const mapDocumentContents = (
 export const updateAllCrossReferences = (
   doc: DocumentData,
   engine?: DocumentEngine,
+  bookContext?: BookCrossRefContext,
 ): DocumentData => {
   if (!doc.crossReferences || doc.crossReferences.length === 0) return doc;
 
@@ -553,7 +627,7 @@ export const updateAllCrossReferences = (
   let anyRefMetaChanged = false;
 
   const nextRefs: CrossReferenceData[] = doc.crossReferences.map((xref) => {
-    const ev = evaluateCrossReference(doc, xref, engine);
+    const ev = evaluateCrossReference(doc, xref, engine, bookContext);
     resolvedById.set(xref.id, ev);
     if (ev.status === "unresolved" || !ev.target) return xref;
     if (
@@ -784,6 +858,8 @@ export type CrossRefLinkRect = {
   sourcePageIndex: number;
   rects: { absLeft: number; absTop: number; absWidth: number; absHeight: number }[];
   targetPageIndex: number;
+  /** 타 문서 대상 참조 시 대상 문서 ID. omit-when-undefined. */
+  targetDocumentId?: string;
 };
 
 export type CrossReferenceHighlightToken =
@@ -963,20 +1039,93 @@ export const collectHitRectGroups = (
 export const collectCrossReferenceLinkRects = (
   doc: DocumentData,
   engine: DocumentEngine,
+  bookContext?: BookCrossRefContext,
 ): CrossRefLinkRect[] => {
   const xrefs = doc.crossReferences;
   if (!xrefs || xrefs.length === 0) return [];
   const out: CrossRefLinkRect[] = [];
   for (const xref of xrefs) {
-    const ev = evaluateCrossReference(doc, xref, engine);
-    if (ev.status === "unresolved" || !ev.target) continue;
+    const ev = evaluateCrossReference(doc, xref, engine, bookContext);
+    if (ev.status === "unresolved" || ev.status === "targetDocMissing" || !ev.target) continue;
     const hits = collectTokenRangeHits(doc, engine, { type: "reference", id: xref.id });
     if (hits.length === 0) continue;
     for (const [sourcePageIndex, rects] of collectHitRectGroups(hits)) {
-      out.push({ sourcePageIndex, rects, targetPageIndex: ev.target.pageIndex });
+      out.push({
+        sourcePageIndex,
+        rects,
+        targetPageIndex: ev.target.pageIndex,
+        ...(xref.targetDocumentId !== undefined && { targetDocumentId: xref.targetDocumentId }),
+      });
     }
   }
   return out;
+};
+
+const buildBookCrossRefEntries = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): Map<string, BookCrossRefDocEntry> => {
+  const numbering = resolveBookNumbering(book, docsById);
+  const entries = new Map<string, BookCrossRefDocEntry>();
+  for (let i = 0; i < book.documents.length; i++) {
+    const entry = book.documents[i];
+    if (entry === undefined) continue;
+    const doc = docsById.get(entry.id);
+    const num = numbering.documents[i];
+    if (doc === undefined || num === undefined) continue;
+    const engine = enginesById?.get(entry.id);
+    entries.set(entry.id, {
+      documentId: entry.id,
+      documentIndex: i,
+      doc,
+      ...(engine !== undefined && { engine }),
+      formattedPageNumbers: num.formattedPageNumbers,
+      effectivePageNumbers: num.effectivePageNumbers,
+      effectiveSections: num.effectiveSections,
+      formattedChapterNumber: num.formattedChapterNumber,
+    });
+  }
+  return entries;
+};
+
+/**
+ * 북 전체 문서의 상호 참조를 문서 간 컨텍스트로 재평가·갱신한다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param enginesById - 문서 ID → 레이아웃 엔진 맵 (선택)
+ * @returns 변경된 문서 ID → 새 문서 데이터 맵 (변경분만 포함)
+ * @throws 없음
+ */
+export const refreshBookCrossReferences = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): Map<string, DocumentData> => {
+  const working = new Map<string, DocumentData>(docsById);
+  const changed = new Map<string, DocumentData>();
+  // Numbering and page counts do not change during cross-reference text refresh; compute once (O(N)).
+  const entries = buildBookCrossRefEntries(book, working, enginesById);
+  for (const entry of book.documents) {
+    const doc = working.get(entry.id);
+    if (doc === undefined) continue;
+    if (!doc.crossReferences || doc.crossReferences.length === 0) continue;
+    const bookContext: BookCrossRefContext = {
+      sourceDocumentId: entry.id,
+      documentsById: entries,
+    };
+    const next = updateAllCrossReferences(doc, enginesById?.get(entry.id), bookContext);
+    if (next !== doc) {
+      working.set(entry.id, next);
+      changed.set(entry.id, next);
+      const prevEntry = entries.get(entry.id);
+      if (prevEntry !== undefined) {
+        entries.set(entry.id, { ...prevEntry, doc: next });
+      }
+    }
+  }
+  return changed;
 };
 
 /** 평문 오프셋이 속한 문단 블록의 `[start, end)` 범위를 해석한다 (블록 구분자는 `\n`). */

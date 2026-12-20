@@ -44,15 +44,16 @@ function mkPage(id, pageNumber, children = []) {
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 }, children };
 }
 
-async function run(page, { spread, pageStart, pages, startPageIdx, endPageIdx }) {
-  const result = await page.evaluate(async ({ spread, pageStart, pages }) => {
+async function run(page, { spread, slotMode, pages, startPageIdx, endPageIdx }) {
+  const result = await page.evaluate(async ({ spread, slotMode, pages }) => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     document.querySelectorAll('x-layout-document').forEach(e => e.remove());
     const docEl = document.createElement('x-layout-document');
     document.body.appendChild(docEl);
     docEl.crossPageSpan = true;
     docEl.data = {
-      id: 'mp-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: spread, pageStart,
+      id: 'mp-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: spread,
+      ...(slotMode === 'positional' && { slotMode }),
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 }, pages,
     };
     await docEl.render();
@@ -60,7 +61,7 @@ async function run(page, { spread, pageStart, pages, startPageIdx, endPageIdx })
     const rects = [...docEl.querySelectorAll('x-layout-page')].map(el => { const r = el.getBoundingClientRect(); return { id: el.id, l: r.left, t: r.top, r: r.right, b: r.bottom }; });
     docEl.editManager.insertMode = { type: 'frame', position: 'absolute' };
     return { rects };
-  }, { spread, pageStart, pages });
+  }, { spread, slotMode, pages });
 
   const start = result.rects[startPageIdx];
   const end = result.rects[endPageIdx];
@@ -104,9 +105,9 @@ try {
   await page.goto(`${baseUrl}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30000 });
 
-  // ① 3면 spread3 pageStart left — 2면→3면 insert (소유 면 = 2면)
+  // ① 3면 spread3 slotMode positional — 2면→3면 insert (소유 면 = 2면)
   const a = await run(page, {
-    spread: 3, pageStart: 'left',
+    spread: 3, slotMode: 'positional',
     pages: [mkPage('mp-a1', 1), mkPage('mp-a2', 2), mkPage('mp-a3', 3)],
     startPageIdx: 1, endPageIdx: 2,
   });
@@ -114,10 +115,9 @@ try {
   check('① 소유 면 = 2면 (1면 튐 없음)', a.ownerIsStart === true, `owner=${a.ownerId}`);
   check('① descriptor destCount 1', a.cross?.destCount === 1, JSON.stringify(a.cross));
 
-  // ② spread2 pageStart right — 2면→3면 insert (1면은 표지 단독 행)
+  // ② spread2 홀짝(page-number 기본) — 2면→3면 insert (1면은 표지 단독 행)
   const b = await run(page, {
-
-    spread: 2, pageStart: 'right',
+    spread: 2,
     pages: [mkPage('mp-b1', 1), mkPage('mp-b2', 2), mkPage('mp-b3', 3)],
     startPageIdx: 1, endPageIdx: 2,
   });

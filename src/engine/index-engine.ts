@@ -7,9 +7,11 @@
  */
 
 import type {
+  BookData,
   DocumentData,
   IndexCrossRefType,
   IndexGenerateOptions,
+  IndexKoreanSortMode,
   IndexMarkerData,
   IndexTopicCrossRef,
   IndexTopicData,
@@ -18,6 +20,7 @@ import type {
   TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
+import { resolveBookNumbering } from "./book-numbering";
 import {
   buildStoryByFrameId,
   collectTextFramesInReadingOrder,
@@ -347,39 +350,323 @@ export const resolveIndexMarkerPageTexts = (
   return map;
 };
 
+// ---------------------------------------------------------------------------
+// Book-scope index collection / page-range merging
+// ---------------------------------------------------------------------------
+
+export type IndexSourceDocument = {
+  doc: DocumentData;
+  documentEngine?: DocumentEngine;
+  documentId?: string;
+  formattedPageNumbers?: readonly string[];
+  effectivePageNumbers?: readonly number[];
+  effectiveSections?: readonly string[];
+  pageNumberFormatKey?: string;
+};
+
+export type IndexSourceScope = readonly IndexSourceDocument[];
+
+export type BookIndexPageSegment = {
+  globalOrderIndex: number;
+  numericPageNum: number;
+  formattedLabel: string;
+  styleOverride?: string;
+  formatKey?: string;
+};
+
+export type FormattedBookPageRange = {
+  text: string;
+  styleOverride?: string;
+};
+
+export type CollectedBookIndexEntry = {
+  topic: IndexTopicData;
+  pageLabels: FormattedBookPageRange[];
+  markers: {
+    markerId: string;
+    documentId?: string;
+    documentIndex: number;
+    startPageIndex: number;
+    endPageIndex: number;
+  }[];
+};
+
+const inferFormatFamily = (label: string): string => {
+  if (/^\d+$/.test(label)) return "decimal";
+  if (/^[ivxlcdm]+$/.test(label)) return "roman-lower";
+  if (/^[IVXLCDM]+$/.test(label)) return "roman-upper";
+  if (/^[a-z]+$/.test(label)) return "alpha-lower";
+  if (/^[A-Z]+$/.test(label)) return "alpha-upper";
+  return label;
+};
+
+const sameBookFormatFamily = (a: BookIndexPageSegment, b: BookIndexPageSegment): boolean => {
+  if (a.formatKey !== undefined && b.formatKey !== undefined) return a.formatKey === b.formatKey;
+  if (a.formatKey !== undefined || b.formatKey !== undefined) return false;
+  return inferFormatFamily(a.formattedLabel) === inferFormatFamily(b.formattedLabel);
+};
+
 /**
- * 문서 내 색인 토픽 및 마커를 수집·정렬하여 `StoryData.content`와 `paragraphs`를 조립한다.
+ * 북 전역 페이지 세그먼트를 병합해 표시 페이지 범위 문자열을 만든다.
+ *
+ * 인접 세그먼트가 동일 서식 계열·동일 `styleOverride`이고 수치 번호가 연속이면
+ * `12–13`으로 병합한다. 서식/접두사가 다르면(예: 서문 `iv`와 본문 `1`) 병합하지
+ * 않고 별도 항목으로 유지한다.
+ *
+ * @param segments - 북 전역 페이지 세그먼트(페이지당 1개)
+ * @param pageRangeSep - 범위 구분자 (기본 `–`)
+ * @returns 병합된 표시 페이지 범위 목록
+ * @throws 없음
+ * @example
+ * ```ts
+ * mergeBookPageRanges([
+ *   { globalOrderIndex: 4, numericPageNum: 5, formattedLabel: '5', formatKey: 'decimal|' },
+ *   { globalOrderIndex: 5, numericPageNum: 6, formattedLabel: '6', formatKey: 'decimal|' },
+ * ]); // [{ text: '5–6' }]
+ * ```
  */
-export const buildIndexStoryPayload = (
-  doc: DocumentData,
-  options: IndexGenerateOptions,
-  documentEngine?: DocumentEngine,
-): { content: (string | TextInlineData)[]; paragraphs: ParagraphBlockStyle[] } => {
-  const topics = doc.indexTopics ?? [];
-  const pages = doc.pages ?? [];
-  const effectiveNumbers = resolvePageEffectiveNumbers(
-    pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+export const mergeBookPageRanges = (
+  segments: readonly BookIndexPageSegment[],
+  pageRangeSep: string = DEFAULT_INDEX_PAGE_RANGE,
+): FormattedBookPageRange[] => {
+  if (segments.length === 0) return [];
+  const sorted = [...segments].sort((a, b) =>
+    a.globalOrderIndex !== b.globalOrderIndex
+      ? a.globalOrderIndex - b.globalOrderIndex
+      : a.numericPageNum - b.numericPageNum,
   );
-
-  const refs = collectAllMarkerRefs(doc, documentEngine, options.includeHiddenEntries === true);
-  const refsByTopic = new Map<string, CollectedMarkerRef[]>();
-  for (const r of refs) {
-    const list = refsByTopic.get(r.marker.topicId) ?? [];
-    list.push(r);
-    refsByTopic.set(r.marker.topicId, list);
+  type Run = { first: BookIndexPageSegment; last: BookIndexPageSegment; globalSeen: Set<number> };
+  const runs: Run[] = [];
+  for (const seg of sorted) {
+    const prev = runs[runs.length - 1];
+    if (prev !== undefined) {
+      if (prev.globalSeen.has(seg.globalOrderIndex) && prev.last.styleOverride === seg.styleOverride) continue;
+      const canMerge =
+        prev.last.styleOverride === seg.styleOverride &&
+        sameBookFormatFamily(prev.last, seg) &&
+        seg.globalOrderIndex === prev.last.globalOrderIndex + 1 &&
+        seg.numericPageNum === prev.last.numericPageNum + 1;
+      if (canMerge) {
+        prev.last = seg;
+        prev.globalSeen.add(seg.globalOrderIndex);
+        continue;
+      }
+    }
+    runs.push({ first: seg, last: seg, globalSeen: new Set([seg.globalOrderIndex]) });
   }
+  return runs.map((run) => {
+    const sameLabel = run.first.formattedLabel === run.last.formattedLabel;
+    const text = sameLabel
+      ? run.first.formattedLabel
+      : `${run.first.formattedLabel}${pageRangeSep}${run.last.formattedLabel}`;
+    return {
+      text,
+      ...(run.first.styleOverride !== undefined && { styleOverride: run.first.styleOverride }),
+    };
+  });
+};
 
+/**
+ * 북 매니페스트와 문서 맵으로 북 색인 소스 범위를 구성한다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param enginesById - 문서 ID → 레이아웃 엔진 맵 (선택)
+ * @returns 북 순서 색인 소스 범위
+ * @throws 없음
+ */
+export const buildBookIndexScope = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): IndexSourceScope => {
+  const numbering = resolveBookNumbering(book, docsById);
+  const scope: IndexSourceDocument[] = [];
+  for (let i = 0; i < book.documents.length; i++) {
+    const entry = book.documents[i];
+    if (entry === undefined) continue;
+    const doc = docsById.get(entry.id);
+    if (doc === undefined) continue;
+    const num = numbering.documents[i];
+    const engine = enginesById?.get(entry.id);
+    const format = entry.numbering?.pageNumberFormat ?? "decimal";
+    const prefix = entry.numbering?.pageNumberPrefix ?? "";
+    scope.push({
+      doc,
+      ...(engine !== undefined && { documentEngine: engine }),
+      documentId: entry.id,
+      ...(num !== undefined && {
+        formattedPageNumbers: num.formattedPageNumbers,
+        effectivePageNumbers: num.effectivePageNumbers,
+        effectiveSections: num.effectiveSections,
+      }),
+      pageNumberFormatKey: `${format}|${prefix}`,
+    });
+  }
+  return scope;
+};
+
+const mergeBookTopics = (
+  scope: IndexSourceScope,
+): { topics: IndexTopicData[]; aliasesByDoc: Map<string, string>[] } => {
+  const canonicalByKey = new Map<string, IndexTopicData>();
+  const usedCanonicalIds = new Set<string>();
+  const aliasesByDoc: Map<string, string>[] = [];
+  scope.forEach((source, docIndex) => {
+    const alias = new Map<string, string>();
+    for (const raw of source.doc.indexTopics ?? []) {
+      const clean = raw.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+      const key = clean.join(LEVEL_KEY_SEPARATOR);
+      const existing = canonicalByKey.get(key);
+      if (existing === undefined) {
+        let canonicalId = raw.id;
+        if (usedCanonicalIds.has(canonicalId)) {
+          let suffix = 1;
+          canonicalId = `${docIndex}:${raw.id}`;
+          while (usedCanonicalIds.has(canonicalId)) {
+            canonicalId = `${docIndex}:${raw.id}:${suffix}`;
+            suffix++;
+          }
+        }
+        usedCanonicalIds.add(canonicalId);
+        canonicalByKey.set(key, {
+          id: canonicalId,
+          levels: [...raw.levels] as IndexTopicData["levels"],
+        });
+        alias.set(raw.id, canonicalId);
+      } else {
+        alias.set(raw.id, existing.id);
+      }
+    }
+    aliasesByDoc.push(alias);
+  });
+
+  scope.forEach((source, docIndex) => {
+    const alias = aliasesByDoc[docIndex] ?? new Map<string, string>();
+    for (const raw of source.doc.indexTopics ?? []) {
+      const clean = raw.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+      const canonical = canonicalByKey.get(clean.join(LEVEL_KEY_SEPARATOR));
+      if (canonical === undefined) continue;
+      if (raw.sortBy !== undefined) {
+        if (canonical.sortBy === undefined) {
+          canonical.sortBy = [...raw.sortBy] as IndexTopicData["sortBy"];
+        } else {
+          const merged = [...canonical.sortBy] as [string?, string?, string?, string?];
+          for (let i = 0; i < 4; i++) {
+            if (merged[i] === undefined && raw.sortBy[i] !== undefined) merged[i] = raw.sortBy[i];
+          }
+          canonical.sortBy = merged;
+        }
+      }
+      if (raw.crossRefs !== undefined && raw.crossRefs.length > 0) {
+        const next = [...(canonical.crossRefs ?? [])];
+        const seen = new Set(next.map((cr) => `${cr.type}|${cr.targetTopicId}|${cr.label ?? ""}`));
+        for (const cr of raw.crossRefs) {
+          const mapped: IndexTopicCrossRef = {
+            ...cr,
+            targetTopicId: alias.get(cr.targetTopicId) ?? cr.targetTopicId,
+          };
+          const key = `${mapped.type}|${mapped.targetTopicId}|${mapped.label ?? ""}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          next.push(mapped);
+        }
+        canonical.crossRefs = next;
+      }
+    }
+  });
+
+  return { topics: [...canonicalByKey.values()], aliasesByDoc };
+};
+
+/**
+ * 북 범위 색인 토픽과 마커를 통합 수집한다.
+ *
+ * 각 문서의 `indexTopics`를 레벨 키로 병합하고, 각 문서의 마커를 문서 내부 경계로
+ * 해석한 뒤 북 전역 번호로 매핑한다. `toEndOfDocument` 범위는 소속 문서 끝에서
+ * 멈춘다. 표시 페이지 범위는 `mergeBookPageRanges`로 병합한다.
+ *
+ * @param scope - 북 색인 소스 범위
+ * @param options - `includeHiddenEntries` 옵션
+ * @returns 통합 토픽별 페이지 라벨·마커 목록
+ * @throws 없음
+ */
+export const collectBookIndexEntries = (
+  scope: IndexSourceScope,
+  options: Pick<IndexGenerateOptions, "includeHiddenEntries"> & { pageRangeSep?: string } = {},
+): CollectedBookIndexEntry[] => {
+  const { topics, aliasesByDoc } = mergeBookTopics(scope);
+  const includeHidden = options.includeHiddenEntries === true;
+  const segmentsByTopic = new Map<string, BookIndexPageSegment[]>();
+  const markersByTopic = new Map<string, CollectedBookIndexEntry["markers"]>();
+  let globalBase = 0;
+
+  scope.forEach((source, docIndex) => {
+    const doc = source.doc;
+    const pages = doc.pages ?? [];
+    const effectiveNumbers =
+      source.effectivePageNumbers !== undefined
+        ? [...source.effectivePageNumbers]
+        : resolvePageEffectiveNumbers(
+            pages.map((p, i) => ({
+              id: p.id ?? `page-${i}`,
+              ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }),
+            })),
+          );
+    const formattedPages = source.formattedPageNumbers;
+    const alias = aliasesByDoc[docIndex] ?? new Map<string, string>();
+    const refs = collectAllMarkerRefs(doc, source.documentEngine, includeHidden);
+
+    for (const ref of refs) {
+      const canonicalTopicId = alias.get(ref.marker.topicId) ?? ref.marker.topicId;
+      const markerList = markersByTopic.get(canonicalTopicId) ?? [];
+      markerList.push({
+        markerId: ref.marker.id,
+        ...(source.documentId !== undefined && { documentId: source.documentId }),
+        documentIndex: docIndex,
+        startPageIndex: ref.startPageIdx,
+        endPageIndex: ref.endPageIdx,
+      });
+      markersByTopic.set(canonicalTopicId, markerList);
+      if (ref.marker.pageRangeType === "suppressPageNumber") continue;
+      const segments = segmentsByTopic.get(canonicalTopicId) ?? [];
+      for (let p = ref.startPageIdx; p <= ref.endPageIdx; p++) {
+        if (p < 0 || p >= pages.length) continue;
+        const numeric = effectiveNumbers[p] ?? p + 1;
+        const label = formattedPages !== undefined ? (formattedPages[p] ?? String(numeric)) : String(numeric);
+        segments.push({
+          globalOrderIndex: globalBase + p,
+          numericPageNum: numeric,
+          formattedLabel: label,
+          ...(ref.marker.numberStyleOverride !== undefined && { styleOverride: ref.marker.numberStyleOverride }),
+          ...(source.pageNumberFormatKey !== undefined && { formatKey: source.pageNumberFormatKey }),
+        });
+      }
+      segmentsByTopic.set(canonicalTopicId, segments);
+    }
+    globalBase += pages.length;
+  });
+
+  return topics.map((topic) => ({
+    topic,
+    pageLabels: mergeBookPageRanges(segmentsByTopic.get(topic.id) ?? [], options.pageRangeSep),
+    markers: markersByTopic.get(topic.id) ?? [],
+  }));
+};
+
+type TopicGraphData = {
+  subentryTopicIds: Set<string>;
+  sortedTopics: IndexTopicData[];
+  topicById: Map<string, IndexTopicData>;
+};
+
+const buildTopicGraph = (
+  topics: readonly IndexTopicData[],
+  refsByTopic: ReadonlyMap<string, readonly unknown[]>,
+  sortMode: IndexKoreanSortMode,
+): TopicGraphData => {
   const topicById = new Map<string, IndexTopicData>();
   for (const t of topics) topicById.set(t.id, t);
-
-  const seps = {
-    followingTopic: options.separators?.followingTopic ?? DEFAULT_INDEX_FOLLOWING_TOPIC,
-    betweenPageNumbers: options.separators?.betweenPageNumbers ?? DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS,
-    betweenEntries: options.separators?.betweenEntries ?? DEFAULT_INDEX_BETWEEN_ENTRIES,
-    pageRange: options.separators?.pageRange ?? DEFAULT_INDEX_PAGE_RANGE,
-    beforeCrossRef: options.separators?.beforeCrossRef ?? DEFAULT_INDEX_BEFORE_CROSS_REF,
-    entryEnd: options.separators?.entryEnd ?? DEFAULT_INDEX_ENTRY_END,
-  };
 
   const activeTopics = topics.filter(
     (t) => (refsByTopic.get(t.id)?.length ?? 0) > 0 || (t.crossRefs?.length ?? 0) > 0,
@@ -430,9 +717,83 @@ export const buildIndexStoryPayload = (
       }
     }
   }
+  const sortedTopics = [...byLevelKey.values()].sort((a, b) => compareIndexTopics(a, b, sortMode));
+  return { subentryTopicIds, sortedTopics, topicById };
+};
+
+/**
+ * 문서(또는 북 스코프) 내 색인 토픽 및 마커를 수집·정렬하여
+ * `StoryData.content`와 `paragraphs`를 조립한다.
+ */
+export const buildIndexStoryPayload = (
+  doc: DocumentData,
+  options: IndexGenerateOptions,
+  documentEngine?: DocumentEngine,
+  bookScope?: IndexSourceScope,
+): { content: (string | TextInlineData)[]; paragraphs: ParagraphBlockStyle[] } => {
+  const seps = {
+    followingTopic: options.separators?.followingTopic ?? DEFAULT_INDEX_FOLLOWING_TOPIC,
+    betweenPageNumbers: options.separators?.betweenPageNumbers ?? DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS,
+    betweenEntries: options.separators?.betweenEntries ?? DEFAULT_INDEX_BETWEEN_ENTRIES,
+    pageRange: options.separators?.pageRange ?? DEFAULT_INDEX_PAGE_RANGE,
+    beforeCrossRef: options.separators?.beforeCrossRef ?? DEFAULT_INDEX_BEFORE_CROSS_REF,
+    entryEnd: options.separators?.entryEnd ?? DEFAULT_INDEX_ENTRY_END,
+  };
+
+  const useBookScope =
+    bookScope !== undefined && bookScope.length > 0 && options.includeBookDocuments === true;
+
+  let topics: readonly IndexTopicData[];
+  let refsByTopic: Map<string, readonly unknown[]>;
+  let pageLabelsByTopicId: Map<string, FormattedBookPageRange[]>;
+
+  if (useBookScope && bookScope !== undefined) {
+    const collected = collectBookIndexEntries(bookScope, {
+      includeHiddenEntries: options.includeHiddenEntries === true,
+      pageRangeSep: seps.pageRange,
+    });
+    topics = collected.map((c) => c.topic);
+    refsByTopic = new Map(collected.map((c) => [c.topic.id, c.markers]));
+    pageLabelsByTopicId = new Map(collected.map((c) => [c.topic.id, c.pageLabels]));
+  } else {
+    topics = doc.indexTopics ?? [];
+    const pages = doc.pages ?? [];
+    const effectiveNumbers = resolvePageEffectiveNumbers(
+      pages.map((p, i) => ({
+        id: p.id ?? `page-${i}`,
+        ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }),
+      })),
+    );
+    const refs = collectAllMarkerRefs(doc, documentEngine, options.includeHiddenEntries === true);
+    const byTopic = new Map<string, CollectedMarkerRef[]>();
+    for (const r of refs) {
+      const list = byTopic.get(r.marker.topicId) ?? [];
+      list.push(r);
+      byTopic.set(r.marker.topicId, list);
+    }
+    refsByTopic = byTopic;
+    pageLabelsByTopicId = new Map<string, FormattedBookPageRange[]>();
+    for (const t of topics) {
+      const topicRefs = (byTopic.get(t.id) ?? []).filter(
+        (r) => r.marker.pageRangeType !== "suppressPageNumber",
+      );
+      const segments: PageRangeSegment[] = topicRefs.map((r) => ({
+        startPageIdx: r.startPageIdx,
+        endPageIdx: r.endPageIdx,
+        ...(r.marker.numberStyleOverride !== undefined && { styleOverride: r.marker.numberStyleOverride }),
+      }));
+      pageLabelsByTopicId.set(
+        t.id,
+        mergePageRanges(segments, effectiveNumbers, seps.pageRange).map((fp) => ({
+          text: fp.text,
+          ...(fp.styleOverride !== undefined && { styleOverride: fp.styleOverride }),
+        })),
+      );
+    }
+  }
 
   const sortMode = doc.indexSortMode ?? "consonant";
-  const sortedTopics = [...byLevelKey.values()].sort((a, b) => compareIndexTopics(a, b, sortMode));
+  const { subentryTopicIds, sortedTopics, topicById } = buildTopicGraph(topics, refsByTopic, sortMode);
   const content: (string | TextInlineData)[] = [];
   const paragraphs: ParagraphBlockStyle[] = [];
 
@@ -451,15 +812,7 @@ export const buildIndexStoryPayload = (
 
   const buildTopicRuns = (topic: IndexTopicData, label: string): (string | TextInlineData)[] => {
     const runs: (string | TextInlineData)[] = [label];
-    const topicRefs = (refsByTopic.get(topic.id) ?? []).filter(
-      (r) => r.marker.pageRangeType !== "suppressPageNumber",
-    );
-    const segments: PageRangeSegment[] = topicRefs.map((r) => ({
-      startPageIdx: r.startPageIdx,
-      endPageIdx: r.endPageIdx,
-      ...(r.marker.numberStyleOverride !== undefined && { styleOverride: r.marker.numberStyleOverride }),
-    }));
-    const formattedPages = mergePageRanges(segments, effectiveNumbers, seps.pageRange);
+    const formattedPages = pageLabelsByTopicId.get(topic.id) ?? [];
 
     if (formattedPages.length > 0) {
       runs.push(seps.followingTopic);
@@ -562,6 +915,34 @@ export const buildIndexStoryPayload = (
   return { content, paragraphs };
 };
 
+/**
+ * 북 범위 색인 스토리를 생성하거나 기존 색인 스토리를 제자리 갱신한다.
+ *
+ * 반환 `documents`는 변경되지 않은 문서를 포함한 전체 working 맵이다.
+ */
+export const generateOrUpdateBookIndex = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  options: IndexGenerateOptions,
+  targetDocumentId: string,
+  targetFrameId?: string,
+  enginesById?: ReadonlyMap<string, DocumentEngine>,
+): { documents: Map<string, DocumentData>; story: StoryData } | null => {
+  const working = new Map<string, DocumentData>(docsById);
+  const targetDoc = working.get(targetDocumentId);
+  if (targetDoc === undefined) return null;
+  const scope = options.includeBookDocuments === true ? buildBookIndexScope(book, working, enginesById) : undefined;
+  const res = generateOrUpdateIndex(
+    targetDoc,
+    options,
+    targetFrameId,
+    enginesById?.get(targetDocumentId),
+    scope,
+  );
+  working.set(targetDocumentId, res.doc);
+  return { documents: working, story: res.story };
+};
+
 const resolveNewIndexStoryId = (doc: DocumentData, options: IndexGenerateOptions): string => {
   if (options.replaceExisting !== false) return INDEX_STORY_ID;
   const existingIds = new Set(
@@ -594,8 +975,9 @@ export const generateOrUpdateIndex = (
   options: IndexGenerateOptions,
   targetFrameId?: string,
   documentEngine?: DocumentEngine,
+  bookScope?: IndexSourceScope,
 ): { doc: DocumentData; story: StoryData } => {
-  const payload = buildIndexStoryPayload(doc, options, documentEngine);
+  const payload = buildIndexStoryPayload(doc, options, documentEngine, bookScope);
   const replaceExisting = options.replaceExisting !== false;
   const existingIdx = replaceExisting ? (doc.stories ?? []).findIndex((s) => s.role === "index") : -1;
 

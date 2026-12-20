@@ -17,7 +17,7 @@ export type SpanDocEngine = {
     width: number;
     height: number;
     spreadPages?: number;
-    pageStart?: 'left' | 'right';
+    slotMode?: 'page-number' | 'positional';
     paragraphStyle?: ParagraphStyle;
     textStyle?: TextStyle;
     /** 출력 모드 — 뷰 거터 산출에만 소비 (undefined → 'pages') */
@@ -92,7 +92,7 @@ export function spanRowDocMeta(engine: SpanDocEngine): RowTableDocMeta {
     width: meta.width,
     height: meta.height,
     spread: meta.spreadPages,
-    pageStart: meta.pageStart,
+    ...(meta.slotMode !== undefined && { slotMode: meta.slotMode }),
     paragraphStyle: meta.paragraphStyle ?? {},
     textStyle: meta.textStyle ?? {},
   };
@@ -150,7 +150,7 @@ export function buildSpanRowContext(doc: SpanDocHost, ownerPageEl: LayoutPageEle
     ownerPageEl,
     originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
     originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
-    // 행-로컬 mm 원점 — 좌측 빈 슬롯(pageStart:'right')이 있으면 leftMm은 0이 아니다.
+    // 행-로컬 mm 원점 — 선행 빈 슬롯(홀짝 recto 시작: 1페이지 앞 빈 슬롯)이 있으면 leftMm은 0이 아니다.
     originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
     originTopMm: 0,
     outputMode,

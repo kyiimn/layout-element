@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import { synchronizeBook, synchronizeBookDocument } from './book-sync';
+import type {
+  BookData,
+  BookSyncOptions,
+  CrossReferenceFormatData,
+  DocumentData,
+  MasterPageData,
+  PageData,
+  TocStyleDefinition,
+} from '../types';
+
+const makePage = (id: string, extra: Partial<PageData> = {}): PageData => ({
+  id,
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: {},
+  ...extra,
+});
+
+const makeMaster = (
+  id: string,
+  prefix: string,
+  name: string,
+  extra: Partial<MasterPageData> = {},
+): MasterPageData => ({
+  id,
+  prefix,
+  name,
+  pages: [makePage(`${id}-slot`, { width: 210, height: 297, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {} })],
+  ...extra,
+});
+
+const tocStyle = (id: string, name: string): TocStyleDefinition => ({
+  id,
+  name,
+  title: '목차',
+  entries: [{ sourceStyleName: '제목', level: 1 }],
+});
+
+const xrefFormat = (id: string, name: string): CrossReferenceFormatData => ({
+  id,
+  name,
+  buildingBlocks: [{ type: 'pageNum' }],
+});
+
+const sourceDoc = (): DocumentData => ({
+  id: 'doc-source',
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: { fontFamily: 'source-font', fontSize: 4 },
+  styles: [
+    { name: '본문', textStyle: { fontSize: 4 }, paragraphStyle: { lineGap: 1.2 } },
+    { name: '제목', textStyle: { fontSize: 8 }, paragraphStyle: {} },
+    { name: '강조', type: 'character', textStyle: { fontWeight: 700 } },
+  ],
+  colors: {
+    Black: { c: 0, m: 0, y: 0, k: 255 },
+    Red: { c: 0, m: 255, y: 255, k: 0 },
+  },
+  masters: [
+    makeMaster('src-m-a', 'A', '본문 마스터'),
+    makeMaster('src-m-b', 'B', '챕터 마스터', { basedOnMasterId: 'src-m-a' }),
+  ],
+  tocStyles: [tocStyle('src-toc', '목차')],
+  crossReferenceFormats: [xrefFormat('src-xref', '형식')],
+  lists: [
+    { name: 'figure', continueAcrossStories: true },
+    { name: 'sourceOnly', continueAcrossBook: true },
+  ],
+});
+
+const targetDoc = (): DocumentData => ({
+  id: 'doc-target',
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: { fontFamily: 'target-font', fontSize: 4 },
+  styles: [
+    { name: '본문', textStyle: { fontSize: 3 }, paragraphStyle: { lineGap: 1.0 } },
+    { name: '대상전용', textStyle: { fontSize: 5 }, paragraphStyle: {} },
+    { name: '강조', type: 'character', textStyle: { fontWeight: 400 } },
+  ],
+  colors: {
+    Red: { c: 0, m: 0, y: 0, k: 100 },
+    Blue: { c: 255, m: 0, y: 0, k: 0 },
+  },
+  masters: [makeMaster('tgt-m-a', 'A', '본문 마스터')],
+  pages: [makePage('p1', { masterId: 'tgt-m-a' })],
+  tocStyles: [
+    { id: 'tgt-toc', name: '목차', title: '목차', entries: [{ sourceStyleName: '다른', level: 2 }] },
+  ],
+  tocInstances: [
+    { id: 'toc-1', tocStyleId: 'tgt-toc', storyId: 'story-toc', sourceHash: 'abc' },
+  ],
+  crossReferenceFormats: [
+    { id: 'tgt-xref', name: '형식', buildingBlocks: [{ type: 'fullPara' }] },
+  ],
+  crossReferences: [
+    {
+      id: 'xref-1',
+      destinationType: 'paragraph',
+      targetFrameId: 'tf1',
+      targetParagraphIndex: 0,
+      formatId: 'tgt-xref',
+      lastResolvedText: 'old',
+    },
+  ],
+  lists: [
+    { name: 'figure', continueAcrossStories: false },
+    { name: 'targetOnly' },
+  ],
+});
+
+const allOff: BookSyncOptions = {
+  paragraphStyles: false,
+  characterStyles: false,
+  colors: false,
+  masters: false,
+  tocStyles: false,
+  crossReferenceFormats: false,
+  lists: false,
+  footnoteOptions: false,
+  endnoteOptions: false,
+};
+
+describe('synchronizeBookDocument — 스타일 소스 동기화', () => {
+  it('문단/문자 스타일을 추가·덮어쓰기하고 대상 전용 스타일을 보존한다', () => {
+    const { document: synced, report } = synchronizeBookDocument(sourceDoc(), targetDoc(), {});
+    const styles = synced.styles ?? [];
+    const byKey = new Map(styles.map((s) => [`${s.type === 'character' ? 'c' : 'p'}:${s.name}`, s]));
+
+    // 덮어쓰기
+    expect(byKey.get('p:본문')?.textStyle).toEqual({ fontSize: 4 });
+    expect(byKey.get('c:강조')?.textStyle).toEqual({ fontWeight: 700 });
+    // 추가
+    expect(byKey.get('p:제목')?.textStyle).toEqual({ fontSize: 8 });
+    // 대상 전용 보존
+    expect(byKey.get('p:대상전용')?.textStyle).toEqual({ fontSize: 5 });
+
+    expect(report.added).toContain('paragraphStyle:제목');
+    expect(report.updated).toContain('paragraphStyle:본문');
+    expect(report.updated).toContain('characterStyle:강조');
+    expect(report.added).not.toContain('paragraphStyle:대상전용');
+    expect(report.updated).not.toContain('paragraphStyle:대상전용');
+  });
+
+  it('CMYK 색상 스와치를 병합한다 (일치 키 덮어쓰기·신규 추가·대상 전용 보존)', () => {
+    const { document: synced, report } = synchronizeBookDocument(sourceDoc(), targetDoc(), {});
+    expect(synced.colors).toEqual({
+      Black: { c: 0, m: 0, y: 0, k: 255 },
+      Red: { c: 0, m: 255, y: 255, k: 0 },
+      Blue: { c: 255, m: 0, y: 0, k: 0 },
+    });
+    expect(report.added).toContain('color:Black');
+    expect(report.updated).toContain('color:Red');
+  });
+
+  it('마스터 동기화 시 prefix 일치 마스터의 기존 id 보존 + basedOnMasterId 리매핑으로 참조 무결성 유지', () => {
+    const { document: synced, report } = synchronizeBookDocument(sourceDoc(), targetDoc(), {});
+    const masters = synced.masters ?? [];
+    const a = masters.find((m) => m.prefix === 'A');
+    const b = masters.find((m) => m.prefix === 'B');
+    // A는 대상의 기존 id를 보존 → page.masterId 참조가 유효하다
+    expect(a?.id).toBe('tgt-m-a');
+    expect(synced.pages?.[0]?.masterId).toBe('tgt-m-a');
+    expect(masters.some((m) => m.id === 'tgt-m-a')).toBe(true);
+    // B는 신규 추가되며 basedOnMasterId가 대상 A의 id로 리매핑된다
+    expect(b?.id).toBe('src-m-b');
+    expect(b?.basedOnMasterId).toBe('tgt-m-a');
+    expect(report.updated).toContain('master:A');
+    expect(report.added).toContain('master:B');
+  });
+
+  it('tocStyles·crossReferenceFormats 동기화 시 기존 id를 보존해 인스턴스 참조(tocStyleId·formatId)가 깨지지 않는다', () => {
+    const { document: synced, report } = synchronizeBookDocument(sourceDoc(), targetDoc(), {});
+    expect(synced.tocStyles?.[0]?.id).toBe('tgt-toc');
+    expect(synced.tocInstances?.[0]?.tocStyleId).toBe('tgt-toc');
+    expect(synced.crossReferenceFormats?.[0]?.id).toBe('tgt-xref');
+    expect(synced.crossReferences?.[0]?.formatId).toBe('tgt-xref');
+    expect(report.updated).toContain('tocStyle:목차');
+    expect(report.updated).toContain('crossReferenceFormat:형식');
+  });
+
+  it('목록 옵션을 name 매칭으로 병합하고 대상 전용 목록을 보존한다', () => {
+    const { document: synced } = synchronizeBookDocument(sourceDoc(), targetDoc(), {});
+    const figure = synced.lists?.find((l) => l.name === 'figure');
+    expect(figure?.continueAcrossStories).toBe(true);
+    expect(synced.lists?.some((l) => l.name === 'sourceOnly')).toBe(true);
+    expect(synced.lists?.some((l) => l.name === 'targetOnly')).toBe(true);
+  });
+
+  it('옵션이 false인 항목은 전혀 수정되지 않는다', () => {
+    const target = targetDoc();
+    const snapshot = structuredClone(target);
+    const { document: synced, report } = synchronizeBookDocument(sourceDoc(), target, allOff);
+    expect(synced).toEqual(snapshot);
+    expect(report.added).toEqual([]);
+    expect(report.updated).toEqual([]);
+    expect(report.counts).toEqual({ added: 0, updated: 0, unchanged: 0 });
+  });
+
+  it('입력 source/target 객체를 변이하지 않는다', () => {
+    const source = sourceDoc();
+    const target = targetDoc();
+    const sourceSnapshot = structuredClone(source);
+    const targetSnapshot = structuredClone(target);
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(source).toEqual(sourceSnapshot);
+    expect(target).toEqual(targetSnapshot);
+    expect(synced).not.toBe(target);
+  });
+
+  it('synchronizeBook은 소스 문서를 제외한 대상 문서를 동기화하고 변경 문서 ID를 반환한다', () => {
+    const source = sourceDoc();
+    const target = targetDoc();
+    const book: BookData = {
+      id: 'book-1',
+      name: 'Book',
+      documents: [
+        { id: 'doc-source', title: '소스', sourceRef: 's.pubx' },
+        { id: 'doc-target', title: '대상', sourceRef: 't.pubx' },
+      ],
+      styleSourceDocumentId: 'doc-source',
+    };
+    const result = synchronizeBook(
+      book,
+      new Map([
+        ['doc-source', source],
+        ['doc-target', target],
+      ]),
+      {},
+    );
+    expect(result.changedDocumentIds).toEqual(['doc-target']);
+    expect(result.documents.get('doc-source')).toBeUndefined();
+    expect(result.reports[0]?.documentId).toBe('doc-target');
+    expect(result.documents.get('doc-target')?.id).toBe('doc-target');
+  });
+
+  it('이름이 다른 신규 항목을 추가할 때 기존 항목과 id가 충돌하지 않도록 새 id를 할당한다', () => {
+    const source = {
+      ...sourceDoc(),
+      tocStyles: [{ id: 'shared-id', name: '소스목차', title: '목차', entries: [] }],
+    } as DocumentData;
+    const target = {
+      ...targetDoc(),
+      tocStyles: [{ id: 'shared-id', name: '기존목차', title: '기존', entries: [] }],
+    } as DocumentData;
+    const { document: synced } = synchronizeBookDocument(source, target, { tocStyles: true });
+    const ids = (synced.tocStyles ?? []).map((s) => s.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+});

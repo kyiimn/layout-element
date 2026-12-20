@@ -263,7 +263,7 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
       width: 200,
       height: 300,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       columns: 2,
       gap: 10,
       paragraphStyle: { lineGap: 1.25 },

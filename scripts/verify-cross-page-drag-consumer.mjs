@@ -65,7 +65,7 @@ function imageFrameData(id, left, zIndex) {
 function build(pages) {
   const docData = {
     id: 'dc-doc', pages, width: 190, height: 260, columns: 6, gap: 3,
-    pageStart: 'left', spreadPages: 2,
+    slotMode: 'positional', spreadPages: 2,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
   };
   const pageEngines = pages.map(p => {
@@ -170,7 +170,7 @@ console.log('5. 커밋된 걸침(data.crossPage) → 소비자 채널 무시');
   ];
   const docData = {
     id: 'span-doc', pages, width: 190, height: 260, columns: 6, gap: 3,
-    pageStart: 'left', spreadPages: 2,
+    slotMode: 'positional', spreadPages: 2,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
   };
   const pageEngines = pages.map(p => {

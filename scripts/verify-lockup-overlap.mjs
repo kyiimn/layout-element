@@ -547,7 +547,7 @@ console.log('\nT-13b. 걸침(crossPage) 프레임 내부 lockup — 스팬 로�
   ];
   const docData = {
     ...documentWith(pages, [{ uid: 'SL', parentId: 'span-frame', memberIds: ['span-tf', 'span-img'] }]),
-    pageStart: 'left',
+    slotMode: 'positional',
     spreadPages: 3,
   };
   const pageEngines = pages.map(page => {

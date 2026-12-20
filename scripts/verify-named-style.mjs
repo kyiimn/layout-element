@@ -94,7 +94,7 @@ const buildDocument = (pages, styles) => {
     height: 260,
     columns: 6,
     gap: 3,
-    pageStart: 'left',
+    slotMode: 'positional',
     spreadPages: 1,
     paragraphStyle: { lineGap: 1.2 },
     textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },

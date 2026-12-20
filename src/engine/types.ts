@@ -55,6 +55,17 @@ export type {
 
 export type { CursorPosition } from "@/types";
 
+export type {
+  BookData,
+  BookDocumentEntry,
+  BookDocumentNumberingOverride,
+  BookDocumentRuntimeContext,
+  BookNumberFormat,
+  BookNumberingOptions,
+  BookPageOrderPolicy,
+  BookSyncOptions,
+} from "@/types";
+
 // ─────────────────────────────────────────────────────────────
 // 기하 타입 (mm 단위)
 // ─────────────────────────────────────────────────────────────

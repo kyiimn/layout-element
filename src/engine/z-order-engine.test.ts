@@ -32,7 +32,7 @@ const pageOf = (id: string, pageNumber: number, children: readonly FrameData[]):
  * 페이지 배열로 맞닿은 면 문서를 만든다.
  *
  * @param pages - 페이지 배열
- * @returns DocumentData (spreadPages=2, pageStart='left')
+ * @returns DocumentData (spreadPages=2, slotMode='positional')
  * @throws 없음
  */
 const docOf = (pages: readonly PageData[]): DocumentData => ({
@@ -44,7 +44,7 @@ const docOf = (pages: readonly PageData[]): DocumentData => ({
   paragraphStyle: {},
   textStyle: {},
   spreadPages: 2,
-  pageStart: 'left',
+  slotMode: 'positional',
 });
 
 /**

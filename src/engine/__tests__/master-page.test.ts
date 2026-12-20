@@ -59,7 +59,6 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
       gap: 5,
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
-      pageStart: 'right',
       spreadPages: 1,
       pages: [
         makePage('p1', [
@@ -153,10 +152,9 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
       spreadPages: 2,
-      pageStart: 'right',
       masters: [masterA, masterB],
       pages: [
-        makePage('p1', [], { masterId: 'm-b' }), // pageStart: 'right' → pos 1 (우측)
+        makePage('p1', [], { masterId: 'm-b' }), // 1페이지(홀수) → pos 1 (우측)
         makePage('p2', [], { masterId: 'm-b' }), // pos 0 (좌측)
         makePage('p3', [], { masterId: 'm-a' }), // pos 1 (우측)
       ],
@@ -549,7 +547,7 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
     ]);
   });
 
-  it('buildMasterEditViewData는 문서 pageStart·spreadPages와 무관하게 왼쪽부터(pageStart: left) 마스터 슬롯을 배치하고 mergeMasterCanvasData는 원본을 보존한다', async () => {
+  it('buildMasterEditViewData는 문서 pageStart·spreadPages와 무관하게 왼쪽부터(slotMode: positional) 마스터 슬롯을 배치하고 mergeMasterCanvasData는 원본을 보존한다', async () => {
     const { buildMasterEditViewData, mergeMasterCanvasData } = await import('../master-ops');
     const doc: DocumentData = {
       width: 210,
@@ -582,7 +580,7 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
 
     const view = buildMasterEditViewData(doc, 'master-2p');
     expect(view).not.toBeNull();
-    expect(view!.pageStart).toBe('left');
+    expect(view!.slotMode).toBe('positional');
     expect(view!.spreadPages).toBe(2);
     expect(view!.pages?.map((p) => p.id)).toEqual(['slot-l', 'slot-r']);
 
@@ -610,7 +608,6 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
       columns: 1,
       gap: 0,
       spreadPages: 3,
-      pageStart: 'left',
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
       pages: [],

@@ -78,7 +78,7 @@ async function boot(page, { bleed, outputMode, p1Frames = [], p2Frames = [] }) {
     });
     docEl.data = {
       id: 'bleed-doc', width: 190, height: 200, columns: 6, gap: 3,
-      spreadPages: 2, pageStart: 'left',
+      spreadPages: 2, slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 },
       ...(outputMode !== 'pages' ? { outputMode } : {}),
       pages: [mkPage(1, p1Frames), mkPage(2, p2Frames)],

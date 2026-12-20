@@ -51,7 +51,7 @@ const docMeta = {
   width: 190,
   height: 260,
   spread: 2,
-  pageStart: 'left',
+  slotMode: 'positional',
   paragraphStyle: { lineGap: 1.2 },
   textStyle: { fontSize: 4 },
 };
@@ -76,7 +76,7 @@ function page(pageNumber, columns = 6, gap = 3, padding = 10) {
 const pages = [page(1), page(2), page(3), page(4)];
 const table = buildRowTable(docMeta, pages);
 
-console.log('1. 행 테이블 (pageStart left, spread 2)');
+console.log('1. 행 테이블 (slotMode positional, spread 2)');
 {
   const e1 = table.get(1);
   const e2 = table.get(2);
@@ -92,9 +92,10 @@ console.log('1. 행 테이블 (pageStart left, spread 2)');
   check('pageAtRowX boundary → left page (1면 소속)', pageAtRowX(rowPagesOf(table, 1), 190)?.pageNumber === 1, 'closed interval prefers leftmost match');
 }
 
-console.log('2. pageStart right (0행 빈 슬롯)');
+console.log('2. slotMode page-number 홀짝 (0행 빈 슬롯)');
 {
-  const t = buildRowTable({ ...docMeta, pageStart: 'right' }, pages.slice(0, 3));
+  const { slotMode: _slotMode, ...parityMeta } = docMeta;
+  const t = buildRowTable(parityMeta, pages.slice(0, 3));
   const e1 = t.get(1);
   const e3 = t.get(3);
   check('p1 pos = 1 (우측 슬롯)', e1.pos === 1 && e1.row === 0, `pos=${e1.pos} left=${e1.leftMm}`);
@@ -526,7 +527,7 @@ console.log('16. 무작위 속성 코퍼스 (G-1)');
 
   for (let iter = 0; iter < 2000; iter++) {
     const spread = pick([1, 2, 3, 4]);
-    const pageStart = pick(['left', 'right']);
+    const slotMode = pick(['page-number', 'positional']);
     const pageCount = int(2, 4);
     const docWidth = pick([190, 200, 257]);
     const padding = int(0, 12);
@@ -536,7 +537,7 @@ console.log('16. 무작위 속성 코퍼스 (G-1)');
       width: docWidth,
       height: 260,
       spread,
-      pageStart,
+      slotMode,
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontSize: 4 },
     };
@@ -671,13 +672,13 @@ console.log('17. 리사이즈/드롭 인코더 정합 (H4/H5 회귀)');
 
   for (let iter = 0; iter < 400; iter++) {
     const spread = pick([2, 3, 4]);
-    const pageStart = pick(['left', 'right']);
+    const slotMode = pick(['page-number', 'positional']);
     const pageCount = int(3, 4);
     const docWidth = pick([190, 200]);
     const padding = int(0, 12);
     const columns = int(4, 8);
     const gap = int(2, 4);
-    const meta = { width: docWidth, height: 260, spread, pageStart, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 } };
+    const meta = { width: docWidth, height: 260, spread, slotMode, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 } };
     const pgs = Array.from({ length: pageCount }, (_, i) => ({
       id: `r-p${i + 1}`, pageNumber: i + 1, width: docWidth, height: 260, columns, gap,
       paddingTop: padding, paddingRight: padding, paddingBottom: padding, paddingLeft: padding,
@@ -756,8 +757,8 @@ console.log('18. docMeta 스타일 정규화 패리티 — undefined ≡ {} (B-3
   // (DocumentEngine — `?? {}` 정규화)의 행 테이블 해석이 동일함을 단언한다.
   // 향후 buildRowTable/resolveCrossPage 내부에 비스프레드(직접 프로퍼티 접근)
   // 소비가 생기면 undefined 경로가 폭발/분기해 이 패리티가 깨진다.
-  const metaUndef = { width: 190, height: 260, spread: 2, pageStart: 'left', paragraphStyle: undefined, textStyle: undefined };
-  const metaEmpty = { width: 190, height: 260, spread: 2, pageStart: 'left', paragraphStyle: {}, textStyle: {} };
+  const metaUndef = { width: 190, height: 260, spread: 2, slotMode: 'positional', paragraphStyle: undefined, textStyle: undefined };
+  const metaEmpty = { width: 190, height: 260, spread: 2, slotMode: 'positional', paragraphStyle: {}, textStyle: {} };
   const strip = (t) => JSON.stringify([...t.values()].map((e) => ({
     pageNumber: e.pageNumber,
     row: e.row,

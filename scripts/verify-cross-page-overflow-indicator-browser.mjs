@@ -87,7 +87,7 @@ try {
       columns: 6,
       gap: 3,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
       textStyle: { fontSize: 4 },
       pages: [
@@ -158,7 +158,7 @@ try {
     document.body.appendChild(docEl);
     docEl.crossPageSpan = true;
     docEl.data = {
-      id: 'ovc-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: 2, pageStart: 'left',
+      id: 'ovc-doc', width: 190, height: 200, columns: 6, gap: 3, spreadPages: 2, slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 },
       pages: [
         mkPage(1, [

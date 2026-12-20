@@ -2,6 +2,8 @@
  * 색인(Index) 데이터 모델.
  */
 
+import type { BookDocumentScope } from "./book.type";
+
 export type IndexPageRangeType =
   | "currentPage"
   | "toNextStyleChange"
@@ -53,7 +55,7 @@ export type IndexMarkerData = {
 };
 
 /** `EditManager.generateIndex`의 배치 옵션. */
-export type IndexGenerateCallOptions = { placement?: "auto" | "place-gun" };
+export type IndexGenerateCallOptions = { placement?: "auto" | "place-gun"; bookScope?: BookDocumentScope };
 
 export type IndexGenerateOptions = {
   title: string;
@@ -70,6 +72,8 @@ export type IndexGenerateOptions = {
   replaceExisting?: boolean;
   /** 숨김 프레임(visible: false)의 마커 포함 여부. 기본 false. omit-when-default */
   includeHiddenEntries?: boolean;
+  /** 북 문서 포함. omit-when-false. */
+  includeBookDocuments?: boolean;
   separators?: {
     followingTopic?: string;      // 기본 '  ' (공백 2칸)
     betweenPageNumbers?: string;  // 기본 ',\u2002' (쉼표 + EN 공백)

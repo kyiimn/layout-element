@@ -35,7 +35,6 @@ const buildStandaloneDoc = (restartEvery: FootnoteRestartEvery): DocumentData =>
   columns: 1,
   gap: 0,
   spreadPages: 2,
-  pageStart: "right",
   paragraphStyle: {},
   textStyle: {},
   footnoteOptions: {
@@ -127,7 +126,6 @@ const buildThreadedDoc = (restartEvery: FootnoteRestartEvery, numberingStyle: "a
     columns: 1,
     gap: 0,
     spreadPages: 2,
-    pageStart: "right",
     paragraphStyle: {},
     textStyle: {},
     footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, numberingStyle, restartEvery },
@@ -268,7 +266,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, restartEvery: "none" },
@@ -322,7 +319,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       endnoteOptions: { ...DEFAULT_ENDNOTE_OPTIONS, numberingStyle: "arabic", restartEvery: "story" },
@@ -375,7 +371,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, restartEvery: "none" },
@@ -425,7 +420,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, restartEvery, startAt: 5.9 },
@@ -502,7 +496,7 @@ describe("note-numbering", () => {
     expect(byPage.footnotes.get("fn-A2")?.index).toBe(5);
     expect(byPage.footnotes.get("fn-A3")?.index).toBe(5);
 
-    // spread (pageStart right => p1 solo row, p2+p3 row, p4+p5 row): A1(5), B1(5), A2(5), A3(5)
+    // spread (홀짝 슬롯: p1 solo row, p2+p3 row, p4+p5 row): A1(5), B1(5), A2(5), A3(5)
     const bySpread = computeDocumentNoteNumbers(makeDoc("spread"), createAndLayoutDocEngine(makeDoc("spread")));
     expect(bySpread.footnotes.get("fn-A1")?.index).toBe(5);
     expect(bySpread.footnotes.get("fn-B1")?.index).toBe(5);
@@ -540,7 +534,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       endnoteOptions: { ...DEFAULT_ENDNOTE_OPTIONS, numberingStyle: "arabic", restartEvery: "continuous", startAt: 3 },
@@ -575,7 +568,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       endnoteOptions: { ...DEFAULT_ENDNOTE_OPTIONS, numberingStyle: "arabic", restartEvery: "continuous" },
@@ -635,7 +627,6 @@ describe("note-numbering", () => {
       columns: 1,
       gap: 0,
       spreadPages: 2,
-      pageStart: "right",
       paragraphStyle: {},
       textStyle: {},
       footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, restartEvery: "none" },

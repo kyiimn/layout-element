@@ -1,0 +1,149 @@
+/**
+ * 북 매니페스트(`BookData`) 정규화 순수 함수.
+ *
+ * 잘못된 입력을 throw 없이 결정론적으로 치유한다. DOM·window 참조 금지.
+ *
+ * @file src/engine/book-normalize.ts
+ */
+
+import type {
+  BookData,
+  BookDocumentEntry,
+  BookDocumentNumberingOverride,
+  BookNumberFormat,
+  BookNumberingOptions,
+  BookPageOrderPolicy,
+  BookSyncOptions,
+} from "../types";
+
+const DEFAULT_PAGE_ORDER: BookPageOrderPolicy = "continue-from-previous";
+const DEFAULT_PAGE_COUNT_SCOPE = "book";
+const DEFAULT_PAGE_FORMAT: BookNumberFormat = "decimal";
+const DEFAULT_CHAPTER_FORMAT: BookNumberFormat = "decimal";
+
+const normalizeNumberingOptions = (
+  raw: BookNumberingOptions | undefined,
+): BookNumberingOptions | undefined => {
+  if (raw === undefined) return undefined;
+  const normalized: BookNumberingOptions = {
+    ...(raw.pageOrder !== undefined && raw.pageOrder !== DEFAULT_PAGE_ORDER && { pageOrder: raw.pageOrder }),
+    ...(raw.insertBlankPage === true && { insertBlankPage: true }),
+    ...(raw.autoUpdatePageAndSectionNumbers === false && { autoUpdatePageAndSectionNumbers: false }),
+    ...(raw.pageCountScope !== undefined && raw.pageCountScope !== DEFAULT_PAGE_COUNT_SCOPE && { pageCountScope: raw.pageCountScope }),
+  };
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+};
+
+const normalizeSyncOptions = (
+  raw: BookSyncOptions | undefined,
+): BookSyncOptions | undefined => {
+  if (raw === undefined) return undefined;
+  const normalized: BookSyncOptions = {
+    ...(raw.paragraphStyles === false && { paragraphStyles: false }),
+    ...(raw.characterStyles === false && { characterStyles: false }),
+    ...(raw.colors === false && { colors: false }),
+    ...(raw.masters === false && { masters: false }),
+    ...(raw.tocStyles === false && { tocStyles: false }),
+    ...(raw.crossReferenceFormats === false && { crossReferenceFormats: false }),
+    ...(raw.lists === false && { lists: false }),
+    ...(raw.footnoteOptions === true && { footnoteOptions: true }),
+    ...(raw.endnoteOptions === true && { endnoteOptions: true }),
+  };
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+};
+
+const normalizePositiveInt = (value: number | undefined): number | undefined => {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  return Math.max(1, Math.floor(value));
+};
+
+const normalizeDocumentNumbering = (
+  raw: BookDocumentNumberingOverride | undefined,
+): BookDocumentNumberingOverride | undefined => {
+  if (raw === undefined) return undefined;
+  const prefix = raw.pageNumberPrefix?.trim();
+  const startPageNumber = normalizePositiveInt(raw.startPageNumber);
+  const startChapterNumber = normalizePositiveInt(raw.startChapterNumber);
+  const normalized: BookDocumentNumberingOverride = {
+    ...(raw.pageMode === "start-at" && { pageMode: "start-at" as const }),
+    ...(raw.pageMode === "start-at" && startPageNumber !== undefined && { startPageNumber }),
+    ...(raw.pageNumberFormat !== undefined && raw.pageNumberFormat !== DEFAULT_PAGE_FORMAT && { pageNumberFormat: raw.pageNumberFormat }),
+    ...(prefix !== undefined && prefix.length > 0 && { pageNumberPrefix: prefix }),
+    ...(raw.chapterMode !== undefined && raw.chapterMode !== "continue" && { chapterMode: raw.chapterMode }),
+    ...(raw.chapterMode === "start-at" && startChapterNumber !== undefined && { startChapterNumber }),
+    ...(raw.chapterNumberFormat !== undefined && raw.chapterNumberFormat !== DEFAULT_CHAPTER_FORMAT && { chapterNumberFormat: raw.chapterNumberFormat }),
+  };
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+};
+
+const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => {
+  const numbering = normalizeDocumentNumbering(entry.numbering);
+  return {
+    id: entry.id,
+    title: entry.title,
+    sourceRef: entry.sourceRef,
+    ...(numbering !== undefined && { numbering }),
+    ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
+  };
+};
+
+/**
+ * `BookData`를 결정론적으로 정규화한다.
+ *
+ * - 중복 `documents[].id`는 첫 등장만 유지한다.
+ * - `styleSourceDocumentId`가 미지정이거나 목록에 없으면 `documents[0]?.id`로 치유한다(빈 목록이면 생략).
+ * - 기본값과 같은 옵션 필드는 omit-when-default로 제거한다.
+ *
+ * @param raw - 정규화할 북 데이터
+ * @returns 새로 조립한 정규화 `BookData` (입력 불변)
+ * @throws 없음 — 잘못된 항목은 결정론적으로 치유·생략한다
+ * @example
+ * ```ts
+ * const normalized = normalizeBookData({
+ *   id: 'book-1',
+ *   name: '내 책',
+ *   documents: [
+ *     { id: 'doc-1', title: '서문', sourceRef: 'chapters/01.pubx' },
+ *     { id: 'doc-1', title: '중복', sourceRef: 'chapters/dup.pubx' },
+ *   ],
+ *   styleSourceDocumentId: 'missing-doc',
+ * });
+ * // documents → [{ id: 'doc-1', ... }], styleSourceDocumentId → 'doc-1'
+ * ```
+ */
+export const normalizeBookData = (raw: BookData): BookData => {
+  const seenIds = new Set<string>();
+  const documents: BookDocumentEntry[] = [];
+  for (const entry of raw.documents ?? []) {
+    if (typeof entry?.id !== "string" || entry.id.length === 0) continue;
+    if (seenIds.has(entry.id)) continue;
+    seenIds.add(entry.id);
+    documents.push(
+      normalizeDocumentEntry({
+        id: entry.id,
+        title: typeof entry.title === "string" ? entry.title : "",
+        sourceRef: typeof entry.sourceRef === "string" ? entry.sourceRef : "",
+        ...(entry.numbering !== undefined && { numbering: entry.numbering }),
+        ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
+      }),
+    );
+  }
+
+  const requestedSourceId = raw.styleSourceDocumentId;
+  const styleSourceDocumentId =
+    requestedSourceId !== undefined && seenIds.has(requestedSourceId)
+      ? requestedSourceId
+      : documents[0]?.id;
+
+  const numberingOptions = normalizeNumberingOptions(raw.numberingOptions);
+  const syncOptions = normalizeSyncOptions(raw.syncOptions);
+
+  return {
+    id: raw.id,
+    name: raw.name,
+    documents,
+    ...(styleSourceDocumentId !== undefined && { styleSourceDocumentId }),
+    ...(numberingOptions !== undefined && { numberingOptions }),
+    ...(syncOptions !== undefined && { syncOptions }),
+  };
+};

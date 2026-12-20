@@ -376,7 +376,7 @@ describe('EditManager align/distribute', () => {
       columns: 4,
       gap: 10,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.25 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
       pages: [

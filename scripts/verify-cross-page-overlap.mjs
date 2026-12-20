@@ -10,7 +10,7 @@
  * 검증: 드래그 중 대상 페이지 문단의 `overlayEngines`에 `TransientOverlay`가
  * 주입되는지, 드롭 후 실제 `FrameEngine`으로 대체되는지 확인한다.
  * (스팬 이동 후 정지 상태 회피는 move-content B-27 시나리오에서 검증 —
- * 이 픽스처는 pageStart:'right'·spread 2로 p1/p2가 행을 공유하지 않아
+ * 이 픽스처는 홀짝(page-number)·spread 2로 p1/p2가 행을 공유하지 않아
  * 스팬이 해석되지 않는다.)
  *
  * 실행: npx tsx scripts/verify-cross-page-overlap.mjs

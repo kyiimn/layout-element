@@ -104,7 +104,7 @@ await page.evaluate(({ TEXT, IMG_DATA_URI }) => {
   docEl.data = {
     id: 'ot-doc',
     width: 190, height: 260, columns: 6, gap: 3,
-    spreadPages: 3, pageStart: 'left',
+    spreadPages: 3, slotMode: 'positional',
     paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
     textStyle: { fontSize: 4 },
     pages: [

@@ -14,7 +14,7 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData, type DataRecord } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData, type DataRecord, type BookDocumentRuntimeContext } from "@/types";
 import { createLogger } from "@/utils/logger";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
@@ -42,7 +42,7 @@ import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
 import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
 import { projectMasterFramesForPage } from "./master-resolver";
-import { cloneListCounterState, type ListCounterState } from "./list-numbering";
+import { areListCounterSeedMapsEqual, cloneListCounterState, type ListCounterState } from "./list-numbering";
 import { normalizeParagraphBlocks } from "./style-resolver";
 import {
   localRectOf,
@@ -131,6 +131,31 @@ export type CrossPagePrintSnippet = {
   placements: CrossPagePrintPlacement[];
 };
 
+const primitiveArraysEqual = (
+  a: readonly string[] | readonly number[] | undefined,
+  b: readonly string[] | readonly number[] | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
+};
+
+const bookContextsEqual = (
+  a: BookDocumentRuntimeContext | undefined,
+  b: BookDocumentRuntimeContext | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.documentId === b.documentId &&
+    a.pageCountText === b.pageCountText &&
+    a.chapterNumberText === b.chapterNumberText &&
+    primitiveArraysEqual(a.formattedPageNumbers, b.formattedPageNumbers) &&
+    primitiveArraysEqual(a.effectivePageNumbers, b.effectivePageNumbers) &&
+    areListCounterSeedMapsEqual(a.initialNamedListSeeds, b.initialNamedListSeeds)
+  );
+};
+
 export class DocumentEngine {
   private _data: DocumentData;
   private _ppm: number;
@@ -141,6 +166,10 @@ export class DocumentEngine {
 
   /** 데이터 병합 활성 레코드 (런타임 전용, 직렬화 금지). */
   private _dataRecordContext: DataRecord | undefined = undefined;
+  /** 북 런타임 컨텍스트 (런타임 전용, 직렬화 금지). */
+  private _bookContext: BookDocumentRuntimeContext | undefined = undefined;
+  /** 마지막 명명 목록 해석의 북 연속(`continueAcrossBook`) 최종 카운터 스냅샷. */
+  private _bookFinalNamedListStates: Map<string, ListCounterState> = new Map();
   private _hasNamedListSeedsActive = false;
   private _lastListCounterChangedIds: Set<string> = new Set();
   private _storyEngine: StoryEngine | null = null;
@@ -288,6 +317,53 @@ export class DocumentEngine {
   /** 데이터 병합 활성 레코드 설정 (런타임 전용 — 미리 보기/단일 레코드 채우기). */
   set dataRecordContext(record: DataRecord | undefined) {
     this._dataRecordContext = record;
+  }
+
+  /** 북 런타임 컨텍스트 조회 (런타임 전용). */
+  get bookContext(): BookDocumentRuntimeContext | undefined {
+    return this._bookContext;
+  }
+
+  /**
+   * 북 런타임 컨텍스트를 주입한다. 값이 변경되면 마스터 변수 문맥과 명명 목록 시드를
+   * 즉시 재반영한다. `undefined`면 단일 문서 기본 동작으로 복원한다.
+   *
+   * @param ctx - 북 문서 런타임 컨텍스트 또는 해제 시 `undefined`
+   * @returns 없음
+   * @throws 없음
+   * @example
+   * engine.setBookContext({
+   *   documentId: 'doc-2',
+   *   formattedPageNumbers: ['4', '5'],
+   *   effectivePageNumbers: [4, 5],
+   *   pageCountText: '8',
+   *   chapterNumberText: '2',
+   * });
+   */
+  setBookContext(ctx: BookDocumentRuntimeContext | undefined): void {
+    if (bookContextsEqual(this._bookContext, ctx)) return;
+    this._bookContext = ctx;
+    if (this._pageEngines.length === 0) return;
+    this._resolveMasterPages();
+    this.resolveDocumentListCounters();
+  }
+
+  /**
+   * 마지막 명명 목록 해석의 최종 카운터 상태 중 `continueAcrossBook === true`인 목록만
+   * 깊은 복사해 반환한다.
+   *
+   * @returns 목록 이름 → 최종 `ListCounterState` 복사본 맵
+   * @throws 없음
+   * @example
+   * const states = engineA.getFinalNamedListStates();
+   * engineB.setBookContext({ ...ctx, initialNamedListSeeds: states });
+   */
+  getFinalNamedListStates(): ReadonlyMap<string, ListCounterState> {
+    const out = new Map<string, ListCounterState>();
+    for (const [name, state] of this._bookFinalNamedListStates) {
+      out.set(name, cloneListCounterState(state));
+    }
+    return out;
   }
 
   get data(): DocumentData {
@@ -1157,7 +1233,7 @@ export class DocumentEngine {
     const docMeta: RowTableDocMeta = {
       width: this._data.width,
       height: this._data.height,
-      pageStart: this._data.pageStart ?? 'right',
+      ...(this._data.slotMode !== undefined && { slotMode: this._data.slotMode }),
       spread: this._data.spreadPages ?? 1,
     };
     const table = buildRowTable(docMeta, pages);
@@ -1177,10 +1253,12 @@ export class DocumentEngine {
         slotPos: pos,
         masters,
       });
+      const bookContext = this._bookContext;
       const varCtx: PageVariableContext = overrideCtx ?? {
-        pageNumber: String(effNum),
-        pageCount: String(this._pageEngines.length),
+        pageNumber: bookContext?.formattedPageNumbers[i] ?? String(effNum),
+        pageCount: bookContext?.pageCountText ?? String(this._pageEngines.length),
         sectionName: effectiveSections[i] ?? '',
+        chapterNumber: bookContext?.chapterNumberText ?? '1',
       };
       if (overrideCtx === undefined && this._dataRecordContext !== undefined) {
         varCtx.dataRecord = this._dataRecordContext;
@@ -1246,8 +1324,8 @@ export class DocumentEngine {
     const docMeta: RowTableDocMeta = {
       width: this._data.width,
       height: this._data.height,
+      ...(this._data.slotMode !== undefined && { slotMode: this._data.slotMode }),
       spread: this._data.spreadPages,
-      pageStart: this._data.pageStart,
       paragraphStyle: this._data.paragraphStyle ?? {},
       textStyle: this._data.textStyle ?? {},
     };
@@ -1359,8 +1437,8 @@ export class DocumentEngine {
     const docMeta: RowTableDocMeta = {
       width: this._data.width,
       height: this._data.height,
+      ...(this._data.slotMode !== undefined && { slotMode: this._data.slotMode }),
       spread: this._data.spreadPages,
-      pageStart: this._data.pageStart,
       paragraphStyle: this._data.paragraphStyle ?? {},
       textStyle: this._data.textStyle ?? {},
     };
@@ -1914,8 +1992,8 @@ export class DocumentEngine {
     const table = buildRowTable({
       width: this._data.width,
       height: this._data.height,
+      ...(this._data.slotMode !== undefined && { slotMode: this._data.slotMode }),
       spread: this._data.spreadPages,
-      pageStart: this._data.pageStart,
       paragraphStyle: this._data.paragraphStyle ?? {},
       textStyle: this._data.textStyle ?? {},
     }, pages);
@@ -2520,7 +2598,20 @@ export class DocumentEngine {
       if (anyUsed) break;
     }
 
+    const cloneIncomingBookSeeds = (): Map<string, ListCounterState> => {
+      const next = new Map<string, ListCounterState>();
+      const incoming = this._bookContext?.initialNamedListSeeds;
+      if (incoming !== undefined) {
+        for (const [name, state] of incoming) {
+          next.set(name, cloneListCounterState(state));
+        }
+      }
+      return next;
+    };
+
     if (!anyUsed && !this._hasNamedListSeedsActive) {
+      // Preserve incoming book-level named-list seeds through intermediate docs that use no lists.
+      this._bookFinalNamedListStates = cloneIncomingBookSeeds();
       return false;
     }
 
@@ -2567,18 +2658,32 @@ export class DocumentEngine {
         }
       }
       this._hasNamedListSeedsActive = false;
+      this._bookFinalNamedListStates = cloneIncomingBookSeeds();
       return cleared;
     }
 
-    const listDefMap = new Map<string, { continueAcrossStories: boolean; continueAcrossPages: boolean }>();
+    const listDefMap = new Map<
+      string,
+      { continueAcrossStories: boolean; continueAcrossPages: boolean; continueAcrossBook: boolean }
+    >();
     for (const def of this._data.lists ?? []) {
       listDefMap.set(def.name, {
         continueAcrossStories: def.continueAcrossStories !== false,
         continueAcrossPages: def.continueAcrossPages !== false,
+        continueAcrossBook: def.continueAcrossBook === true,
       });
     }
 
     const accumulatedStates = new Map<string, ListCounterState>();
+    const bookSeeds = this._bookContext?.initialNamedListSeeds;
+    if (bookSeeds !== undefined) {
+      for (const [name, state] of bookSeeds) {
+        if (listDefMap.get(name)?.continueAcrossBook === true) {
+          accumulatedStates.set(name, cloneListCounterState(state));
+        }
+      }
+    }
+    const bookFinalStates = cloneIncomingBookSeeds();
     const processedStories = new Set<string>();
     let anyChanged = false;
     let seedsActive = false;
@@ -2597,6 +2702,9 @@ export class DocumentEngine {
     const mergeFinalStates = (finalStates: ReadonlyMap<string, ListCounterState>): void => {
       for (const [name, st] of finalStates) {
         const def = listDefMap.get(name);
+        if (def?.continueAcrossBook === true) {
+          bookFinalStates.set(name, cloneListCounterState(st));
+        }
         if (def && !def.continueAcrossStories) continue;
         accumulatedStates.set(name, cloneListCounterState(st));
       }
@@ -2651,6 +2759,7 @@ export class DocumentEngine {
     }
 
     this._hasNamedListSeedsActive = seedsActive;
+    this._bookFinalNamedListStates = bookFinalStates;
     return anyChanged;
   }
 

@@ -237,6 +237,7 @@ describe('Phase 3: Master Edit Interactions & Variable Context', () => {
       pageNumber: '[쪽번호]',
       pageCount: '[전체쪽수]',
       sectionName: '[섹션이름]',
+      chapterNumber: '[장번호]',
     });
 
     const engine = DocumentEngine.create(viewDoc!, font, color, 96 / 25.4);

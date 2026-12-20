@@ -97,7 +97,7 @@ await page.evaluate(({ DRAG_TEXT, TARGET_TEXT }) => {
   });
   docEl.data = {
     id: 'bcp-doc', width: 190, height: 260, columns: 6, gap: 3,
-    spreadPages: 2, pageStart: 'left',
+    spreadPages: 2, slotMode: 'positional',
     paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 },
     pages: [
       mkPage(1, [

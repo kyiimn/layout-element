@@ -39,9 +39,9 @@ import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, Lay
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, TocGenerateOptions, IndexGenerateOptions, IndexGenerateCallOptions, IndexStoryPlaceContent, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, TocGenerateOptions, IndexGenerateOptions, IndexGenerateCallOptions, IndexStoryPlaceContent, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem, BookDocumentScope } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, refreshTocInstances, needsTocPlacement, canonicalizeTocStyle, upsertTocStylePure, generateOrUpdateIndex, needsIndexPlacement,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, refreshTocInstances, needsTocPlacement, canonicalizeTocStyle, upsertTocStylePure, generateOrUpdateBookToc, generateOrUpdateIndex, generateOrUpdateBookIndex, needsIndexPlacement,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -114,7 +114,7 @@ const SHIFT_EXTEND_TRANSFER_WINDOW_MS = 200;
 const PAGE_GUTTER_TOLERANCE_PX = 2;
 const REPARENT_DELTA_EPSILON_MM = 1e-4;
 
-/** 파생 스토리(목차) 자동 프레임을 페이지 여백에 맞춰 만든다(단일 소스 — `_ensureStoryHasTextFrame`과 공유). */
+/** 파생 스토리(목차·색인) 자동 프레임을 페이지 여백에 맞춰 만든다(편집기 배치 전용 — `_ensureStoryHasTextFrame`과 공유). */
 const buildAutoStoryFrame = (
   page: PageData,
   tfId: string,
@@ -7438,10 +7438,108 @@ export class EditManager {
     ]);
   }
 
+  /**
+   * 북 스코프 작업 결과 맵에서 현재 문서를 제외한 변경 문서를 콜백으로 통지한다.
+   */
+  private _notifyChangedBookDocuments(
+    bookScope: BookDocumentScope,
+    documents: ReadonlyMap<string, DocumentData>,
+  ): void {
+    const others = new Map<string, DocumentData>();
+    for (const [id, next] of documents) {
+      if (id === bookScope.documentId) continue;
+      if (bookScope.docsById.get(id) !== next) others.set(id, next);
+    }
+    if (others.size > 0) bookScope.onOtherDocumentsChanged?.(others);
+  }
+
+  /**
+   * 단일 문서 또는 북 스코프로 TOC를 생성·갱신한다.
+   *
+   * 북 스코프(`bookScope`)가 있으면 현재 문서를 `docsById`의 대상 문서 자리에 주입해
+   * `generateOrUpdateBookToc`을 호출하고, 대상 외 변경 문서를 콜백으로 통지한다.
+   */
+  private _generateTocScoped(
+    doc: DocumentData,
+    tocStyleId: string,
+    targetFrameId: string | undefined,
+    engine: DocumentEngine | undefined,
+    bookScope: BookDocumentScope | undefined,
+  ): { doc: DocumentData; tocInstance: TocInstanceData; createdStory?: StoryData } | null {
+    if (bookScope === undefined) {
+      const res = generateOrUpdateToc(doc, tocStyleId, targetFrameId, engine);
+      if (res === null) return null;
+      return {
+        doc: res.doc,
+        tocInstance: res.tocInstance,
+        ...(res.createdStory !== undefined && { createdStory: res.createdStory }),
+      };
+    }
+    const docs = new Map<string, DocumentData>(bookScope.docsById);
+    docs.set(bookScope.documentId, doc);
+    const engines =
+      engine !== undefined
+        ? new Map<string, DocumentEngine>([[bookScope.documentId, engine]])
+        : undefined;
+    const res = generateOrUpdateBookToc(
+      bookScope.book,
+      docs,
+      tocStyleId,
+      bookScope.documentId,
+      targetFrameId,
+      engines,
+    );
+    if (res === null) return null;
+    const nextDoc = res.documents.get(bookScope.documentId);
+    if (nextDoc === undefined) return null;
+    this._notifyChangedBookDocuments(bookScope, res.documents);
+    return {
+      doc: nextDoc,
+      tocInstance: res.tocInstance,
+      ...(res.createdStory !== undefined && { createdStory: res.createdStory }),
+    };
+  }
+
+  /**
+   * 단일 문서 또는 북 스코프로 색인 스토리를 생성·갱신한다.
+   */
+  private _generateIndexScoped(
+    doc: DocumentData,
+    options: IndexGenerateOptions,
+    targetFrameId: string | undefined,
+    engine: DocumentEngine | undefined,
+    bookScope: BookDocumentScope | undefined,
+  ): { doc: DocumentData; story: StoryData } | null {
+    if (bookScope === undefined) {
+      const res = generateOrUpdateIndex(doc, options, targetFrameId, engine);
+      return { doc: res.doc, story: res.story };
+    }
+    const docs = new Map<string, DocumentData>(bookScope.docsById);
+    docs.set(bookScope.documentId, doc);
+    const engines =
+      engine !== undefined
+        ? new Map<string, DocumentEngine>([[bookScope.documentId, engine]])
+        : undefined;
+    const res = generateOrUpdateBookIndex(
+      bookScope.book,
+      docs,
+      options,
+      bookScope.documentId,
+      targetFrameId,
+      engines,
+    );
+    if (res === null) return null;
+    const nextDoc = res.documents.get(bookScope.documentId);
+    if (nextDoc === undefined) return null;
+    this._notifyChangedBookDocuments(bookScope, res.documents);
+    return { doc: nextDoc, story: res.story };
+  }
+
   generateToc(tocStyleId: string, targetFrameId?: string, options?: TocGenerateOptions): TocInstanceData | null {
     const placement = options?.placement ?? "auto";
+    const bookScope = options?.bookScope;
     const host = this._resolveLockupCommitHost();
-    if (placement === "place-gun" && targetFrameId === undefined && host) {
+    if (placement === "place-gun" && targetFrameId === undefined && host && bookScope === undefined) {
       const current = this._readFullDocument(host);
       if (current !== null && current !== undefined && needsTocPlacement(current, tocStyleId)) {
         const style = current.tocStyles?.find((s) => s.id === tocStyleId);
@@ -7453,7 +7551,7 @@ export class EditManager {
     let createdOrUpdated: TocInstanceData | null = null;
     const committed = this._commitDocumentMutation((doc) => {
       const host = this._resolveLockupCommitHost();
-      const res = generateOrUpdateToc(doc, tocStyleId, targetFrameId, host?.engine ?? undefined);
+      const res = this._generateTocScoped(doc, tocStyleId, targetFrameId, host?.engine ?? undefined, bookScope);
       if (!res) return null;
       createdOrUpdated = res.tocInstance;
       return this._ensureStoryHasTextFrame(res.doc, res.tocInstance.storyId, "first", "toc");
@@ -7471,8 +7569,9 @@ export class EditManager {
     options?: TocGenerateOptions,
   ): TocInstanceData | null {
     const placement = options?.placement ?? "auto";
+    const bookScope = options?.bookScope;
     const canonical = canonicalizeTocStyle(tocStyle);
-    if (placement === "place-gun" && targetFrameId === undefined) {
+    if (placement === "place-gun" && targetFrameId === undefined && bookScope === undefined) {
       const host = this._resolveLockupCommitHost();
       const current = host ? this._readFullDocument(host) : null;
       const willPlace =
@@ -7492,10 +7591,18 @@ export class EditManager {
     const committed = this._commitDocumentMutation((doc) => {
       const docWithStyle: DocumentData = { ...doc, tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonical) };
       const host = this._resolveLockupCommitHost();
-      const res = generateOrUpdateToc(docWithStyle, canonical.id, targetFrameId, host?.engine ?? undefined);
+      const res = this._generateTocScoped(
+        docWithStyle,
+        canonical.id,
+        targetFrameId,
+        host?.engine ?? undefined,
+        bookScope,
+      );
       if (res === null) return null;
       createdOrUpdated = res.tocInstance;
-      if (res.createdStory !== undefined && (res.createdStory.textFrameIds?.length ?? 0) === 0) {
+      const story = res.doc.stories?.find((s) => s.id === res.tocInstance.storyId);
+      const hasFrame = story !== undefined ? (story.textFrameIds?.length ?? 0) > 0 : false;
+      if (!hasFrame) {
         return this._ensureStoryHasTextFrame(res.doc, res.tocInstance.storyId, "first", "toc");
       }
       return res.doc;
@@ -7749,8 +7856,9 @@ export class EditManager {
     generateOptions?: IndexGenerateCallOptions,
   ): StoryData | null {
     const placement = generateOptions?.placement ?? "auto";
+    const bookScope = generateOptions?.bookScope;
     const host = this._resolveLockupCommitHost();
-    if (placement === "place-gun" && targetFrameId === undefined && host) {
+    if (placement === "place-gun" && targetFrameId === undefined && host && bookScope === undefined) {
       const current = this._readFullDocument(host);
       if (current !== null && current !== undefined && needsIndexPlacement(current, options)) {
         const nextItem: PlaceGunItem = {
@@ -7777,7 +7885,14 @@ export class EditManager {
     let generatedStory: StoryData | null = null;
     const committed = this._commitDocumentMutation((doc) => {
       const host = this._resolveLockupCommitHost();
-      const res = generateOrUpdateIndex(doc, options, targetFrameId, host?.engine ?? undefined);
+      const res = this._generateIndexScoped(
+        doc,
+        options,
+        targetFrameId,
+        host?.engine ?? undefined,
+        bookScope,
+      );
+      if (res === null) return null;
       generatedStory = res.story;
       return res.story.id
         ? this._ensureStoryHasTextFrame(res.doc, res.story.id, "last", "index")
@@ -10248,7 +10363,7 @@ export class EditManager {
     if (!doc) return false;
     const pages = doc.pages ?? [];
     const table = buildRowTable(
-      { width: doc.width, height: doc.height, spread: doc.spreadPages ?? 1, pageStart: doc.pageStart, paragraphStyle: doc.paragraphStyle, textStyle: doc.textStyle },
+      { width: doc.width, height: doc.height, spread: doc.spreadPages ?? 1, ...(doc.slotMode !== undefined && { slotMode: doc.slotMode }), paragraphStyle: doc.paragraphStyle, textStyle: doc.textStyle },
       pages,
     );
     const rows = new Set<number>();

@@ -490,7 +490,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       { id: 'p1', pageNumber: 1, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, children: [spanFrame] },
       { id: 'p2', pageNumber: 2, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, children: [] },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, spreadPages: 2, slotMode: 'positional', pages };
     const built = buildAlignDocument(doc, { frameIds: ['span'], kind: 'left', reference: 'auto' });
     expect(built).not.toBeNull();
     const { document: nextDoc } = built!;
@@ -521,7 +521,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       { id: 'p1', pageNumber: 1, width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [absFrame('a', 180, 10, 20, 10), absFrame('b', 10, 10, 20, 10)] },
       { id: 'p2', pageNumber: 2, width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, slotMode: 'positional', pages };
     const built = buildAlignDocument(doc, { frameIds: ['a', 'b'], kind: 'right', reference: 'spread' });
     expect(built).not.toBeNull();
     const { document: nextDoc } = built!;
@@ -546,7 +546,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       { id: 'p1', pageNumber: 1, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [spanFrame] },
       { id: 'p2', pageNumber: 2, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, slotMode: 'positional', pages };
     // 걸침 전체 폭(소유 190 + 도착 destWidthMm 50)을 반영해 center-x 수평 이동이 실행되어야 한다.
     const built = buildAlignDocument(doc, { frameIds: ['span'], kind: 'center-x', reference: 'auto' });
     expect(built).not.toBeNull();
@@ -641,7 +641,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       { id: 'p1', pageNumber: 1, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [absFrame('a', 10, 10, 10, 10), absFrame('b', 30, 10, 10, 10)] },
       { id: 'p2', pageNumber: 2, width: 200, height: 300, paddingLeft: 10, paddingRight: 10, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, children: [absFrame('c', 50, 10, 10, 10)] },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, slotMode: 'positional', pages };
     expect(buildDistributeDocument(doc, { frameIds: ['a', 'b', 'c'], kind: 'space-x', reference: 'margin' })).toBeNull();
   });
 
@@ -667,7 +667,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
         ],
       },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: {}, textStyle: {}, spreadPages: 2, slotMode: 'positional', pages };
     const built = buildAlignDocument(doc, { frameIds: ['a', 'b'], kind: 'left', reference: 'selection' });
     expect(built).not.toBeNull();
     const { document: builtDoc } = built!;
@@ -694,7 +694,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       { id: 'p1', pageNumber: 1, width: 200, height: 300, paddingTop: 10, paddingBottom: 10, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, children: [spanFrame] },
       { id: 'p2', pageNumber: 2, width: 200, height: 300, paddingTop: 10, paddingBottom: 10, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, children: [] },
     ];
-    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, spreadPages: 2, pageStart: 'left', pages };
+    const doc: DocumentData = { width: 200, height: 300, columns: 4, gap: 0, paragraphStyle: { lineGap: 1.25 }, textStyle: { fontSize: 4 }, spreadPages: 2, slotMode: 'positional', pages };
     const built = buildAlignDocument(doc, { frameIds: ['span'], kind: 'bottom', reference: 'margin', staticPolicy: 'convert-absolute' });
     expect(built).not.toBeNull();
     const { document: builtDoc } = built!;
@@ -771,7 +771,7 @@ describe('buildAlignDocument / buildDistributeDocument', () => {
       columns: 4,
       gap: 10,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.25 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
       pages: [

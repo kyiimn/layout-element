@@ -22,7 +22,8 @@ import { ColorRegistry } from "@/resource/color-registry";
 import { collectTocEntryLinkRects, evaluateCrossReference, isTocOutOfDate, normalizeDocumentData } from "@/engine";
 import { ColorRegistryEngineImpl, DocumentEngine, FontLoaderEngineImpl, PageEngine } from "@/engine";
 import { screenPointToContainerMm } from "@/utils";
-import type { DocumentData, ParagraphBlockStyle, PlaceGunItem } from "@/types";
+import type { BookData, DocumentData, ParagraphBlockStyle, PlaceGunItem } from "@/types";
+import { INLINE_MARKER_SENTINEL } from "@/constants";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -493,6 +494,142 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     expect(docEl.data.tocStyles ?? []).toHaveLength(0);
     expect(docEl.data.tocInstances ?? []).toHaveLength(0);
 
+    docEl.remove();
+  });
+
+  it("WU-TOC-BOOK: saveTocStyleAndGenerateToc with bookScope collects all book documents and bypasses place-gun", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+    const otherDoc = structuredClone(makeBaseDoc({ id: "other-doc" })) as DocumentData;
+    const otherPage = otherDoc.pages![0]!;
+    otherPage.id = "other-page-1";
+    otherPage.pageNumber = undefined;
+    otherPage.children![0]!.id = "other-frame-1";
+    const otherTf = otherPage.children![0]!.children as {
+      id: string;
+      content: unknown;
+      styleName?: string;
+    };
+    otherTf.id = "other-tf-1";
+    otherTf.content = "다른 장";
+    otherTf.styleName = "H1";
+    const book: BookData = {
+      id: "book-1",
+      name: "Book",
+      documents: [
+        { id: "doc-longdoc", title: "D1", sourceRef: "d1" },
+        { id: "other-doc", title: "D2", sourceRef: "d2" },
+      ],
+    };
+    const result = manager.saveTocStyleAndGenerateToc(
+      {
+        id: "toc-book",
+        name: "목차",
+        title: "목차",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+        includeBookDocuments: true,
+      },
+      undefined,
+      {
+        placement: "place-gun",
+        bookScope: {
+          book,
+          docsById: new Map([["other-doc", otherDoc]]),
+          documentId: "doc-longdoc",
+        },
+      },
+    );
+    expect(result).not.toBeNull();
+    expect(manager.placeGunItems).toHaveLength(0);
+    expect(mutations).toBe(1);
+    const data = docEl.data;
+    const instance = data.tocInstances?.[0];
+    expect(instance).toBeDefined();
+    expect((instance?.generatedEntries ?? []).map((entry) => entry.text)).toEqual([
+      "제목 문단",
+      "본문 문단",
+      "다른 장",
+    ]);
+    expect(
+      instance?.generatedEntries?.some((entry) => entry.documentId === "other-doc"),
+    ).toBe(true);
+    const story = data.stories?.find((s) => s.role === "toc");
+    expect(story?.textFrameIds?.length ?? 0).toBeGreaterThan(0);
+    const storyContent = story?.content ?? [];
+    const storyText = (typeof storyContent === "string" ? [storyContent] : storyContent)
+      .map((item) => (typeof item === "string" ? item : item.content))
+      .join("");
+    expect(storyText).toContain("다른 장");
+    expect(storyText).toContain("2");
+    docEl.remove();
+  });
+
+  it("WU-IDX-BOOK: generateIndex with bookScope collects book-wide topics and commits once", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+    const otherDoc = structuredClone(makeBaseDoc({ id: "other-doc" })) as DocumentData;
+    const otherPage = otherDoc.pages![0]!;
+    otherPage.id = "other-page-1";
+    otherPage.pageNumber = undefined;
+    otherPage.children![0]!.id = "other-frame-1";
+    const otherTf = otherPage.children![0]!.children as { id: string; content: unknown };
+    otherTf.id = "other-tf-1";
+    otherTf.content = ["본문", { content: INLINE_MARKER_SENTINEL, indexMarkerIds: ["m-other"] }];
+    otherDoc.indexTopics = [{ id: "tp-other", levels: ["다른색인"] }];
+    otherDoc.indexMarkers = [{ id: "m-other", topicId: "tp-other", pageRangeType: "currentPage" }];
+    const book: BookData = {
+      id: "book-1",
+      name: "Book",
+      documents: [
+        { id: "doc-longdoc", title: "D1", sourceRef: "d1" },
+        { id: "other-doc", title: "D2", sourceRef: "d2" },
+      ],
+    };
+    const story = manager.generateIndex(
+      {
+        title: "색인",
+        format: "nested",
+        includeSectionHeadings: false,
+        includeBookDocuments: true,
+      },
+      undefined,
+      {
+        placement: "place-gun",
+        bookScope: {
+          book,
+          docsById: new Map([["other-doc", otherDoc]]),
+          documentId: "doc-longdoc",
+        },
+      },
+    );
+    expect(story).not.toBeNull();
+    expect(manager.placeGunItems).toHaveLength(0);
+    expect(mutations).toBe(1);
+    const content = story?.content ?? [];
+    const storyText = (typeof content === "string" ? [content] : content)
+      .map((item) => (typeof item === "string" ? item : item.content))
+      .join("");
+    expect(storyText).toContain("다른색인");
+    expect(storyText).toContain("2");
+    expect(
+      docEl.data.stories?.some((s) => s.role === "index" && (s.textFrameIds?.length ?? 0) > 0),
+    ).toBe(true);
     docEl.remove();
   });
 

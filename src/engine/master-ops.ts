@@ -1543,6 +1543,7 @@ export const setPageSectionName = (
  * 마스터 편집 뷰(`editingContext.kind === 'master'`)에서 `<LayoutDocument>`에 주입할
  * 투영 문서 데이터를 생성한다. 일반 문서의 `pages`와 `lockups`를 마스터 슬롯 및 마스터
  * 전용 `lockups`로 교체하고, 변수 토큰 미리보기용 `_masterVariableContext`를 부여한다.
+ * 마스터 슬롯은 위치 객체(슬롯0=좌)이므로 `slotMode: 'positional'`로 마킹한다.
  */
 export const buildMasterEditViewData = (
   doc: DocumentData,
@@ -1550,10 +1551,15 @@ export const buildMasterEditViewData = (
 ): DocumentData | null => {
   const master = doc.masters?.find((m) => m.id === masterId);
   if (!master) return null;
-  const { lockups: _docLockups, _masterVariableContext: _mvc, ...docRest } = doc;
+  const {
+    lockups: _docLockups,
+    _masterVariableContext: _mvc,
+    pageStart: _ignoredPageStart,
+    ...docRest
+  } = doc;
   return {
     ...docRest,
-    pageStart: 'left',
+    slotMode: 'positional',
     spreadPages: Math.max(1, master.pages.length),
     pages: master.pages.map((slot) => ({
       ...slot,
@@ -1564,6 +1570,7 @@ export const buildMasterEditViewData = (
       pageNumber: "[쪽번호]",
       pageCount: "[전체쪽수]",
       sectionName: "[섹션이름]",
+      chapterNumber: "[장번호]",
     },
   };
 };

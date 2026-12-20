@@ -980,7 +980,7 @@ await reset();
     const prev = doc.data;
     doc.data = {
       ...prev,
-      pageStart: 'left',
+      slotMode: 'positional',
       spreadPages: 2,
       pages: prev.pages.map((p, idx) => idx === 0
         ? {

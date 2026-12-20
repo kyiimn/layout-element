@@ -255,7 +255,7 @@ describe('ParagraphStyle.verticalAlign: justify — layout, overlap & cross-page
       columns: 2,
       gap: 4,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.5 },
       textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
       pages: [

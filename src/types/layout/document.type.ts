@@ -184,12 +184,18 @@ export type DocumentData = {
   outputMode?: 'pages' | 'spreads';
 
   /**
-   * 페이지 시작 방향 — 페이지 흐름이 펼침면 그리드의 어느 쪽에서 시작하는지.
-   * - `'right'`: recto 시작 (기본값) — 1페이지 앞에 `spreadPages - 1`개의
-   *   빈 슬롯을 두고 첫 행 우측 끝에서 시작한다.
-   * - `'left'`: verso 시작 — 1페이지가 첫 슬롯을 채우고 행이 가득 차게
-   *   이어진다.
-   * 펼침면(spread) 계산의 기준이 된다. 상속값이 아니라 문서 기준값이다.
+   * 펼침면 슬롯 단일 소스 선택.
+   * - `'page-number'`(기본, 생략): 페이지 유효 번호의 홀짝(홀수=우/recto, 짝수=좌/verso).
+   *   인디자인과 동일 — 문서·북의 단일 소스다.
+   * - `'positional'`: 배열 인덱스(0-based) = 슬롯 위치. 마스터 편집 뷰 투영 전용.
+   * omit-when-default. 저장 문서에는 `'positional'`이 기록되지 않는다.
+   */
+  slotMode?: 'page-number' | 'positional';
+
+  /**
+   * @deprecated 폐기 — 좌/우는 `slotMode`(페이지 번호 홀짝)로 유도한다.
+   * 직렬화 호환을 위해 round-trip만 보존되며 어떤 슬롯 계산도 읽지 않는다.
+   * 신규 코드는 사용하지 말 것.
    */
   pageStart?: 'left' | 'right';
 
@@ -348,6 +354,12 @@ export type ListDefinition = {
    * 생략 시 `true`. `false`면 새 페이지에 진입할 때 카운터를 리셋.
    */
   continueAcrossPages?: boolean;
+
+  /**
+   * 북 문서 경계를 넘어 번호를 이어갈지 여부.
+   * 생략 시 `false` (기존 문서 무변화). `true`면 앞 문서의 최종 카운터를 이어받는다.
+   */
+  continueAcrossBook?: boolean;
 };
 
 

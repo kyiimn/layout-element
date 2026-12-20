@@ -126,7 +126,7 @@ const docData = {
   height: 260,
   columns: 6,
   gap: 3,
-  pageStart: 'left',
+  slotMode: 'positional',
   spreadPages: 3,
   paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
   textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },

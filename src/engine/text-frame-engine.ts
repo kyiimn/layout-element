@@ -7374,6 +7374,7 @@ export class TextFrameEngine {
       prev?.pageNumber === ctx?.pageNumber &&
       prev?.pageCount === ctx?.pageCount &&
       prev?.sectionName === ctx?.sectionName &&
+      prev?.chapterNumber === ctx?.chapterNumber &&
       dataRecordsEqual(prev?.dataRecord, ctx?.dataRecord)
     ) {
       return false;

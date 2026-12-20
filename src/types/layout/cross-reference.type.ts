@@ -16,6 +16,7 @@ export type CrossReferenceBuildingBlock =
   | { type: "paraNum"; characterStyleName?: string }
   | { type: "pageNum"; characterStyleName?: string }
   | { type: "sectionName"; characterStyleName?: string }
+  | { type: "chapterNum"; characterStyleName?: string }
   | { type: "partialPara"; delimiter: string; includeDelimiter?: boolean; characterStyleName?: string };
 
 /**
@@ -42,6 +43,8 @@ export type CrossReferenceData = {
   targetParagraphIndex?: number;
   /** destinationType === 'textAnchor' 일 때 대상 TextAnchorData.id */
   targetAnchorId?: string;
+  /** 북 소속 타 문서 참조 시 대상 문서 ID. 동일 문서 참조는 생략. omit-when-undefined. */
+  targetDocumentId?: string;
   /** 적용된 CrossReferenceFormatData.id */
   formatId: string;
   /** 전체 상호 참조 필드에 적용할 문자 스타일. omit-when-undefined */

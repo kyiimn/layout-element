@@ -127,7 +127,7 @@ async function boot(page) {
     docEl.data = {
       id: 'xcm-doc',
       width: 190, height: 260, columns: 6, gap: 3,
-      spreadPages: 3, pageStart: 'left',
+      spreadPages: 3, slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
       textStyle: { fontSize: 4 },
       pages: [
@@ -867,7 +867,7 @@ try {
     const ts = { fontSize: 4 };
     const page6 = (n, children) => ({ id: `xcr-p${n}`, pageNumber: n, width: 391, height: 545, columns: c6, gap: 5, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, paragraphStyle: ps, textStyle: ts, children });
     docEl.data = {
-      id: 'xcr-doc', width: 391, height: 545, columns: c6, gap: 5, spreadPages: 3, pageStart: 'left',
+      id: 'xcr-doc', width: 391, height: 545, columns: c6, gap: 5, spreadPages: 3, slotMode: 'positional',
       paragraphStyle: ps, textStyle: ts,
       pages: [
         page6(1, [

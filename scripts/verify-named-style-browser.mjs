@@ -91,7 +91,7 @@ const result = await page.evaluate(async () => {
 
   const docData = {
     id: 'ns-doc', pages: [pageData], width: 391, height: 545, columns: 6, gap: 5,
-    pageStart: 'left', spreadPages: 1,
+    slotMode: 'positional', spreadPages: 1,
     paragraphStyle: { lineGap: 1.25, textAlign: 'justify' },
     textStyle: { fontSize: 4, fontFamily: '중앙신문명조', spaceRatio: 0.25, widthRatio: 0.8 },
     styles: [
@@ -167,7 +167,7 @@ const result = await page.evaluate(async () => {
     height: 545,
     columns: 6,
     gap: 5,
-    pageStart: 'left',
+    slotMode: 'positional',
     spreadPages: 1,
     paragraphStyle: { lineGap: 1.25, textAlign: 'justify' },
     textStyle: { fontSize: 4, fontFamily: '중앙신문명조', spaceRatio: 0.25, widthRatio: 0.8 },
@@ -258,7 +258,7 @@ const e2eResult = await page.evaluate(async () => {
   doc.data = {
     id: 'ns-e2e-doc',
     width: 391, height: 545, columns: 6, gap: 5,
-    pageStart: 'left', spreadPages: 1,
+    slotMode: 'positional', spreadPages: 1,
     paragraphStyle: { lineGap: 1.25, textAlign: 'justify' },
     textStyle: { fontSize: 4, fontFamily: '중앙신문명조', spaceRatio: 0.25, widthRatio: 0.8 },
     colors: { red: { c: 0, m: 255, y: 255, k: 0 } },

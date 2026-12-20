@@ -2,14 +2,14 @@ import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPR
 import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
 import { normalizeDocumentData } from "@/engine";
-import type { MasterPageData, PageVariableContext } from "@/types";
+import type { BookDocumentRuntimeContext, MasterPageData, PageVariableContext } from "@/types";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers, dataRecordsEqual } from "@/engine";
+import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers, dataRecordsEqual, pageSpreadRowOf, positionalRowOf } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -115,6 +115,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 출력 모드 단일 소스 (`'pages'` 기본). `undefined`면 키를 방출하지 않는다 (T10). */
   private _outputMode: 'pages' | 'spreads' | undefined = undefined;
   private _pageStart: 'left' | 'right' = 'right';
+  /** 슬롯 단일 소스 선택 — 기본 'page-number'(번호 홀짝), 'positional'(마스터 투영). */
+  private _slotMode: 'page-number' | 'positional' = 'page-number';
   private _spreadPages: number = 1;
 
   /** 스프레드(행) 종이 블럭 경계 스냅샷 — `bleedGuideVisible` 토글 시 재동기화용. */
@@ -145,6 +147,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 (직렬화 제외) */
   private _masterVariableContext?: PageVariableContext;
   private _dataRecordContext?: DataRecord;
+  /** 북 런타임 컨텍스트 (런타임 전용 — 문서 데이터에 저장되지 않는다). */
+  private _bookContext?: BookDocumentRuntimeContext;
   /** 장문 기능 문서 필드 (_engine 미생성 시 _rawData 폴백용) */
   private _longDocData: Pick<
     DocumentData,
@@ -256,6 +260,20 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._dataRecordContext = record;
     if (this._engine) {
       this._engine.dataRecordContext = record;
+      this.layout();
+      void this.render();
+    }
+  }
+
+  /**
+   * 북 런타임 컨텍스트 (페이지 번호·전체 쪽수·챕터 번호·명명 목록 시드).
+   * 화면 렌더링과 PDF 추출이 동일한 문맥을 소비한다.
+   */
+  get bookContext(): BookDocumentRuntimeContext | undefined { return this._bookContext; }
+  set bookContext(ctx: BookDocumentRuntimeContext | undefined) {
+    this._bookContext = ctx;
+    if (this._engine) {
+      this._engine.setBookContext(ctx);
       this.layout();
       void this.render();
     }
@@ -410,6 +428,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingLeft: this._paddingLeft,
       pageStart: this._pageStart,
       spreadPages: this._spreadPages,
+      ...(this._slotMode === 'positional' && { slotMode: 'positional' as const }),
       ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
       ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
       ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
@@ -429,6 +448,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       );
       this._engine.masterVariableContext = this._masterVariableContext;
       this._engine.dataRecordContext = this._dataRecordContext;
+      this._engine.setBookContext(this._bookContext);
       this._engine.crossPageSpan = this._crossPageSpan;
       this._engine.viewGutterEnabled = true;
     } else {
@@ -436,6 +456,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._engine.data = docData;
       this._engine.masterVariableContext = this._masterVariableContext;
       this._engine.dataRecordContext = this._dataRecordContext;
+      this._engine.setBookContext(this._bookContext);
       this._engine.ppm = this._ppm;
       // 페이지 엔진은 아직 이번 사이클에 편입되기 전이므로 검증하지 않고 보존만 한다.
       // 검증은 `layout()`에서 `adoptPageEngines` 이후에 수행한다 — stale
@@ -955,13 +976,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * 페이지를 pageNumber 슬롯 순서로 펼침면(spread) 그리드에 절대 배치한다.
    *
-   * 배치 순서는 문서 순서가 아니라 pageNumber가 소유한다. `pageStart`는
-   * 페이지 흐름이 그리드의 어느 쪽에서 시작하는지를 결정한다 (recto/verso
-   * 시작): 선형 슬롯 인덱스는 `lead + (n - 1)`이며, `lead`는 `'left'`이면 0
-   * — 1페이지가 첫 슬롯을 채우고 스프레드가 가득 차게 이어진다 (verso
-   * 시작), `'right'`이면 `spread - 1` — 1페이지 앞에 빈 슬롯을 두고 첫 행
-   * 우측 끝에서 시작한다 (recto 시작). 행 인덱스: floor(linear / spread),
-   * 열: linear % spread. 배치는 항상 왼쪽→오른쪽이다.
+   * 배치 순서는 문서 순서가 아니라 pageNumber가 소유한다. 슬롯은 단일 소스
+   * (`slotMode`)로 결정한다: `'page-number'`(기본)는 페이지 유효 번호의 홀짝
+   * (인디자인 — 1페이지=첫 행 우측 끝/recto, 홀수=우, 짝수=좌)을
+   * `pageSpreadRowOf`로, `'positional'`은 배열 인덱스를 `positionalRowOf`로
+   * 환산한다. 배치는 항상 왼쪽→오른쪽이다.
    *
    * 좌표는 문서 기준 너비(`this._width`)가 소유한다: 슬롯 pitch는
    * `max(문서 너비, 페이지 폭)`이며, 문서 너비보다 넓은 페이지는 이웃 슬롯을
@@ -1009,9 +1028,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       return this.querySelector<HTMLElement>(`div[${PARKED_PAGE_ATTR}="${CSS.escape(en.id)}"]`) ?? en.element;
     };
 
-    type Slot = { en: CollectedPageEntry; slot: number; pitch: number; height: number; };
+    type Slot = { en: CollectedPageEntry; originalIndex: number; slot: number; pitch: number; height: number; };
     const slots: Slot[] = indexed.map(({ e, originalIndex }) => ({
       en: e,
+      originalIndex,
       slot: effective[originalIndex] ?? 0,
       pitch: Math.max(docWidth, pageWidthOf(e)),
       height: pageHeightOf(e),
@@ -1024,18 +1044,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const docBleedTop = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedTop || 0), 0);
     const docBleedBottom = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedBottom || 0), 0);
 
-    // 펼침면 오프셋 컨벤션 (recto/verso): pageStart는 페이지 흐름의 시작
-    // 쪽을 결정한다. left → lead 0 (1페이지가 첫 슬롯, 행이 가득 차게
-    // 이어진다 — verso 시작), right → lead spread-1 (1페이지 앞 빈 슬롯,
-    // 첫 행 우측 끝 — recto 시작). 선형 인덱스 lead+(n-1)을 행/열로 나눈다.
-    const lead = this._pageStart === 'right' ? spread - 1 : 0;
-    const rowOfSlot = (slot: number): number => Math.floor((lead + slot - 1) / spread);
-    const posOfSlot = (slot: number): number => (lead + slot - 1) % spread;
+    // 펼침면 슬롯 단일 소스: 페이지 번호 홀짝(인디자인) 또는 위치 인덱스(마스터 투영).
+    // 엔진의 pageSpreadRowOf/positionalRowOf를 그대로 사용한다(공식 중복 금지).
+    const rowOf = (s: Slot): number =>
+      this._slotMode === 'positional'
+        ? positionalRowOf(s.originalIndex, spread).row
+        : pageSpreadRowOf(s.slot, spread).row;
+    const posOf = (s: Slot): number =>
+      this._slotMode === 'positional'
+        ? positionalRowOf(s.originalIndex, spread).pos
+        : pageSpreadRowOf(s.slot, spread).pos;
 
     type Row = { top: number; height: number; };
     const rows = new Map<number, Row>();
     for (const s of slots) {
-      const row = rowOfSlot(s.slot);
+      const row = rowOf(s);
       if (!rows.has(row)) rows.set(row, { top: 0, height: Math.max(docHeight, s.height) });
       else if (s.height > rows.get(row)!.height) rows.get(row)!.height = Math.max(docHeight, s.height);
     }
@@ -1066,15 +1089,15 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const isPagesMode = (this._outputMode ?? 'pages') === 'pages';
     const isSpreadsMode = this._outputMode === 'spreads';
     for (const row of rows.keys()) {
-      const rowSlots = slots.filter(s => rowOfSlot(s.slot) === row);
-      const gridColOf = (s: (typeof slots)[number]): number => posOfSlot(s.slot);
-      const pageInCol = (c: number) => rowSlots.find(s => posOfSlot(s.slot) === c);
+      const rowSlots = slots.filter(s => rowOf(s) === row);
+      const gridColOf = (s: (typeof slots)[number]): number => posOf(s);
+      const pageInCol = (c: number) => rowSlots.find(s => posOf(s) === c);
       const colStarts: number[] = [];
       let acc = 0;
       for (let c = 0; c < spread; c++) {
         colStarts.push(acc);
         const over = rowSlots
-          .filter(s => posOfSlot(s.slot) === c)
+          .filter(s => posOf(s) === c)
           .reduce((mx, s) => Math.max(mx, s.pitch), docWidth);
         acc += over;
         if (isPagesMode && c < spread - 1) {
@@ -1093,7 +1116,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       totalW = Math.max(totalW, acc);
       // 스프레드(종이) 블럭 경계 = trim + 행 내 최대 bleed(§18.4). 전역 bleed 오프셋
       // (docBleed*)만큼 이동해 bleed가 문서(편집 영역) 안쪽에 오게 한다.
-      const byPos = [...rowSlots].sort((a, b) => posOfSlot(a.slot) - posOfSlot(b.slot));
+      const byPos = [...rowSlots].sort((a, b) => posOf(a) - posOf(b));
       const bleedLeft = byPos[0]?.en.element.bleedLeft || 0;
       const bleedRight = byPos[byPos.length - 1]?.en.element.bleedRight || 0;
       const bleedTop = byPos.reduce((mx, s) => Math.max(mx, s.en.element.bleedTop || 0), 0);
@@ -1122,8 +1145,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     // 판정한다 (§4.3, §3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약).
     for (const row of rows.keys()) {
       const rowSlots = slots
-        .filter(s => rowOfSlot(s.slot) === row)
-        .sort((a, b) => posOfSlot(a.slot) - posOfSlot(b.slot));
+        .filter(s => rowOf(s) === row)
+        .sort((a, b) => posOf(a) - posOf(b));
       rowSlots.forEach((s, i) => {
         const innerEdges: ('left' | 'right')[] = [];
         if (i > 0) innerEdges.push('left');
@@ -1895,7 +1918,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.paddingRight !== undefined) this._paddingRight = data.paddingRight;
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
-      if (data.pageStart !== undefined) this._pageStart = data.pageStart;
+      this._pageStart = data.pageStart ?? 'right';
+      this._slotMode = data.slotMode === 'positional' ? 'positional' : 'page-number';
       if (data.spreadPages !== undefined) this._spreadPages = data.spreadPages;
       if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
@@ -2110,6 +2134,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingLeft: this._paddingLeft,
       pageStart: this._pageStart,
       spreadPages: this._spreadPages,
+      ...(this._slotMode === 'positional' && { slotMode: 'positional' as const }),
       ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
       ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
       ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),

@@ -200,7 +200,7 @@ export const computeDocumentNoteNumbers = (
     for (let i = 0; i < pages.length; i++) {
       spreadRowByPageIndex.set(
         i,
-        pageSpreadRowOf(effectiveNumbers[i] ?? i + 1, spreadPages, doc.pageStart).row,
+        pageSpreadRowOf(effectiveNumbers[i] ?? i + 1, spreadPages).row,
       );
     }
   }

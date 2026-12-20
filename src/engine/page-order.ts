@@ -15,6 +15,8 @@
  * 번호를 쓰지 않으므로 저장 데이터를 바꾸지 않는 순수 해석 함수다.
  *
  * @param pages - `{ id, pageNumber }` 배열 (문서 배열 순서)
+ * @param options - 옵션. `startNumber`(기본 1)는 첫 auto 페이지/커서 시작 번호를
+ *   바꾼다. 북 컨텍스트에서 문서 시작 번호를 주입할 때 사용한다.
  * @returns 입력과 같은 순서·길이의 유효 번호 배열
  * @throws 없음 — 입력 배열이 비어 있으면 빈 배열
  *
@@ -34,11 +36,21 @@
  *   { id: 'a', pageNumber: 10 },
  *   { id: 'b', pageNumber: 5 },          // 역행 → null 처리 → 11
  * ]); // → [10, 11]
+ *
+ * resolvePageEffectiveNumbers([
+ *   { id: 'a' },
+ *   { id: 'b' },
+ * ], { startNumber: 4 }); // → [4, 5]
  */
 export const resolvePageEffectiveNumbers = (
   pages: ReadonlyArray<{ id: string; pageNumber?: number }>,
+  options?: { startNumber?: number },
 ): number[] => {
-  let next = 1;
+  const startNumber = options?.startNumber;
+  let next =
+    startNumber !== undefined && Number.isFinite(startNumber)
+      ? Math.max(1, Math.floor(startNumber))
+      : 1;
   return pages.map((page) => {
     if (page.pageNumber === undefined) return next++;
     const requested = Math.max(1, Math.floor(page.pageNumber));

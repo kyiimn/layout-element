@@ -8,9 +8,15 @@ import type { DataRecord } from "./data-merge.type";
  * - `'pageNumber'`: 현재 페이지의 유효 면 번호 (`resolvePageEffectiveNumbers` 산출값, 마스터 편집 뷰에서는 마스터 `prefix`)
  * - `'pageCount'`: 문서 전체 페이지 수 (`DocumentData.pages.length`)
  * - `'sectionName'`: 현재 페이지의 유효 섹션/장 이름 (`resolvePageEffectiveSections` 산출값)
+ * - `'chapterNumber'`: 현재 페이지의 챕터 번호 (북 컨텍스트 산출값, 단일 문서 기본값 `'1'`)
  * - `'dataField'`: 데이터 병합 필드 토큰 (`TextInlineData.dataFieldName`이 가리키는 레코드 필드 값)
  */
-export type TextVariableKind = 'pageNumber' | 'pageCount' | 'sectionName' | 'dataField';
+export type TextVariableKind =
+  | 'pageNumber'
+  | 'pageCount'
+  | 'sectionName'
+  | 'chapterNumber'
+  | 'dataField';
 
 /**
  * 마스터 슬롯 내 주 콘텐츠 흐름 프레임 종류.
@@ -31,6 +37,8 @@ export type PageVariableContext = {
   pageCount: string;
   /** 현재 페이지의 유효 섹션 이름 (없으면 빈 문자열 '', 마스터 편집 모드 시 '[섹션이름]') */
   sectionName: string;
+  /** 현재 페이지의 챕터 번호 문자열 (단일 문서 기본값 '1', 마스터 편집 모드 시 '[장번호]') */
+  chapterNumber?: string;
   /**
    * 현재 페이지에 바인딩된 데이터 병합 레코드. omit-when-undefined.
    * 지정 시 `variable: 'dataField'` 런을 이 레코드 값으로 치환한다.

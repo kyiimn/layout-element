@@ -71,7 +71,7 @@ async function boot(page) {
       columns: 6,
       gap: 3,
       spreadPages: 2,
-      pageStart: 'left',
+      slotMode: 'positional',
       paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
       textStyle: { fontSize: 4 },
       pages: [1, 2].map(n => ({

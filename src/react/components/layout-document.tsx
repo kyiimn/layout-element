@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutDocumentElement } from '@/components';
-import type { DocumentData, ParagraphStyle, TextStyle } from '@/types';
+import type { BookDocumentRuntimeContext, DocumentData, ParagraphStyle, TextStyle } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutDocumentProps = {
@@ -9,6 +9,7 @@ export type LayoutDocumentProps = {
   textStyle?: TextStyle;
   visibleGuide?: boolean;
   bleedGuideVisible?: boolean;
+  bookContext?: BookDocumentRuntimeContext;
   children?: ReactNode;
 };
 
@@ -19,6 +20,7 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
     textStyle,
     visibleGuide,
     bleedGuideVisible,
+    bookContext,
     children,
   }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutDocumentElement>();
@@ -32,6 +34,7 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
       textStyle,
       visibleGuide,
       bleedGuideVisible,
+      bookContext,
     });
 
 

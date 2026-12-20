@@ -122,11 +122,11 @@ describe("spread-facing", () => {
   it("무손실 왕복 변환 (1 ↔ 2+): 단면 → 2면 → 단면 복귀 시 여백·도련 완벽 복원", () => {
     const p1 = makePage("p1", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
     const p2 = makePage("p2", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
-    const singleDoc = makeDoc([p1, p2], { spreadPages: 1, pageStart: "right" });
+    const singleDoc = makeDoc([p1, p2], { spreadPages: 1 });
 
     const twoUpDoc = syncDocumentSpreadMargins(
       singleDoc,
-      { ...singleDoc, spreadPages: 2, pageStart: "right" },
+      { ...singleDoc, spreadPages: 2 },
       { syncDocumentToggleToPages: true },
     );
 
@@ -159,7 +159,7 @@ describe("spread-facing", () => {
   });
 
   it("syncDocumentSpreadMargins: 마스터 연결 vs marginOverridden vs 독립 페이지", () => {
-    const base = makeDoc([], { spreadPages: 2, pageStart: "right" });
+    const base = makeDoc([], { spreadPages: 2 });
     const { doc: withMaster, createdMasterId } = createMasterPage(base, {
       prefix: "A",
       name: "양면",
@@ -203,8 +203,8 @@ describe("spread-facing", () => {
       ],
     };
 
-    // pageStart를 'left'로 변경 → p1은 왼면(0), p2는 오른면(1), p3는 왼면(0)으로 이동
-    const nextDoc: DocumentData = { ...prevDoc, pageStart: "left" };
+    // slotMode를 'positional'로 변경 → p1은 왼면(0), p2는 오른면(1), p3는 왼면(0)으로 이동
+    const nextDoc: DocumentData = { ...prevDoc, slotMode: "positional" };
     const synced = syncDocumentSpreadMargins(prevDoc, nextDoc);
 
     // p1(마스터 미오버라이드): 왼면 마스터 슬롯 0 상속 (L=12, R=25, bleedL=3)
@@ -233,7 +233,7 @@ describe("spread-facing", () => {
         makePage("p1"),
         makePage("p2"),
       ],
-      { spreadPages: 2, pageStart: "right" },
+      { spreadPages: 2 },
     );
     const { doc: with1Master, createdMasterId } = createMasterPage(base, {
       prefix: "S",
@@ -279,7 +279,6 @@ describe("spread-facing", () => {
     const info = resolveInsertedPageSlotPos({
       pages,
       spreadPages: 2,
-      pageStart: "right",
       activePageId: "p1",
     });
     expect(info.effectivePageNumber).toBe(2);
@@ -313,7 +312,7 @@ describe("spread-facing", () => {
         makePage("p1"),
         makePage("p2"),
       ],
-      { spreadPages: 2, pageStart: "right" },
+      { spreadPages: 2 },
     );
 
     const { doc: with1Master, createdMasterId } = createMasterPage(base, {
@@ -380,7 +379,7 @@ describe("spread-facing", () => {
   });
 
   it("connectPrimaryTextFlow(autoAddPages): 추가된 페이지들이 착지 면 방향에 맞춰 대칭 여백을 갖는다", () => {
-    const base = makeDoc([], { spreadPages: 2, pageStart: "right" });
+    const base = makeDoc([], { spreadPages: 2 });
     const { doc: withMaster, createdMasterId } = createMasterPage(base, {
       prefix: "A",
       name: "본문",
@@ -453,7 +452,7 @@ describe("spread-facing", () => {
   });
 
   it("Bug 2·3·4·6 회귀: 2→4면 확장, pageCount+columns 동반 변경, applyMasterToPages(null), resolvePageSpecTargetContext", () => {
-    const base = makeDoc([makePage("p1"), makePage("p2")], { spreadPages: 2, pageStart: "right" });
+    const base = makeDoc([makePage("p1"), makePage("p2")], { spreadPages: 2 });
     const { doc: with2Master, createdMasterId } = createMasterPage(base, {
       prefix: "A",
       name: "양면",
@@ -531,16 +530,16 @@ describe("spread-facing", () => {
     expect(engineTrue.extractData.marginOverridden).toBe(true);
   });
 
-  it("spreadPages: 3 및 4에서 pageStart/페이지 순서 변경 시 제본선 방향에 맞춰 대칭 동기화한다", () => {
-    // 3면 펼침, pageStart='left': pos 0(left), pos 1(right), pos 2(right)
+  it("spreadPages: 3 및 4에서 slotMode/페이지 순서 변경 시 제본선 방향에 맞춰 대칭 동기화한다", () => {
+    // 3면 펼침, slotMode='positional': pos 0(left), pos 1(right), pos 2(right)
     const p1 = makePage("p1", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
     const p2 = makePage("p2", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
     const p3 = makePage("p3", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
-    const singleDoc = makeDoc([p1, p2, p3], { spreadPages: 1, pageStart: "left" });
+    const singleDoc = makeDoc([p1, p2, p3], { spreadPages: 1 });
 
     const threeUp = syncDocumentSpreadMargins(
       singleDoc,
-      { ...singleDoc, spreadPages: 3, pageStart: "left" },
+      { ...singleDoc, spreadPages: 3, slotMode: "positional" },
       { syncDocumentToggleToPages: true },
     );
     // pos 0('left'): 스왑 → L=10, R=20, bleedL=3
@@ -551,11 +550,11 @@ describe("spread-facing", () => {
     expect(threeUp.pages![1]!.paddingLeft).toBe(20);
     expect(threeUp.pages![2]!.paddingLeft).toBe(20);
 
-    // 4면 펼침, pageStart='left': pos 0,1('left'), pos 2,3('right')
+    // 4면 펼침, slotMode='positional': pos 0,1('left'), pos 2,3('right')
     const p4 = makePage("p4", { paddingLeft: 20, paddingRight: 10, bleedRight: 3 });
     const fourUp = syncDocumentSpreadMargins(
       { ...singleDoc, pages: [p1, p2, p3, p4] },
-      { ...singleDoc, spreadPages: 4, pageStart: "left", pages: [p1, p2, p3, p4] },
+      { ...singleDoc, spreadPages: 4, slotMode: "positional", pages: [p1, p2, p3, p4] },
       { syncDocumentToggleToPages: true },
     );
     expect(fourUp.pages![0]!.paddingLeft).toBe(10);
