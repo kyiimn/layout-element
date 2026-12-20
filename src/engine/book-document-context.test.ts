@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_FOOTNOTE_OPTIONS,
   type DocumentData,
   type FrameData,
   type MasterPageData,
@@ -220,6 +221,131 @@ const makeListDoc = (lists: DocumentData['lists'], lines: { text: string; list: 
       ],
     },
   ],
+});
+
+const makeFootnoteDoc = (
+  continueAcrossBook: boolean,
+  footnoteIds: string[],
+): DocumentData => ({
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: { lineGap: 1.2 },
+  textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+  footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, continueAcrossBook },
+  footnotes: footnoteIds.map((id) => ({ id, content: `${id} 본문` })),
+  pages: [
+    makePage('p1', [
+      {
+        id: 'f-fn',
+        type: 'frame',
+        position: 'absolute',
+        left: 10,
+        top: 10,
+        width: 180,
+        height: 120,
+        children: {
+          type: 'text-frame',
+          id: 'tf-fn',
+          content: [
+            'A ',
+            ...footnoteIds.flatMap((id, index) => [
+              { content: 'x', footnoteId: id },
+              ...(index < footnoteIds.length - 1 ? [' B '] : []),
+            ]),
+          ],
+          column: [180],
+          gap: [],
+          paragraphStyle: {},
+          textStyle: {},
+        },
+      },
+    ]),
+  ],
+});
+
+const makeEmptyDoc = (): DocumentData => ({
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: { lineGap: 1.2 },
+  textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+  pages: [makePage('p1', [])],
+});
+
+describe('DocumentEngine — continueAcrossBook 각주/미주 시드', () => {
+  it('continues footnote numbering from initialNoteSeeds when continueAcrossBook is true', async () => {
+    const doc = makeFootnoteDoc(true, ['fn-1', 'fn-2']);
+    const engine = await buildDocEngine(doc);
+    expect(engine.getFinalNoteSeeds().footnote).toBe(3);
+
+    engine.setBookContext({
+      documentId: 'doc-b',
+      formattedPageNumbers: ['1'],
+      effectivePageNumbers: [1],
+      pageCountText: '1',
+      chapterNumberText: '1',
+      initialNoteSeeds: { footnote: 4 },
+    });
+    expect(engine.getFinalNoteSeeds().footnote).toBe(6);
+    expect(printText(engine.pageEngines[0]!)).toContain('A 4 B 5');
+
+    engine.setBookContext({
+      documentId: 'doc-b',
+      formattedPageNumbers: ['1'],
+      effectivePageNumbers: [1],
+      pageCountText: '1',
+      chapterNumberText: '1',
+      initialNoteSeeds: { footnote: 7 },
+    });
+    expect(engine.getFinalNoteSeeds().footnote).toBe(9);
+    expect(printText(engine.pageEngines[0]!)).toContain('A 7 B 8');
+  });
+
+  it('passes note seeds through empty and non-continuing documents', async () => {
+    const empty = await buildDocEngine(makeEmptyDoc());
+    empty.setBookContext({
+      documentId: 'doc-mid',
+      formattedPageNumbers: ['1'],
+      effectivePageNumbers: [1],
+      pageCountText: '1',
+      chapterNumberText: '1',
+      initialNoteSeeds: { footnote: 5, endnote: 2 },
+    });
+    expect(empty.getFinalNoteSeeds()).toEqual({ footnote: 5, endnote: 2 });
+
+    const nonContinue = await buildDocEngine(makeFootnoteDoc(false, ['fn-1']));
+    nonContinue.setBookContext({
+      documentId: 'doc-nc',
+      formattedPageNumbers: ['1'],
+      effectivePageNumbers: [1],
+      pageCountText: '1',
+      chapterNumberText: '1',
+      initialNoteSeeds: { footnote: 5 },
+    });
+    expect(nonContinue.getFinalNoteSeeds().footnote).toBe(5);
+    expect(printText(nonContinue.pageEngines[0]!)).toContain('A 1');
+
+    const continuing = await buildDocEngine(makeFootnoteDoc(true, ['fn-1']));
+    continuing.setBookContext({
+      documentId: 'doc-c',
+      formattedPageNumbers: ['1'],
+      effectivePageNumbers: [1],
+      pageCountText: '1',
+      chapterNumberText: '1',
+      initialNoteSeeds: nonContinue.getFinalNoteSeeds(),
+    });
+    expect(continuing.getFinalNoteSeeds().footnote).toBe(6);
+    expect(printText(continuing.pageEngines[0]!)).toContain('A 5');
+  });
+
+  it('leaves non-book footnote behavior unchanged without initialNoteSeeds', async () => {
+    const engine = await buildDocEngine(makeFootnoteDoc(false, ['fn-1', 'fn-2']));
+    expect(engine.getFinalNoteSeeds()).toEqual({ footnote: 3, endnote: 1 });
+    expect(printText(engine.pageEngines[0]!)).toContain('A 1 B 2');
+  });
 });
 
 describe('DocumentEngine — continueAcrossBook 명명 목록 시드', () => {

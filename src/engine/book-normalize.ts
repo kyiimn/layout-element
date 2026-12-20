@@ -15,6 +15,7 @@ import type {
   BookPageOrderPolicy,
   BookSyncOptions,
 } from "../types";
+import { cloneListCounterState, type ListCounterState } from "./list-numbering";
 
 const DEFAULT_PAGE_ORDER: BookPageOrderPolicy = "continue-from-previous";
 const DEFAULT_PAGE_COUNT_SCOPE = "book";
@@ -69,6 +70,7 @@ const normalizeDocumentNumbering = (
     ...(raw.pageMode === "start-at" && startPageNumber !== undefined && { startPageNumber }),
     ...(raw.pageNumberFormat !== undefined && raw.pageNumberFormat !== DEFAULT_PAGE_FORMAT && { pageNumberFormat: raw.pageNumberFormat }),
     ...(prefix !== undefined && prefix.length > 0 && { pageNumberPrefix: prefix }),
+    ...(raw.includePrefixInPageNumbers === false && { includePrefixInPageNumbers: false }),
     ...(raw.chapterMode !== undefined && raw.chapterMode !== "continue" && { chapterMode: raw.chapterMode }),
     ...(raw.chapterMode === "start-at" && startChapterNumber !== undefined && { startChapterNumber }),
     ...(raw.chapterNumberFormat !== undefined && raw.chapterNumberFormat !== DEFAULT_CHAPTER_FORMAT && { chapterNumberFormat: raw.chapterNumberFormat }),
@@ -76,14 +78,48 @@ const normalizeDocumentNumbering = (
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
 
+const normalizeListSeeds = (
+  raw: Readonly<Record<string, ListCounterState>> | undefined,
+): Readonly<Record<string, ListCounterState>> | undefined => {
+  if (raw === undefined) return undefined;
+  const cloned: Record<string, ListCounterState> = {};
+  for (const [key, state] of Object.entries(raw)) {
+    if (state === undefined) continue;
+    cloned[key] = cloneListCounterState(state);
+  }
+  return Object.keys(cloned).length > 0 ? cloned : undefined;
+};
+
+const normalizeNoteSeedValue = (value: number | undefined): number | undefined =>
+  value !== undefined && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : undefined;
+
+const normalizeNoteSeeds = (
+  raw: BookDocumentEntry["cachedNoteSeeds"],
+): BookDocumentEntry["cachedNoteSeeds"] => {
+  if (raw === undefined) return undefined;
+  const footnote = normalizeNoteSeedValue(raw.footnote);
+  const endnote = normalizeNoteSeedValue(raw.endnote);
+  if (footnote === undefined && endnote === undefined) return undefined;
+  return {
+    ...(footnote !== undefined && { footnote }),
+    ...(endnote !== undefined && { endnote }),
+  };
+};
+
 const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => {
   const numbering = normalizeDocumentNumbering(entry.numbering);
+  const cachedListSeeds = normalizeListSeeds(entry.cachedListSeeds);
+  const cachedNoteSeeds = normalizeNoteSeeds(entry.cachedNoteSeeds);
   return {
     id: entry.id,
     title: entry.title,
     sourceRef: entry.sourceRef,
     ...(numbering !== undefined && { numbering }),
     ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
+    ...(cachedListSeeds !== undefined && { cachedListSeeds }),
+    ...(cachedNoteSeeds !== undefined && { cachedNoteSeeds }),
   };
 };
 
@@ -125,6 +161,8 @@ export const normalizeBookData = (raw: BookData): BookData => {
         sourceRef: typeof entry.sourceRef === "string" ? entry.sourceRef : "",
         ...(entry.numbering !== undefined && { numbering: entry.numbering }),
         ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
+        ...(entry.cachedListSeeds !== undefined && { cachedListSeeds: entry.cachedListSeeds }),
+        ...(entry.cachedNoteSeeds !== undefined && { cachedNoteSeeds: entry.cachedNoteSeeds }),
       }),
     );
   }

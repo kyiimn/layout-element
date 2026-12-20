@@ -48,6 +48,8 @@ export type DocumentNoteNumbers = {
   endnotes: Map<string, ResolvedNoteNumber>;
   orderedFootnoteIds: string[];
   orderedEndnoteIds: string[];
+  /** 다음 문서로 이어줄 각주/미주 다음 번호(문서 읽기 순서 마지막 번호 + 1). */
+  finalNoteSeeds: { footnote: number; endnote: number };
 };
 
 export const formatNoteNumber = (n: number, style: NoteNumberingStyle): string => {
@@ -183,6 +185,7 @@ const scanTokensInContent = (
 export const computeDocumentNoteNumbers = (
   doc: DocumentData,
   documentEngine?: DocumentEngine,
+  bookSeed?: { footnote?: number; endnote?: number },
 ): DocumentNoteNumbers => {
   const fnOpts: FootnoteOptions = doc.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
   const enOpts: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
@@ -311,39 +314,60 @@ export const computeDocumentNoteNumbers = (
   const fnStartAt = Math.max(1, Math.floor(fnOpts.startAt));
   const enStartAt = Math.max(1, Math.floor(enOpts.startAt));
 
+  const incomingFnSeed =
+    bookSeed?.footnote !== undefined && Number.isFinite(bookSeed.footnote)
+      ? Math.max(1, Math.floor(bookSeed.footnote))
+      : undefined;
+  const incomingEnSeed =
+    bookSeed?.endnote !== undefined && Number.isFinite(bookSeed.endnote)
+      ? Math.max(1, Math.floor(bookSeed.endnote))
+      : undefined;
+  const fnContinueAcrossBook = fnOpts.continueAcrossBook === true && incomingFnSeed !== undefined;
+  const enContinueAcrossBook = enOpts.continueAcrossBook === true && incomingEnSeed !== undefined;
+  const fnContinueKey = "book-continue";
+  const enEffectiveStart = enContinueAcrossBook ? (incomingEnSeed ?? enStartAt) : enStartAt;
+
   const fnCounterByStory = new Map<string, number>();
   const fnGroupKeyByStory = new Map<string, string | number>();
 
   const enCounterByStory = new Map<string, number>();
-  let enCounter = enStartAt;
+  let enCounter = enEffectiveStart;
+  let fnLastAssigned = 0;
+  let enLastAssigned = 0;
 
   for (const occ of occurrences) {
     if (occ.kind === "footnote") {
       if (footnotes.has(occ.id)) continue;
 
-      let groupKey: string | number = GLOBAL_GROUP_KEY;
-      if (fnOpts.restartEvery === "page") groupKey = occ.pageIndex;
-      else if (fnOpts.restartEvery === "spread") {
-        groupKey = spreadRowByPageIndex.get(occ.pageIndex) ?? occ.pageIndex;
-      } else if (fnOpts.restartEvery === "section") {
-        groupKey = sections[occ.pageIndex] ?? "";
-      }
-
-      const existingCounter = fnCounterByStory.get(occ.storyKey);
       let fnCounter: number;
-      if (existingCounter === undefined) {
-        fnCounter = fnStartAt;
+      if (fnContinueAcrossBook) {
+        fnCounter = fnCounterByStory.get(fnContinueKey) ?? (incomingFnSeed ?? fnStartAt);
+        fnCounterByStory.set(fnContinueKey, fnCounter + 1);
       } else {
-        const prevGroup = fnGroupKeyByStory.get(occ.storyKey);
-        fnCounter =
-          fnOpts.restartEvery !== "none" && prevGroup !== undefined && groupKey !== prevGroup
-            ? fnStartAt
-            : existingCounter;
+        let groupKey: string | number = GLOBAL_GROUP_KEY;
+        if (fnOpts.restartEvery === "page") groupKey = occ.pageIndex;
+        else if (fnOpts.restartEvery === "spread") {
+          groupKey = spreadRowByPageIndex.get(occ.pageIndex) ?? occ.pageIndex;
+        } else if (fnOpts.restartEvery === "section") {
+          groupKey = sections[occ.pageIndex] ?? "";
+        }
+
+        const existingCounter = fnCounterByStory.get(occ.storyKey);
+        if (existingCounter === undefined) {
+          fnCounter = fnStartAt;
+        } else {
+          const prevGroup = fnGroupKeyByStory.get(occ.storyKey);
+          fnCounter =
+            fnOpts.restartEvery !== "none" && prevGroup !== undefined && groupKey !== prevGroup
+              ? fnStartAt
+              : existingCounter;
+        }
+        fnGroupKeyByStory.set(occ.storyKey, groupKey);
+        fnCounterByStory.set(occ.storyKey, fnCounter + 1);
       }
-      fnGroupKeyByStory.set(occ.storyKey, groupKey);
-      fnCounterByStory.set(occ.storyKey, fnCounter + 1);
 
       const idx = fnCounter;
+      fnLastAssigned = idx;
       const formattedNumber = formatNoteNumber(idx, fnOpts.numberingStyle);
       footnotes.set(occ.id, {
         index: idx,
@@ -360,11 +384,16 @@ export const computeDocumentNoteNumbers = (
       let idx: number;
       if (enOpts.restartEvery === "story") {
         const existingCounter = enCounterByStory.get(occ.storyKey);
-        idx = existingCounter === undefined ? enStartAt : existingCounter;
+        if (existingCounter === undefined) {
+          idx = enContinueAcrossBook && enCounterByStory.size === 0 ? enEffectiveStart : enStartAt;
+        } else {
+          idx = existingCounter;
+        }
         enCounterByStory.set(occ.storyKey, idx + 1);
       } else {
         idx = enCounter++;
       }
+      enLastAssigned = idx;
       const formattedNumber = formatNoteNumber(idx, enOpts.numberingStyle);
       endnotes.set(occ.id, {
         index: idx,
@@ -378,7 +407,26 @@ export const computeDocumentNoteNumbers = (
     }
   }
 
-  return { footnotes, endnotes, orderedFootnoteIds, orderedEndnoteIds };
+  return {
+    footnotes,
+    endnotes,
+    orderedFootnoteIds,
+    orderedEndnoteIds,
+    finalNoteSeeds: {
+      footnote:
+        incomingFnSeed !== undefined && fnOpts.continueAcrossBook !== true
+          ? incomingFnSeed
+          : orderedFootnoteIds.length > 0
+            ? fnLastAssigned + 1
+            : (incomingFnSeed ?? fnStartAt),
+      endnote:
+        incomingEnSeed !== undefined && enOpts.continueAcrossBook !== true
+          ? incomingEnSeed
+          : orderedEndnoteIds.length > 0
+            ? enLastAssigned + 1
+            : (incomingEnSeed ?? enStartAt),
+    },
+  };
 };
 
 /**

@@ -140,6 +140,15 @@ const primitiveArraysEqual = (
   return a.every((v, i) => v === b[i]);
 };
 
+const noteSeedsEqual = (
+  a: Readonly<{ footnote?: number; endnote?: number }> | undefined,
+  b: Readonly<{ footnote?: number; endnote?: number }> | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.footnote === b.footnote && a.endnote === b.endnote;
+};
+
 const bookContextsEqual = (
   a: BookDocumentRuntimeContext | undefined,
   b: BookDocumentRuntimeContext | undefined,
@@ -152,7 +161,8 @@ const bookContextsEqual = (
     a.chapterNumberText === b.chapterNumberText &&
     primitiveArraysEqual(a.formattedPageNumbers, b.formattedPageNumbers) &&
     primitiveArraysEqual(a.effectivePageNumbers, b.effectivePageNumbers) &&
-    areListCounterSeedMapsEqual(a.initialNamedListSeeds, b.initialNamedListSeeds)
+    areListCounterSeedMapsEqual(a.initialNamedListSeeds, b.initialNamedListSeeds) &&
+    noteSeedsEqual(a.initialNoteSeeds, b.initialNoteSeeds)
   );
 };
 
@@ -346,6 +356,7 @@ export class DocumentEngine {
     if (this._pageEngines.length === 0) return;
     this._resolveMasterPages();
     this.resolveDocumentListCounters();
+    this._resolveFootnotes();
   }
 
   /**
@@ -364,6 +375,28 @@ export class DocumentEngine {
       out.set(name, cloneListCounterState(state));
     }
     return out;
+  }
+
+  /**
+   * 다음 문서로 이어줄 각주/미주 다음 번호를 반환한다.
+   *
+   * 각주/미주 번호가 하나도 없으면 주입된 북 시드를 그대로 통과시키고,
+   * 없으면 문서 옵션의 시작 번호를 사용한다.
+   *
+   * @returns `{ footnote, endnote }` 다음 번호 시드
+   * @throws 없음
+   */
+  getFinalNoteSeeds(): { footnote: number; endnote: number } {
+    if (this._noteNumbersCache !== null) {
+      return { ...this._noteNumbersCache.finalNoteSeeds };
+    }
+    const incoming = this._bookContext?.initialNoteSeeds;
+    return {
+      footnote:
+        incoming?.footnote ?? Math.max(1, Math.floor(this._data.footnoteOptions?.startAt ?? 1)),
+      endnote:
+        incoming?.endnote ?? Math.max(1, Math.floor(this._data.endnoteOptions?.startAt ?? 1)),
+    };
   }
 
   get data(): DocumentData {
@@ -555,7 +588,11 @@ export class DocumentEngine {
 
     const footnotesById = new Map<string, NoteItemData>();
     for (const fn of fns) footnotesById.set(fn.id, fn);
-    const numbers = computeDocumentNoteNumbers(this._data, this);
+    const numbers = computeDocumentNoteNumbers(
+      this._data,
+      this,
+      this._bookContext?.initialNoteSeeds,
+    );
     this._noteNumbersCache = numbers;
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
@@ -932,7 +969,9 @@ export class DocumentEngine {
       this._footnoteById ?? new Map<string, NoteItemData>(
         (this._data.footnotes ?? []).map((fn) => [fn.id, fn] as const),
       );
-    const numbers = this._noteNumbersCache ?? computeDocumentNoteNumbers(this._data, this);
+    const numbers =
+      this._noteNumbersCache ??
+      computeDocumentNoteNumbers(this._data, this, this._bookContext?.initialNoteSeeds);
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
     this._footnoteBodyRevision += 1;
@@ -1025,7 +1064,9 @@ export class DocumentEngine {
 
   /** 문서 전체 읽기 순서로 각주 ID 목록을 반환한다. */
   public getFootnoteIdsInReadingOrder(): string[] {
-    const numbers = this._noteNumbersCache ?? computeDocumentNoteNumbers(this._data, this);
+    const numbers =
+      this._noteNumbersCache ??
+      computeDocumentNoteNumbers(this._data, this, this._bookContext?.initialNoteSeeds);
     return Array.from(numbers.footnotes.keys());
   }
 
@@ -1197,7 +1238,7 @@ export class DocumentEngine {
     if (fns.length === 0 && ens.length === 0 && next.footnoteOptions === undefined && next.endnoteOptions === undefined) return;
     const footnotesById = new Map<string, NoteItemData>();
     for (const fn of fns) footnotesById.set(fn.id, fn);
-    const numbers = computeDocumentNoteNumbers(next, this);
+    const numbers = computeDocumentNoteNumbers(next, this, this._bookContext?.initialNoteSeeds);
     const options = next.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = next.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
     const makeContext = (): TextFrameFootnoteContext => ({

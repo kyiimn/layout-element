@@ -66,6 +66,8 @@ export type FootnoteOptions = {
    * 초과 시 분할 또는 다음 컬럼/프레임으로 이월된다.
    */
   maxAreaPercent?: number;
+  /** true면 문서 간 번호를 이어 각주 번호를 북 전역 연속으로 매긴다. 기본 false. omit-when-false. */
+  continueAcrossBook?: boolean;
   ruleAbove: NoteRuleOptions;
   continuationRuleAbove: NoteRuleOptions;
 };
@@ -84,6 +86,8 @@ export type EndnoteOptions = {
   endnoteParagraphStyleName?: string;
   separator: string;
   scope: "story" | "document";
+  /** true면 문서 간 번호를 이어 미주 번호를 북 전역 연속으로 매긴다. 기본 false. omit-when-false. */
+  continueAcrossBook?: boolean;
 };
 
 export type NoteItemData = {

@@ -162,6 +162,39 @@ describe('resolveBookNumbering — 북 번호 계산', () => {
     expect(res.documents.map((d) => d.globalPdfPageOffset)).toEqual([0, 3, 6]);
   });
 
+  it('includePrefixInPageNumbers=false removes the page prefix from all formatted labels', () => {
+    const b = book([
+      docEntry('ch1', {
+        pageMode: 'start-at',
+        startPageNumber: 1,
+        pageNumberFormat: 'decimal',
+        pageNumberPrefix: 'A-',
+        includePrefixInPageNumbers: false,
+      }),
+      docEntry('ch2', {
+        pageNumberFormat: 'lower-roman',
+        pageNumberPrefix: 'B-',
+      }),
+    ]);
+    const res = resolveBookNumbering(
+      b,
+      new Map([
+        ['ch1', pages(2)],
+        ['ch2', pages(2)],
+      ]),
+    );
+    expect(res.documents[0]?.formattedPageNumbers).toEqual(['1', '2']);
+    expect(res.documents[1]?.formattedPageNumbers).toEqual(['B-iii', 'B-iv']);
+    const omitTrue = book([
+      docEntry('ch1', {
+        pageNumberPrefix: 'A-',
+        includePrefixInPageNumbers: true,
+      }),
+    ]);
+    const omitRes = resolveBookNumbering(omitTrue, new Map([['ch1', pages(1)]]));
+    expect(omitRes.documents[0]?.formattedPageNumbers).toEqual(['A-1']);
+  });
+
   it('챕터 번호 continue / same-as-previous / start-at / decimal-zero', () => {
     const b = book([
       docEntry('d1'),

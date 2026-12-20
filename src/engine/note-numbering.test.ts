@@ -745,6 +745,173 @@ describe("note-numbering", () => {
     expect(loc).toEqual({ pageIndex: 0, frameId: "tf-f1" });
   });
 
+  it("reports finalNoteSeeds as last assigned number + 1 and passes through seeds for empty docs", () => {
+    const threaded = computeDocumentNoteNumbers(buildThreadedDoc("none"));
+    expect(threaded.finalNoteSeeds).toEqual({ footnote: 4, endnote: 1 });
+
+    const emptyDoc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [frameWithTokens("f1", ["본문만"])],
+        },
+      ],
+    };
+    expect(computeDocumentNoteNumbers(emptyDoc).finalNoteSeeds).toEqual({
+      footnote: 1,
+      endnote: 1,
+    });
+    expect(
+      computeDocumentNoteNumbers(emptyDoc, undefined, { footnote: 7, endnote: 4 }).finalNoteSeeds,
+    ).toEqual({ footnote: 7, endnote: 4 });
+  });
+
+  it("continues footnote numbering across the book when continueAcrossBook is true with a seed", () => {
+    const doc = buildStandaloneDoc("none");
+    doc.footnoteOptions = { ...doc.footnoteOptions!, continueAcrossBook: true };
+    const res = computeDocumentNoteNumbers(doc, undefined, { footnote: 5 });
+    expect(res.footnotes.get("fn-1")?.formattedNumber).toBe("5");
+    expect(res.footnotes.get("fn-2")?.formattedNumber).toBe("6");
+    expect(res.footnotes.get("fn-3")?.formattedNumber).toBe("7");
+    expect(res.footnotes.get("fn-4")?.formattedNumber).toBe("8");
+    expect(res.finalNoteSeeds.footnote).toBe(9);
+
+    const pageRestart = buildStandaloneDoc("page");
+    pageRestart.footnoteOptions = { ...pageRestart.footnoteOptions!, continueAcrossBook: true };
+    const pageRes = computeDocumentNoteNumbers(pageRestart, undefined, { footnote: 5 });
+    expect(pageRes.footnotes.get("fn-3")?.formattedNumber).toBe("7");
+
+    const noSeed = buildStandaloneDoc("none");
+    noSeed.footnoteOptions = { ...noSeed.footnoteOptions!, continueAcrossBook: true };
+    expect(computeDocumentNoteNumbers(noSeed).footnotes.get("fn-2")?.formattedNumber).toBe("2");
+  });
+
+  it("passes the incoming seed through unchanged for documents that do not continue across the book", () => {
+    const doc = buildStandaloneDoc("none");
+    const res = computeDocumentNoteNumbers(doc, undefined, { footnote: 5, endnote: 3 });
+    expect(res.footnotes.get("fn-1")?.formattedNumber).toBe("1");
+    expect(res.finalNoteSeeds).toEqual({ footnote: 5, endnote: 3 });
+  });
+
+  it("continues endnote numbering from a seed in continuous and first-story modes", () => {
+    const buildEndnoteDoc = (
+      restartEvery: "continuous" | "story",
+      continueAcrossBook: boolean,
+    ): DocumentData => ({
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      endnoteOptions: {
+        ...DEFAULT_ENDNOTE_OPTIONS,
+        restartEvery,
+        continueAcrossBook,
+        startAt: 1,
+      },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: 80,
+              height: 12,
+              children: {
+                type: "text-frame",
+                id: "tf-f1",
+                content: [
+                  "A",
+                  { content: "1", endnoteId: "en-1" },
+                  "B",
+                  { content: "2", endnoteId: "en-2" },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          id: "p2",
+          pageNumber: 2,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              type: "frame",
+              id: "f2",
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: 80,
+              height: 12,
+              children: {
+                type: "text-frame",
+                id: "tf-f2",
+                content: ["C", { content: "1", endnoteId: "en-3" }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const continuous = computeDocumentNoteNumbers(
+      buildEndnoteDoc("continuous", true),
+      undefined,
+      { endnote: 10 },
+    );
+    expect(continuous.endnotes.get("en-1")?.formattedNumber).toBe("10");
+    expect(continuous.endnotes.get("en-2")?.formattedNumber).toBe("11");
+    expect(continuous.endnotes.get("en-3")?.formattedNumber).toBe("12");
+    expect(continuous.finalNoteSeeds.endnote).toBe(13);
+
+    const story = computeDocumentNoteNumbers(
+      buildEndnoteDoc("story", true),
+      undefined,
+      { endnote: 10 },
+    );
+    expect(story.endnotes.get("en-1")?.formattedNumber).toBe("10");
+    expect(story.endnotes.get("en-2")?.formattedNumber).toBe("11");
+    expect(story.endnotes.get("en-3")?.formattedNumber).toBe("1");
+    expect(story.finalNoteSeeds.endnote).toBe(2);
+
+    const notContinuing = computeDocumentNoteNumbers(
+      buildEndnoteDoc("continuous", false),
+      undefined,
+      { endnote: 10 },
+    );
+    expect(notContinuing.endnotes.get("en-1")?.formattedNumber).toBe("1");
+  });
+
   it("applies the superscript reference style on the first layout (참조 마커 윗첨자 — 재배치 불필요)", () => {
     // 참조 번호가 이미 최신이어 substituteNoteReferences가 no-op(입력 참조 반환)인
     // 경우에도, 컨텍스트 무장 전 파싱이 공유 파싱 캐시에 stale 콘텐츠(윗첨자 미적용)를

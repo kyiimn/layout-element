@@ -57,6 +57,8 @@ export type BookDocumentNumberingOverride = {
   pageNumberFormat?: BookNumberFormat;
   /** 페이지 번호 접두사(예: 'A-', '부록-'). omit-when-empty. */
   pageNumberPrefix?: string;
+  /** 페이지 번호 라벨에 접두사를 포함할지 여부. 기본 true. omit-when-true(false만 기록). */
+  includePrefixInPageNumbers?: boolean;
   /** 챕터 번호 모드. 기본 'continue'. */
   chapterMode?: "continue" | "same-as-previous" | "start-at";
   /** `chapterMode === 'start-at'`일 때 시작 챕터 번호(>= 1). */
@@ -88,6 +90,16 @@ export type BookDocumentEntry = {
     chapterLabel: string;
     blankPageInserted?: boolean;
   };
+  /**
+   * 마지막 전체 번호 계산 시 캐시된 continueAcrossBook 명명 목록 최종 상태.
+   * omit-when-empty. 재계산 시 덮어쓴다.
+   */
+  cachedListSeeds?: Readonly<Record<string, ListCounterState>>;
+  /**
+   * 마지막 전체 번호 계산 시 캐시된 각주/미주 다음 번호(북 연속 확장).
+   * omit-when-empty. 재계산 시 덮어쓴다.
+   */
+  cachedNoteSeeds?: Readonly<{ footnote?: number; endnote?: number }>;
 };
 
 /** 스타일 소스 동기화 옵션 (InDesign Synchronize Options). */
@@ -138,6 +150,8 @@ export type BookDocumentRuntimeContext = {
   chapterNumberText: string;
   /** 앞 문서들에서 전달된 명명 목록 카운터 초기 시드 (continueAcrossBook) */
   initialNamedListSeeds?: ReadonlyMap<string, ListCounterState>;
+  /** 앞 문서들에서 전달된 각주/미주 다음 번호 초기 시드 (continueAcrossBook) */
+  initialNoteSeeds?: Readonly<{ footnote?: number; endnote?: number }>;
 };
 
 /**

@@ -216,8 +216,9 @@ export const resolveBookNumbering = (
     const effectiveSections = resolvePageEffectiveSections(sectionSpecs);
     const pageFormat = entry.numbering?.pageNumberFormat ?? "decimal";
     const pagePrefix = entry.numbering?.pageNumberPrefix;
+    const includePrefix = entry.numbering?.includePrefixInPageNumbers !== false;
     const formattedPageNumbers = effectivePageNumbers.map((n) =>
-      formatBookNumber(n, pageFormat, pagePrefix),
+      formatBookNumber(n, pageFormat, includePrefix ? pagePrefix : undefined),
     );
 
     const chapterNumber = resolveChapterNumber(entry.numbering, documentIndex === 0, prevChapter);

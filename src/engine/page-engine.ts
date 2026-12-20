@@ -278,26 +278,32 @@ export class PageEngine {
     let varAffected = false;
     if (ctxChanged) {
       this._variableContext = variableContext;
-      const updateSubtreeVarCtx = (frames: FrameEngine[]): void => {
-        for (const fe of frames) {
-          for (const ce of fe.childEngines) {
-            if (ce instanceof TextFrameEngine) {
-              if (ce.updateVariableContext(variableContext)) {
-                varAffected = true;
-              }
-            } else if (ce instanceof FrameEngine) {
-              updateSubtreeVarCtx([ce]);
-            }
-          }
-        }
-      };
-      updateSubtreeVarCtx(this._childFrameEngines);
+      varAffected = this._applyVariableContextToTree(variableContext);
       if (varAffected) {
         this._dirty = true;
       }
     }
 
     return projChanged || varAffected;
+  }
+
+  private _applyVariableContextToTree(variableContext: PageVariableContext): boolean {
+    let varAffected = false;
+    const updateSubtreeVarCtx = (frames: FrameEngine[]): void => {
+      for (const fe of frames) {
+        for (const ce of fe.childEngines) {
+          if (ce instanceof TextFrameEngine) {
+            if (ce.updateVariableContext(variableContext)) {
+              varAffected = true;
+            }
+          } else if (ce instanceof FrameEngine) {
+            updateSubtreeVarCtx([ce]);
+          }
+        }
+      }
+    };
+    updateSubtreeVarCtx(this._childFrameEngines);
+    return varAffected;
   }
 
   /** 주입된 pixels-per-mm */
@@ -1069,6 +1075,11 @@ export class PageEngine {
         .filter((fe) => !fe.isMasterProjected)
         .map((fe) => fe.extractData);
       this.layout(liveChildren);
+      if (this._variableContext !== undefined) {
+        if (this._applyVariableContextToTree(this._variableContext)) {
+          this._commitNonEditingTextEngines(this._childFrameEngines);
+        }
+      }
       return;
     }
     this.layout();
@@ -1080,7 +1091,7 @@ export class PageEngine {
         if (ce instanceof FrameEngine) {
           this._commitNonEditingTextEngines([ce]);
         } else if (ce instanceof TextFrameEngine) {
-          if (ce.dirty && !ce.hasPendingChanges) {
+          if (ce.dirty) {
             ce.layoutText();
           }
         } else if (ce instanceof TableEngine) {

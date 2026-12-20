@@ -115,6 +115,79 @@ describe('normalizeBookData — 북 매니페스트 정규화', () => {
     });
   });
 
+  it('cachedListSeeds와 cachedNoteSeeds를 딥클론 보존하고 빈 값은 생략한다', () => {
+    const input: BookData = {
+      ...baseBook(),
+      documents: [
+        {
+          id: 'doc-1',
+          title: '서문',
+          sourceRef: 'a.pubx',
+          cachedListSeeds: {
+            ol: { counters: [2, 1], levelTypes: ['decimal', 'lower-alpha'], prevLevel: 1 },
+          },
+          cachedNoteSeeds: { footnote: 4, endnote: 2 },
+        },
+        {
+          id: 'doc-2',
+          title: '제1장',
+          sourceRef: 'b.pubx',
+          cachedListSeeds: {},
+          cachedNoteSeeds: {},
+        },
+      ],
+    };
+    const normalized = normalizeBookData(input);
+    expect(normalized.documents[0]?.cachedListSeeds).toEqual({
+      ol: { counters: [2, 1], levelTypes: ['decimal', 'lower-alpha'], prevLevel: 1 },
+    });
+    expect(normalized.documents[0]?.cachedNoteSeeds).toEqual({ footnote: 4, endnote: 2 });
+    expect('cachedListSeeds' in (normalized.documents[1] ?? {})).toBe(false);
+    expect('cachedNoteSeeds' in (normalized.documents[1] ?? {})).toBe(false);
+    expect(normalized).toEqual(normalizeBookData(normalized));
+    expect(normalized.documents[0]?.cachedListSeeds).not.toBe(input.documents[0]?.cachedListSeeds);
+    expect(normalized.documents[0]?.cachedListSeeds?.['ol']).not.toBe(
+      input.documents[0]?.cachedListSeeds?.['ol'],
+    );
+  });
+
+  it('cachedNoteSeeds에서 1 미만 값은 생략한다', () => {
+    const normalized = normalizeBookData({
+      ...baseBook(),
+      documents: [
+        {
+          id: 'doc-1',
+          title: '서문',
+          sourceRef: 'a.pubx',
+          cachedNoteSeeds: { footnote: 0, endnote: 3 },
+        },
+      ],
+    });
+    expect(normalized.documents[0]?.cachedNoteSeeds).toEqual({ endnote: 3 });
+  });
+
+  it('includePrefixInPageNumbers는 false만 보존한다(omit-when-true)', () => {
+    const normalized = normalizeBookData({
+      ...baseBook(),
+      documents: [
+        {
+          id: 'doc-1',
+          title: '서문',
+          sourceRef: 'a.pubx',
+          numbering: { pageNumberPrefix: 'A-', includePrefixInPageNumbers: false },
+        },
+        {
+          id: 'doc-2',
+          title: '제1장',
+          sourceRef: 'b.pubx',
+          numbering: { pageNumberPrefix: 'B-', includePrefixInPageNumbers: true },
+        },
+      ],
+    });
+    expect(normalized.documents[0]?.numbering?.includePrefixInPageNumbers).toBe(false);
+    expect('includePrefixInPageNumbers' in (normalized.documents[1]?.numbering ?? {})).toBe(false);
+  });
+
   it('입력 객체를 변이하지 않는다', () => {
     const raw = baseBook();
     normalizeBookData(raw);
