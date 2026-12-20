@@ -66,6 +66,7 @@
     "javascript-obfuscator": "^5.5.0",
     "typescript": "^7.0.2",
     "vite": "^8",
+    "vite-node": "^6.0.0",
     "vite-plugin-dts": "^5.0.3",
     "vitest": "^3.2.6"
   },

@@ -1340,3 +1340,54 @@ InDesign 대비 P0 기능으로, 기존 좌표계(`static`/`absolute` 이중 배
   피처 게이팅, Key Object), `editor-commands.test.ts`(역연산·convert-absolute position 복원).
 - `pnpm tsc --noEmit` · `verify:engine-dom-free` · `pnpm vitest run` · `pnpm build` PASS.
   검증 에이전트 11회 반복 후 결함·경미 항목 전수 해소.
+
+## 15. 걸침 드랍 시 라이브 프레임 롤백 회귀 이력 (2026-12-20)
+
+> **증상 성격**: 드래그 중에는 프리뷰가 정상이나, **마우스 버튼을 놓는(드랍) 순간**에만
+> 비걸침↔걸침 크기 변형, 이동·리사이즈 위치/크기 롤백, `position: 'absolute' → 'static'`
+> 복귀, `crossPage === undefined`인데 `crossPageSpan`만 남은 혼합 상태가 발생했다.
+> 겉모습은 과거 B-1~B-46과 동일했으나 **실제 원인은 기하·드래그 로직이 아니라
+> `DocumentEngine`의 페이지 재레이아웃 경로가 라이브 `FrameEngine._data`를 초기
+> 스냅샷으로 덮어쓴 것**이었다.
+
+### 15.1 재발 타임라인 (왜 과거에 해결됐다가 다시 나타났나)
+
+| 시점 | 커밋 | 변화 |
+|---|---|---|
+| 2026-11-08 ~ 11-18 | B-1 ~ B-46 | 걸침 기능 구현·결함 해소. 당시 `adoptPageEngines()`/`DocumentEngine.layout()`은 이미 구축된 페이지에 인자 없는 `pe.layout()`을 호출하지 않았음. |
+| 2026-11-22 | `34a191b` | 명명 스타일 시스템 도입 — `DocumentEngine.adoptPageEngines()`에 `if (stylesChanged) pe.layout();` 추가. `pe.docDefaults.styles` 초기값이 `undefined`이므로 **`styles` 배열이 있는 모든 실제 문서**는 첫 `doc.layout()`(첫 드랍)에서 반드시 분기 진입. |
+| 2026-11-24 | `9a51041` | 마스터 페이지 투영·동적 변수 도입 — `DocumentEngine._resolveMasterPages()`에 `if (pe.setMasterContext(...)) pe.layout();` 추가. 마스터/동적 변수 변경 시 동일하게 라이브 프레임이 롤백되는 구조 형성. |
+
+### 15.2 실패 메커니즘 (실제 문서 `e7bacb38-7970-4bc4-a94c-1a939c141737.22.json` 실측)
+
+1. 드랍 커밋이 `frame.data = placement.frameData`로 라이브 `FrameEngine._data`를 갱신하고 `ctx.doc.layout()` 호출 (`_applySpanPlacement`).
+2. `LayoutDocumentElement.layout()` → `DocumentEngine.adoptPageEngines()`에서 `pe.docDefaults.styles !== docDefaults.styles`가 `true`가 되어 인자 없는 `pe.layout()` 실행.
+3. `PageEngine.layout()`(인자 없음)은 라이브 `childFrameEngines`가 아니라 **초기 로드 시점의 stale `this._childrenData`**로 `_buildTree()`를 실행해, 모든 라이브 프레임의 `left`/`top`/`width`/`height`/`position`/`crossPage`를 과거 값으로 덮어씀.
+   - `T1` (static 이동 비걸침→걸침): `decl={l:3,w:3,cp:next/1/1}` (`totalCols=4`) → `doc.layout()` 내부에서 `{l:2,w:4}`로 롤백되고 `totalCols=5`로 팽창 (`dL=-82.9px, dW=+82.9px`).
+   - `T7` (absolute 이동): 드랍 직후 `position`이 `'static'`으로 복귀.
+   - `T8`·`T10`: `crossPage: null`인데 `hasSpan: true`인 혼합 상태 발생.
+4. 또한 `PageEngine._ensureSubtreeCommitted()`가 `TextFrameEngine`을 커밋하지 않고 건너뛰어, `relayoutWithLiveChildren()`의 `extractData`에서 `DirtyPendingError`가 발생하고 `_onMouseUp`의 `catch` 블록이 예외를 삼키며 `applyCrossPageSpan(null)`로 스팬을 제거하는 2차 증상이 동반됨.
+
+### 15.3 왜 기존 검증이 모두 놓쳤나
+
+- `bench.html`, `dev-playground`, `verify-cross-page-*` 스크립트의 픽스처는 모두 **`styles: undefined`**였고 마스터 투영/동적 변수 변경도 없어 `adoptPageEngines`와 `_resolveMasterPages`의 `pe.layout()` 분기가 한 번도 실행되지 않았다.
+- 따라서 단독 하네스(51개 드래그→드랍 시나리오)와 기존 Node/브라우저 검증은 전부 통과하는 반면, `styles`와 마스터가 포함된 실제 문서에서만 드랍 순간마다 재발했다.
+
+### 15.4 수정 내용 및 재발 방지 불변식
+
+- **공유 규칙(불변식)**: 문서 레벨 컨텍스트 변경(`styles`·마스터·동적 변수 등)으로 **이미 구축된 페이지 엔진을 재레이아웃할 때는 절대 인자 없는 `pe.layout()`을 호출하지 않는다** — 반드시 `pe.relayoutWithLiveChildren()`을 사용한다.
+- `PageEngine.relayoutWithLiveChildren()` (`src/engine/page-engine.ts`):
+  1. `this.ensureCommitted()` 대신 `this._ensureSubtreeCommitted(this._childFrameEngines)` 호출 (`setMasterContext` 직후 `this._dirty === true`일 때 `ensureCommitted()`가 stale `this.layout()`을 선행 호출하는 함정 차단).
+  2. 편집 중이 아닌(`!ce.hasPendingChanges`) dirty `TextFrameEngine`은 `layoutText()`로 커밋하고, 활성 편집 세션(`dirty || hasPendingChanges`)이 남아 있으면 `extractData`를 건너뛰어 `DirtyPendingError` 방지.
+  3. 마스터 투영 프레임(`fe.isMasterProjected`)을 제외한 라이브 `fe.extractData` 배열로 `this.layout(liveChildren)` 호출.
+- `DocumentEngine.adoptPageEngines()` · `DocumentEngine._resolveMasterPages()` (`src/engine/document-engine.ts`): `pe.layout()` → `pe.relayoutWithLiveChildren()`.
+
+### 15.5 검증 및 추후 진단 체크리스트
+
+- **실제 문서 `e7bacb38-7970-4bc4-a94c-1a939c141737.22.json` (`T1`~`T10`)**: 수정 전 7건 실패 → 수정 후 **10/10 통과** (전 항목 `dL=0 dT=0 dW=0 dH=0`, `PAGEERROR` 0).
+- **회귀 테스트**: `src/engine/page-engine-live-relayout.test.ts` (2/2 통과) — `styles`가 있는 문서에서 라이브 `left`/`width`/`crossPage` 변경 후 `adoptPageEngines()`+`layout()` 보존, dirty 비편집 `TextFrameEngine` 커밋 확인.
+- **기타**: `pnpm tsc --noEmit`, `verify:engine-dom-free`, `verify-cross-page-geometry.mjs` (128/128) 통과.
+- **추후 유사 증상 재발 시 최우선 확인 항목**:
+  1. `applyCrossPageSpan` / `PageEngine.layout`의 호출 스택을 로깅해, **드랍 커밋 `doc.layout()` 내부에서 인자 없는 `pe.layout()`이 호출되는 신규 경로**가 생겼는지 확인.
+  2. `_onMouseUp` / `_onResizeMouseUp`의 `catch` 블록에 `DirtyPendingError`가 걸려 스팬을 지우고 있는지(`pageerror`/콘솔 에러) 확인.
+  3. 검증 픽스처에 `styles`·마스터·`bleed`가 포함된 실제 문서를 포함해 단독 하네스 맹점을 피할 것.

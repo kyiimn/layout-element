@@ -499,7 +499,7 @@ export class DocumentEngine {
       // 순서(페이지 layout → adoptPageEngines)를 보정해 named fold가 반영되게 한다.
       if (stylesChanged) {
         anyStylesChanged = true;
-        pe.layout();
+        pe.relayoutWithLiveChildren();
       }
     }
     if (anyStylesChanged && this._data.stories?.length) {
@@ -1264,7 +1264,7 @@ export class DocumentEngine {
         varCtx.dataRecord = this._dataRecordContext;
       }
       if (pe.setMasterContext(projected, varCtx)) {
-        pe.layout();
+        pe.relayoutWithLiveChildren();
       }
     }
   }

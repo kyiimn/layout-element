@@ -1046,6 +1046,76 @@ export class PageEngine {
   }
 
   /**
+   * 라이브 프레임 엔진 상태를 유지한 채 재레이아웃한다.
+   *
+   * `adoptPageEngines`(stylesChanged)나 `_resolveMasterPages`(마스터/변수 갱신)
+   * 처럼 문서 레벨 컨텍스트 변경으로 `pe.layout()`을 호출할 때, 인자 없는
+   * `layout()`은 초기 `_childrenData`(stale 스냅샷)로 `_buildTree`를 돌려
+   * 라이브 DOM/엔진 편집(left/top/width/height/position/crossPage)을 과거 값으로
+   * 덮어쓴다. 이미 구축된 `_childFrameEngines`가 있으면 마스터 투영 프레임을
+   * 제외한 라이브 데이터를 추출해 재구축한다.
+   */
+  relayoutWithLiveChildren(): void {
+    if (this._childFrameEngines.length > 0) {
+      // 주의: `this.ensureCommitted()`는 `this._dirty`가 true일 때(예:
+      // `setMasterContext` 직후) 인자 없는 `this.layout()`을 먼저 호출해 stale
+      // `_childrenData`로 라이브 프레임을 덮어쓴다. 하위 서브트리만 커밋한다.
+      this._ensureSubtreeCommitted(this._childFrameEngines);
+      this._commitNonEditingTextEngines(this._childFrameEngines);
+      if (this._hasPendingTextChanges(this._childFrameEngines)) {
+        return;
+      }
+      const liveChildren = this._childFrameEngines
+        .filter((fe) => !fe.isMasterProjected)
+        .map((fe) => fe.extractData);
+      this.layout(liveChildren);
+      return;
+    }
+    this.layout();
+  }
+
+  private _commitNonEditingTextEngines(frameEngines: FrameEngine[]): void {
+    for (const fe of frameEngines) {
+      for (const ce of fe.childEngines) {
+        if (ce instanceof FrameEngine) {
+          this._commitNonEditingTextEngines([ce]);
+        } else if (ce instanceof TextFrameEngine) {
+          if (ce.dirty && !ce.hasPendingChanges) {
+            ce.layoutText();
+          }
+        } else if (ce instanceof TableEngine) {
+          for (const rowEngine of ce.rowEngines) {
+            for (const cellEngine of rowEngine.cellEngines) {
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) this._commitNonEditingTextEngines([cellFrame]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private _hasPendingTextChanges(frameEngines: FrameEngine[]): boolean {
+    for (const fe of frameEngines) {
+      for (const ce of fe.childEngines) {
+        if (ce instanceof FrameEngine) {
+          if (this._hasPendingTextChanges([ce])) return true;
+        } else if (ce instanceof TextFrameEngine) {
+          if (ce.dirty || ce.hasPendingChanges) return true;
+        } else if (ce instanceof TableEngine) {
+          for (const rowEngine of ce.rowEngines) {
+            for (const cellEngine of rowEngine.cellEngines) {
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame && this._hasPendingTextChanges([cellFrame])) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * 모든 엔진의 개별 setter pending 변경을 커밋한다 (명시적 스냅샷 경계).
    *
    * `extractData` / `printPostData`는 순수 읽기 유지를 위해 dirty를 자가 치유하지
