@@ -208,7 +208,7 @@ export const resolveInsertedPageSlotPos = (params: {
   requestedPageNumber?: number;
 }): { effectivePageNumber: number; slotPos: number; facingSide: FacingSide } => {
   const { pages, spreadPages, activePageId, requestedPageNumber } = params;
-  const spread = Math.max(1, Math.floor(spreadPages));
+  const spread = Number.isFinite(spreadPages) ? Math.max(1, Math.floor(spreadPages)) : 1;
   const items: Array<{ id: string; pageNumber?: number }> = pages.map((p, idx) => ({
     id: p.id ?? `__existing_${idx}`,
     ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }),
@@ -313,8 +313,8 @@ export const syncDocumentSpreadMargins = (
   const nextPages = nextDoc.pages ?? [];
   if (nextPages.length === 0) return nextDoc;
 
-  const prevSpread = Math.max(1, Math.floor(prevDoc.spreadPages ?? 1));
-  const nextSpread = Math.max(1, Math.floor(nextDoc.spreadPages ?? 1));
+  const prevSpread = Number.isFinite(prevDoc.spreadPages) ? Math.max(1, Math.floor(prevDoc.spreadPages as number)) : 1;
+  const nextSpread = Number.isFinite(nextDoc.spreadPages) ? Math.max(1, Math.floor(nextDoc.spreadPages as number)) : 1;
   // 폐기된 pageStart 대신 슬롯 모드 전환을 레이아웃 변경으로 판정한다.
   const docLayoutChanged =
     prevSpread !== nextSpread || prevDoc.slotMode !== nextDoc.slotMode;

@@ -999,7 +999,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _layoutPageOrder(): void {
     const docWidth = this._width;
     const docHeight = this._height;
-    const spread = Math.max(1, this._spreadPages);
+    const spread = Number.isFinite(this._spreadPages) ? Math.max(1, Math.floor(this._spreadPages)) : 1;
     if (docWidth <= 0) return;
 
     const entries = this._collectPageEntries();
@@ -2325,7 +2325,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   get paddingBottom() { return this._paddingBottom; }
   /** 문서 기준 좌측 여백 — 새 페이지 추가 시 기본값 */
   get paddingLeft() { return this._paddingLeft; }
-  /** 페이지 시작 방향 ('right' 기본) — 펼친면 계산의 기준 */
+  /** @deprecated round-trip 호환 보존용 — 펼친면 슬롯 계산에서 읽지 않는다. */
   get pageStart() { return this._pageStart; }
   /** 펼친면 구성 페이지 수 (1 기본 — 단면) */
   get spreadPages() { return this._spreadPages; }

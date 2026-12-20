@@ -1325,7 +1325,7 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 **행·슬롯 배치 공식** (`LayoutDocumentElement._layoutPageOrder`와 100% 일치 — `verify-row-table.mjs`가 드리프트를 단언):
 
 - `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = spread − 1` — 좌/우 슬롯 단일 소스는 페이지 번호 홀짝이다(§30 `pageSpreadRowOf`, 인디자인 대조: 1페이지=첫 행 우측 끝).
-- 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread` — `pageSpreadRowOf(pageNumber, spread)`와 동일. `docMeta.slotMode === 'positional'`이면 배열 인덱스가 위치를 정한다(`positionalRowOf`, §30).
+- 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + (spread − 1)`, `row = floor(slot / spread)`, `pos = slot % spread` — `pageSpreadRowOf(pageNumber, spread)`와 동일. `docMeta.slotMode === 'positional'`이면 배열 인덱스가 위치를 정한다(`positionalRowOf`, §30).
 - 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
 - `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)` — **물리 행-로컬 좌측(무갭)**. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — 홀짝 recto 시작의 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
 - **뷰/물리 분리**: `_layoutPageOrder`의 DOM `colStarts`는 pages 모드에서 인접 면 사이에 bleed 거터를 더해 **뷰** 좌표가 되고, `buildRowTable`의 `leftMm`은 무갭 **물리**다. 변환은 `buildRowGutters`(행별 `RowGutters`)·`viewXToPhysicalX`·`physicalXToViewX`·`pageViewLeftMm`이 담당하며, 편집 브리지(px↔mm)와 편집기 스팬 렌더(`resolveCrossPage(gutters?)`, `DocumentEngine.viewGutterEnabled` — DOM 호스트만 `true`)만 뷰를 소비한다. 저장 데이터·인코더·`crossPagePrintSnippets`·`pdf-gen`은 무갭 물리 유지.

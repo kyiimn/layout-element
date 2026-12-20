@@ -35,6 +35,12 @@ describe('pageSpreadRowOf — 페이지 번호 홀짝 단일 소스(인디자인
     expect(pageSpreadRowOf(1, 1)).toEqual({ row: 0, pos: 0 });
     expect(pageSpreadRowOf(5, 1)).toEqual({ row: 4, pos: 0 });
   });
+
+  it('NaN·Infinity 입력을 안전하게 정규화한다', () => {
+    expect(pageSpreadRowOf(Number.NaN, Number.NaN)).toEqual({ row: 0, pos: 0 });
+    expect(pageSpreadRowOf(Number.POSITIVE_INFINITY, 2)).toEqual({ row: 0, pos: 1 });
+    expect(pageSpreadRowOf(2, Number.POSITIVE_INFINITY)).toEqual({ row: 1, pos: 0 });
+  });
 });
 
 describe('positionalRowOf — 배열 인덱스 위치 단일 소스(마스터 투영)', () => {
@@ -45,12 +51,14 @@ describe('positionalRowOf — 배열 인덱스 위치 단일 소스(마스터 �
     expect(positionalRowOf(3, 2)).toEqual({ row: 1, pos: 1 });
   });
 
-  it('spread 3 및 경계(0·음수·최소 spread)', () => {
+  it('spread 3 및 경계(0·음수·최소 spread·NaN·Infinity)', () => {
     expect(positionalRowOf(0, 3)).toEqual({ row: 0, pos: 0 });
     expect(positionalRowOf(2, 3)).toEqual({ row: 0, pos: 2 });
     expect(positionalRowOf(3, 3)).toEqual({ row: 1, pos: 0 });
     expect(positionalRowOf(-5, 3)).toEqual({ row: 0, pos: 0 });
     expect(positionalRowOf(2, 0)).toEqual({ row: 2, pos: 0 });
+    expect(positionalRowOf(Number.NaN, Number.NaN)).toEqual({ row: 0, pos: 0 });
+    expect(positionalRowOf(2, Number.POSITIVE_INFINITY)).toEqual({ row: 2, pos: 0 });
   });
 });
 
@@ -112,7 +120,9 @@ describe('buildMasterEditViewData — 마스터 프리뷰는 positional 마킹',
   });
 
   it('마스터 슬롯은 슬롯0=좌(pos 0)·슬롯1=우(pos 1)로 배치된다', () => {
-    const view = buildMasterEditViewData(doc, 'm-2p')!;
+    const view = buildMasterEditViewData(doc, 'm-2p');
+    expect(view).not.toBeNull();
+    if (view === null) return;
     const table = buildRowTable(
       { width: 100, height: 200, spread: 2, slotMode: view.slotMode },
       view.pages ?? [],

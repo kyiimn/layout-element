@@ -112,11 +112,14 @@ const createGridCalculator = (
  * `buildRowTable`과 각주 spread 번호 재시작 그룹 계산이 공유하는 문서·북의 단일
  * 공식이다(인디자인 대조: 홀수=우/recto, 짝수=좌/verso, 1페이지=첫 행 우측 끝).
  */
+const normalizeSpread = (spread: number | undefined): number =>
+  spread !== undefined && Number.isFinite(spread) ? Math.max(1, Math.floor(spread)) : 1;
+
 export function pageSpreadRowOf(
   pageNumber: number,
   spread: number,
 ): { row: number; pos: number } {
-  const sp = Number.isFinite(spread) ? Math.max(1, Math.floor(spread)) : 1;
+  const sp = normalizeSpread(spread);
   const pn = Number.isFinite(pageNumber) ? Math.max(1, Math.floor(pageNumber)) : 1;
   const shifted = sp - 1 + pn - 1;
   return { row: Math.floor(shifted / sp), pos: shifted % sp };
@@ -132,7 +135,7 @@ export function positionalRowOf(
   index: number,
   spread: number,
 ): { row: number; pos: number } {
-  const sp = Number.isFinite(spread) ? Math.max(1, Math.floor(spread)) : 1;
+  const sp = normalizeSpread(spread);
   const i = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
   return { row: Math.floor(i / sp), pos: i % sp };
 }
@@ -151,7 +154,7 @@ export function buildRowTable(
   const table = new Map<number, RowPageEntry>();
   if (pages.length === 0) return table;
 
-  const spread = Math.max(1, Math.floor(docMeta.spread ?? 1));
+  const spread = normalizeSpread(docMeta.spread);
   const docWidth = docMeta.width;
   const docHeight = docMeta.height;
 
@@ -160,7 +163,7 @@ export function buildRowTable(
   );
 
   const slots = pages.map((pageData, pageIndex) => {
-    const num = effectiveNumbers[pageIndex]!;
+    const num = effectiveNumbers[pageIndex] ?? pageIndex + 1;
     const point =
       docMeta.slotMode === 'positional'
         ? positionalRowOf(pageIndex, spread)
