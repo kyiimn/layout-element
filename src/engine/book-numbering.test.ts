@@ -133,6 +133,35 @@ describe('resolveBookNumbering — 북 번호 계산', () => {
     expect(res.totalPdfPages).toBe(5);
   });
 
+  it('0페이지 문서가 앞에 있어도 패리티 빈 페이지는 직전 문서 엔트리에 귀속한다', () => {
+    const b = book(
+      [
+        docEntry('d1'),
+        // 0쪽 문서 — start-at 오버라이드로 자신은 패리티 보정을 유발하지 않는다.
+        docEntry('d2', { pageMode: 'start-at', startPageNumber: 2 }),
+        docEntry('d3'),
+      ],
+      {
+        pageOrder: 'continue-on-next-odd',
+        insertBlankPage: true,
+      },
+    );
+    const res = resolveBookNumbering(
+      b,
+      new Map([
+        ['d1', pages(1)], // 1 → 커서 2
+        ['d2', pages(0)], // start-at 2 → 커서 유지 2
+        ['d3', pages(1)], // 2(even) → 홀수 보정으로 3 시작
+      ]),
+    );
+    expect(res.documents[0]?.trailingBlankPages).toBe(0);
+    expect(res.documents[1]?.trailingBlankPages).toBe(1);
+    expect(res.documents[2]?.formattedPageNumbers).toEqual(['3']);
+    expect(res.documents.map((d) => d.globalPdfPageOffset)).toEqual([0, 1, 2]);
+    expect(res.totalContentPages).toBe(2);
+    expect(res.totalPdfPages).toBe(3);
+  });
+
   it('서문(lower-roman, start-at:1, 3쪽) + 1장(decimal, start-at:1, prefix 1-) + 2장(continue) 복합 시나리오', () => {
     const b = book([
       docEntry('preface', {

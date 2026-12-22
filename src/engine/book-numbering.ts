@@ -162,7 +162,8 @@ const resolveBookPageStart = (
  * - `continue-from-previous`: 이전 문서 마지막 수치 + 1
  * - `continue-on-next-odd`: 다음 번호가 짝수면 +1(홀수로 맞춤)
  * - `continue-on-next-even`: 다음 번호가 홀수면 +1(짝수로 맞춤)
- * - `insertBlankPage === true`일 때 패리티 보정이 필요한 경우 앞 문서에 `trailingBlankPages = 1`
+ * - `insertBlankPage === true`일 때 패리티 보정이 필요한 경우 북 순서상 바로 앞 문서
+ *   엔트리에 `trailingBlankPages = 1`을 귀속한다(앞 문서가 0페이지여도 동일)
  * - 개별 문서 `pageMode === 'start-at'`은 역행 리셋을 허용한다
  * - 누락 문서(`docsById.get(entry.id) === undefined`)는 빈 페이지 배열로 안전 처리한다
  *
@@ -191,7 +192,6 @@ export const resolveBookNumbering = (
   const results: BookDocumentNumberingResult[] = [];
   let cursor = 1;
   let prevChapter = 0;
-  let pendingPrevBlankFlag: { index: number } | null = null;
 
   for (let documentIndex = 0; documentIndex < entries.length; documentIndex++) {
     const entry = entries[documentIndex];
@@ -207,8 +207,10 @@ export const resolveBookNumbering = (
       cursor,
       documentIndex === 0,
     );
-    if (skippedForParity && insertBlankPage && documentIndex > 0 && pendingPrevBlankFlag !== null) {
-      const prev = results[pendingPrevBlankFlag.index];
+    if (skippedForParity && insertBlankPage && documentIndex > 0) {
+      // 빈 페이지는 북 순서상 바로 앞 문서 엔트리에 귀속한다 — 앞 문서가 0페이지여도
+      // 이전의 마지막 유페이지 문서로 밀려나가지 않는다(배지·PDF 오프셋 귀속 일치).
+      const prev = results[results.length - 1];
       if (prev !== undefined) prev.trailingBlankPages = 1;
     }
 
@@ -241,7 +243,6 @@ export const resolveBookNumbering = (
     if (pageCount > 0) {
       const last = effectivePageNumbers[effectivePageNumbers.length - 1];
       cursor = (last ?? start) + 1;
-      pendingPrevBlankFlag = { index: results.length - 1 };
     } else {
       cursor = start;
     }
