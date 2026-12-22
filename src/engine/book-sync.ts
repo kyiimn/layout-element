@@ -45,6 +45,35 @@ export type BookSyncResult = {
   reports: BookSyncDocumentReport[];
 };
 
+export type BookSyncCategory =
+  | "paragraphStyles"
+  | "characterStyles"
+  | "colors"
+  | "masters"
+  | "tocStyles"
+  | "crossReferenceFormats"
+  | "lists"
+  | "footnoteOptions"
+  | "endnoteOptions";
+
+export type BookSyncDriftItem = {
+  category: BookSyncCategory;
+  kind: "added" | "updated";
+  key: string;
+};
+
+export type BookSyncDriftDocument = {
+  documentId: string;
+  items: readonly BookSyncDriftItem[];
+  counts: { added: number; updated: number };
+};
+
+export type BookSyncDriftResult = {
+  sourceDocumentId: string | null;
+  documents: readonly BookSyncDriftDocument[];
+  driftedDocumentIds: readonly string[];
+};
+
 import { areStructuredValuesEqual } from "./style-resolver";
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -87,15 +116,49 @@ const createTracker = (): SyncTracker => {
   };
 };
 
+type BookSyncPlanEvent = {
+  category: BookSyncCategory;
+  kind: "added" | "updated" | "unchanged";
+  key: string;
+};
+
+type BookSyncPlanOutcome<T> = {
+  events: BookSyncPlanEvent[];
+  next: T | undefined;
+};
+
+const formatBookSyncReportKey = (category: BookSyncCategory, key: string): string => {
+  switch (category) {
+    case "paragraphStyles":
+      return `paragraphStyle:${key}`;
+    case "characterStyles":
+      return `characterStyle:${key}`;
+    case "colors":
+      return `color:${key}`;
+    case "masters":
+      return `master:${key}`;
+    case "tocStyles":
+      return `tocStyle:${key}`;
+    case "crossReferenceFormats":
+      return `crossReferenceFormat:${key}`;
+    case "lists":
+      return `list:${key}`;
+    case "footnoteOptions":
+      return "footnoteOptions";
+    case "endnoteOptions":
+      return "endnoteOptions";
+  }
+};
+
 const isCharacterStyle = (style: NamedStyleDefinition): boolean => style.type === "character";
 
-const syncNamedStyles = (
+const planNamedStyles = (
   source: NamedStyles | undefined,
   target: NamedStyles | undefined,
   options: BookSyncOptions,
-  tracker: SyncTracker,
-): NamedStyles | undefined => {
-  if (!source || source.length === 0) return target;
+): BookSyncPlanOutcome<NamedStyles> => {
+  if (!source || source.length === 0) return { events: [], next: target };
+  const events: BookSyncPlanEvent[] = [];
   const next: NamedStyles = target ? target.map((s) => clone(s)) : [];
   for (const sourceStyle of source) {
     const character = isCharacterStyle(sourceStyle);
@@ -103,66 +166,68 @@ const syncNamedStyles = (
       ? options.characterStyles !== false
       : options.paragraphStyles !== false;
     if (!enabled) continue;
-    const label = `${character ? "characterStyle" : "paragraphStyle"}:${sourceStyle.name}`;
+    const category: BookSyncCategory = character ? "characterStyles" : "paragraphStyles";
+    const key = sourceStyle.name;
     const idx = next.findIndex(
       (t) => t.name === sourceStyle.name && isCharacterStyle(t) === character,
     );
     const incoming = clone(sourceStyle);
     if (idx < 0) {
       next.push(incoming);
-      tracker.record("added", label);
+      events.push({ category, kind: "added", key });
       continue;
     }
     const existing = next[idx];
     if (existing !== undefined && areStructuredValuesEqual(existing, incoming)) {
-      tracker.record("unchanged", label);
+      events.push({ category, kind: "unchanged", key });
     } else {
       next[idx] = incoming;
-      tracker.record("updated", label);
+      events.push({ category, kind: "updated", key });
     }
   }
-  return next.length > 0 ? next : undefined;
+  return { events, next: next.length > 0 ? next : undefined };
 };
 
-const syncColors = (
+const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
   options: BookSyncOptions,
-  tracker: SyncTracker,
-): CMYKColorSet | undefined => {
-  if (options.colors === false || !source) return target;
+): BookSyncPlanOutcome<CMYKColorSet> => {
+  if (options.colors === false || !source) return { events: [], next: target };
   const names = Object.keys(source);
-  if (names.length === 0) return target;
+  if (names.length === 0) return { events: [], next: target };
+  const events: BookSyncPlanEvent[] = [];
   const next: CMYKColorSet = target ? clone(target) : {};
   for (const name of names) {
     const sourceColor = source[name];
     if (sourceColor === undefined) continue;
     const incoming = clone(sourceColor);
-    const label = `color:${name}`;
     const existing = next[name];
     if (existing === undefined) {
       next[name] = incoming;
-      tracker.record("added", label);
+      events.push({ category: "colors", kind: "added", key: name });
     } else if (areStructuredValuesEqual(existing, incoming)) {
-      tracker.record("unchanged", label);
+      events.push({ category: "colors", kind: "unchanged", key: name });
     } else {
       next[name] = incoming;
-      tracker.record("updated", label);
+      events.push({ category: "colors", kind: "updated", key: name });
     }
   }
-  return Object.keys(next).length > 0 ? next : undefined;
+  return { events, next: Object.keys(next).length > 0 ? next : undefined };
 };
 
 const masterMatchKey = (master: MasterPageData): string =>
   master.prefix && master.prefix.length > 0 ? master.prefix : master.name;
 
-const syncMasters = (
+const planMasters = (
   source: MasterPageData[] | undefined,
   target: MasterPageData[] | undefined,
   options: BookSyncOptions,
-  tracker: SyncTracker,
-): MasterPageData[] | undefined => {
-  if (options.masters === false || !source || source.length === 0) return target;
+): BookSyncPlanOutcome<MasterPageData[]> => {
+  if (options.masters === false || !source || source.length === 0) {
+    return { events: [], next: target };
+  }
+  const events: BookSyncPlanEvent[] = [];
   const next: MasterPageData[] = target ? target.map((m) => clone(m)) : [];
 
   const usedMasterIds = new Set(next.map((m) => m.id));
@@ -182,7 +247,7 @@ const syncMasters = (
   }
 
   for (const sm of source) {
-    const label = `master:${masterMatchKey(sm)}`;
+    const key = masterMatchKey(sm);
     const targetId = sourceIdToTargetId.get(sm.id) ?? sm.id;
     const remappedBasedOn =
       sm.basedOnMasterId !== undefined
@@ -198,92 +263,91 @@ const syncMasters = (
     const idx = matchedTargetIndexBySourceId.get(sm.id);
     if (idx === undefined) {
       next.push(incoming);
-      tracker.record("added", label);
+      events.push({ category: "masters", kind: "added", key });
     } else if (areStructuredValuesEqual(next[idx], incoming)) {
-      tracker.record("unchanged", label);
+      events.push({ category: "masters", kind: "unchanged", key });
     } else {
       next[idx] = incoming;
-      tracker.record("updated", label);
+      events.push({ category: "masters", kind: "updated", key });
     }
   }
-  return next.length > 0 ? next : undefined;
+  return { events, next: next.length > 0 ? next : undefined };
 };
 
-const syncNamedRegistry = <T extends { id: string; name: string }>(
+const planNamedRegistry = <T extends { id: string; name: string }>(
   source: T[] | undefined,
   target: T[] | undefined,
   enabled: boolean,
-  labelPrefix: string,
-  tracker: SyncTracker,
-): T[] | undefined => {
-  if (!enabled || !source || source.length === 0) return target;
+  category: "tocStyles" | "crossReferenceFormats",
+): BookSyncPlanOutcome<T[]> => {
+  if (!enabled || !source || source.length === 0) return { events: [], next: target };
+  const events: BookSyncPlanEvent[] = [];
   const next: T[] = target ? target.map((item) => clone(item)) : [];
   const usedIds = new Set(next.map((item) => item.id));
   for (const sourceItem of source) {
-    const label = `${labelPrefix}:${sourceItem.name}`;
+    const key = sourceItem.name;
     const idx = next.findIndex((t) => t.name === sourceItem.name);
     if (idx < 0) {
-      const assignedId = allocateUniqueId(sourceItem.id, usedIds, labelPrefix);
+      const assignedId = allocateUniqueId(sourceItem.id, usedIds, category === "tocStyles" ? "tocStyle" : "crossReferenceFormat");
       next.push({ ...clone(sourceItem), id: assignedId });
-      tracker.record("added", label);
+      events.push({ category, kind: "added", key });
       continue;
     }
     const existingItem = next[idx];
     if (existingItem === undefined) continue;
     const incoming = { ...clone(sourceItem), id: existingItem.id };
     if (areStructuredValuesEqual(existingItem, incoming)) {
-      tracker.record("unchanged", label);
+      events.push({ category, kind: "unchanged", key });
     } else {
       next[idx] = incoming;
-      tracker.record("updated", label);
+      events.push({ category, kind: "updated", key });
     }
   }
-  return next.length > 0 ? next : undefined;
+  return { events, next: next.length > 0 ? next : undefined };
 };
 
-const syncLists = (
+const planLists = (
   source: ListDefinition[] | undefined,
   target: ListDefinition[] | undefined,
   options: BookSyncOptions,
-  tracker: SyncTracker,
-): ListDefinition[] | undefined => {
-  if (options.lists === false || !source || source.length === 0) return target;
+): BookSyncPlanOutcome<ListDefinition[]> => {
+  if (options.lists === false || !source || source.length === 0) {
+    return { events: [], next: target };
+  }
+  const events: BookSyncPlanEvent[] = [];
   const next: ListDefinition[] = target ? target.map((l) => clone(l)) : [];
   for (const sourceList of source) {
-    const label = `list:${sourceList.name}`;
+    const key = sourceList.name;
     const idx = next.findIndex((l) => l.name === sourceList.name);
     const incoming = clone(sourceList);
     if (idx < 0) {
       next.push(incoming);
-      tracker.record("added", label);
+      events.push({ category: "lists", kind: "added", key });
     } else if (areStructuredValuesEqual(next[idx], incoming)) {
-      tracker.record("unchanged", label);
+      events.push({ category: "lists", kind: "unchanged", key });
     } else {
       next[idx] = incoming;
-      tracker.record("updated", label);
+      events.push({ category: "lists", kind: "updated", key });
     }
   }
-  return next.length > 0 ? next : undefined;
+  return { events, next: next.length > 0 ? next : undefined };
 };
 
-const syncOptionsObject = <T extends object>(
+const planOptionsObject = <T extends object>(
   source: T | undefined,
   target: T | undefined,
   enabled: boolean,
-  label: string,
-  tracker: SyncTracker,
-): T | undefined => {
-  if (!enabled || source === undefined) return target;
+  category: "footnoteOptions" | "endnoteOptions",
+): BookSyncPlanOutcome<T> => {
+  if (!enabled || source === undefined) return { events: [], next: target };
+  const key = category;
   if (target === undefined) {
-    tracker.record("added", label);
-    return clone(source);
+    return { events: [{ category, kind: "added", key }], next: clone(source) };
   }
   if (areStructuredValuesEqual(target, source)) {
-    tracker.record("unchanged", label);
-    return target;
+    return { events: [{ category, kind: "unchanged", key }], next: target };
   }
-  tracker.record("updated", label);
-  return clone(source);
+  return { events: [{ category, kind: "updated", key }], next: clone(source) };
 };
 
 /**
@@ -318,58 +382,76 @@ export const synchronizeBookDocument = (
 ): BookSyncDocumentResult => {
   const working: DocumentData = clone(target);
   const tracker = createTracker();
+  const recordOutcome = <T>(outcome: BookSyncPlanOutcome<T>): T | undefined => {
+    for (const event of outcome.events) {
+      tracker.record(event.kind, formatBookSyncReportKey(event.category, event.key));
+    }
+    return outcome.next;
+  };
 
-  const styles = syncNamedStyles(source.styles, working.styles, options, tracker);
+  const styles = recordOutcome(
+    planNamedStyles(source.styles, working.styles, options),
+  );
   if (styles !== undefined) working.styles = styles;
   else delete working.styles;
 
-  const colors = syncColors(source.colors, working.colors, options, tracker);
+  const colors = recordOutcome(
+    planColors(source.colors, working.colors, options),
+  );
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
 
-  const masters = syncMasters(source.masters, working.masters, options, tracker);
+  const masters = recordOutcome(
+    planMasters(source.masters, working.masters, options),
+  );
   if (masters !== undefined) working.masters = masters;
   else delete working.masters;
 
-  const tocStyles = syncNamedRegistry<TocStyleDefinition>(
-    source.tocStyles,
-    working.tocStyles,
-    options.tocStyles !== false,
-    "tocStyle",
-    tracker,
+  const tocStyles = recordOutcome(
+    planNamedRegistry<TocStyleDefinition>(
+      source.tocStyles,
+      working.tocStyles,
+      options.tocStyles !== false,
+      "tocStyles",
+    ),
   );
   if (tocStyles !== undefined) working.tocStyles = tocStyles;
   else delete working.tocStyles;
 
-  const xrefFormats = syncNamedRegistry<CrossReferenceFormatData>(
-    source.crossReferenceFormats,
-    working.crossReferenceFormats,
-    options.crossReferenceFormats !== false,
-    "crossReferenceFormat",
-    tracker,
+  const xrefFormats = recordOutcome(
+    planNamedRegistry<CrossReferenceFormatData>(
+      source.crossReferenceFormats,
+      working.crossReferenceFormats,
+      options.crossReferenceFormats !== false,
+      "crossReferenceFormats",
+    ),
   );
   if (xrefFormats !== undefined) working.crossReferenceFormats = xrefFormats;
   else delete working.crossReferenceFormats;
 
-  const lists = syncLists(source.lists, working.lists, options, tracker);
+  const lists = recordOutcome(
+    planLists(source.lists, working.lists, options),
+  );
   if (lists !== undefined) working.lists = lists;
   else delete working.lists;
 
-  const footnoteOptions = syncOptionsObject<FootnoteOptions>(
-    source.footnoteOptions,
-    working.footnoteOptions,
-    options.footnoteOptions === true,
-    "footnoteOptions",
-    tracker,
+  const footnoteOptions = recordOutcome(
+    planOptionsObject<FootnoteOptions>(
+      source.footnoteOptions,
+      working.footnoteOptions,
+      options.footnoteOptions === true,
+      "footnoteOptions",
+    ),
   );
   if (footnoteOptions !== undefined) working.footnoteOptions = footnoteOptions;
 
-  const endnoteOptions = syncOptionsObject<EndnoteOptions>(
-    source.endnoteOptions,
-    working.endnoteOptions,
-    options.endnoteOptions === true,
-    "endnoteOptions",
-    tracker,
+  const endnoteOptions = recordOutcome(
+    planOptionsObject<EndnoteOptions>(
+      source.endnoteOptions,
+      working.endnoteOptions,
+      options.endnoteOptions === true,
+      "endnoteOptions",
+    ),
   );
   if (endnoteOptions !== undefined) working.endnoteOptions = endnoteOptions;
 
@@ -441,4 +523,95 @@ export const synchronizeBook = (
     }
   }
   return { book, documents, changedDocumentIds, reports };
+};
+
+const planDocumentSyncEvents = (
+  source: DocumentData,
+  target: DocumentData,
+  options: BookSyncOptions,
+): BookSyncPlanEvent[] => [
+  ...planNamedStyles(source.styles, target.styles, options).events,
+  ...planColors(source.colors, target.colors, options).events,
+  ...planMasters(source.masters, target.masters, options).events,
+  ...planNamedRegistry<TocStyleDefinition>(
+    source.tocStyles,
+    target.tocStyles,
+    options.tocStyles !== false,
+    "tocStyles",
+  ).events,
+  ...planNamedRegistry<CrossReferenceFormatData>(
+    source.crossReferenceFormats,
+    target.crossReferenceFormats,
+    options.crossReferenceFormats !== false,
+    "crossReferenceFormats",
+  ).events,
+  ...planLists(source.lists, target.lists, options).events,
+  ...planOptionsObject<FootnoteOptions>(
+    source.footnoteOptions,
+    target.footnoteOptions,
+    options.footnoteOptions === true,
+    "footnoteOptions",
+  ).events,
+  ...planOptionsObject<EndnoteOptions>(
+    source.endnoteOptions,
+    target.endnoteOptions,
+    options.endnoteOptions === true,
+    "endnoteOptions",
+  ).events,
+];
+
+/**
+ * 북 스타일 소스 대비 대상 문서들의 동기화 드리프트를 판정한다.
+ *
+ * 각 카테고리의 비교·예상값 계산은 동기화 플랜 함수를 그대로 재사용하므로
+ * `synchronizeBookDocument`가 실제로 만들 결과와 동일한 의미론을 가진다.
+ * 대상 문서 전체를 복제하지 않고 카테고리 데이터만 비교하며 입력을 변이하지 않는다.
+ *
+ * @param book - 북 매니페스트
+ * @param docsById - 문서 ID → 문서 데이터 맵
+ * @param options - 동기화 옵션
+ * @returns 소스 문서 ID·문서별 드리프트 항목·드리프트 문서 ID 목록
+ * @throws 없음
+ */
+export const detectBookSyncDrift = (
+  book: BookData,
+  docsById: ReadonlyMap<string, DocumentData>,
+  options: BookSyncOptions = {},
+): BookSyncDriftResult => {
+  const sourceId =
+    book.styleSourceDocumentId !== undefined &&
+    book.documents.some((d) => d.id === book.styleSourceDocumentId)
+      ? book.styleSourceDocumentId
+      : book.documents[0]?.id;
+  const sourceDocumentId = sourceId ?? null;
+  const source = sourceDocumentId !== null ? docsById.get(sourceDocumentId) : undefined;
+  if (source === undefined) {
+    return { sourceDocumentId, documents: [], driftedDocumentIds: [] };
+  }
+
+  const documents: BookSyncDriftDocument[] = [];
+  const driftedDocumentIds: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of book.documents) {
+    if (entry.id === sourceDocumentId || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    const target = docsById.get(entry.id);
+    if (target === undefined) continue;
+    const items: BookSyncDriftItem[] = [];
+    let added = 0;
+    let updated = 0;
+    for (const event of planDocumentSyncEvents(source, target, options)) {
+      if (event.kind === "unchanged") continue;
+      items.push({ category: event.category, kind: event.kind, key: event.key });
+      if (event.kind === "added") added++;
+      else updated++;
+    }
+    documents.push({
+      documentId: entry.id,
+      items,
+      counts: { added, updated },
+    });
+    if (items.length > 0) driftedDocumentIds.push(entry.id);
+  }
+  return { sourceDocumentId, documents, driftedDocumentIds };
 };

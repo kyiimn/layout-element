@@ -1,0 +1,453 @@
+import { describe, expect, it } from "vitest";
+import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
+import type { BookSyncDriftItem } from "./book-sync";
+import type {
+  BookData,
+  BookSyncOptions,
+  CrossReferenceFormatData,
+  DocumentData,
+  EndnoteOptions,
+  FootnoteOptions,
+  MasterPageData,
+  PageData,
+  TocStyleDefinition,
+} from "../types";
+import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "../types";
+
+const makePage = (id: string, extra: Partial<PageData> = {}): PageData => ({
+  id,
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: {},
+  ...extra,
+});
+
+const makeMaster = (
+  id: string,
+  prefix: string,
+  name: string,
+  extra: Partial<MasterPageData> = {},
+): MasterPageData => ({
+  id,
+  prefix,
+  name,
+  pages: [makePage(`${id}-slot`)],
+  ...extra,
+});
+
+const tocStyle = (id: string, name: string, level = 1): TocStyleDefinition => ({
+  id,
+  name,
+  title: "목차",
+  entries: [{ sourceStyleName: "제목", level }],
+});
+
+const xrefFormat = (
+  id: string,
+  name: string,
+  type: "pageNum" | "fullPara" = "pageNum",
+): CrossReferenceFormatData => ({
+  id,
+  name,
+  buildingBlocks: [{ type }],
+});
+
+const footnoteOptions = (startAt: number): FootnoteOptions => ({
+  ...DEFAULT_FOOTNOTE_OPTIONS,
+  startAt,
+});
+
+const endnoteOptions = (title: string): EndnoteOptions => ({
+  ...DEFAULT_ENDNOTE_OPTIONS,
+  title,
+});
+
+const fullSourceDoc = (): DocumentData => ({
+  id: "doc-source",
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: {},
+  styles: [
+    { name: "본문", textStyle: { fontSize: 4 }, paragraphStyle: { lineGap: 1.2 } },
+    { name: "제목", textStyle: { fontSize: 8 }, paragraphStyle: {} },
+    { name: "동일", textStyle: { fontSize: 5 }, paragraphStyle: {} },
+    { name: "강조", type: "character", textStyle: { fontWeight: 700 } },
+    { name: "신규문자", type: "character", textStyle: { fontWeight: 500 } },
+  ],
+  colors: {
+    Black: { c: 0, m: 0, y: 0, k: 255 },
+    Red: { c: 0, m: 255, y: 255, k: 0 },
+  },
+  masters: [
+    makeMaster("src-m-a", "A", "본문 마스터"),
+    makeMaster("src-m-b", "B", "챕터 마스터", { basedOnMasterId: "src-m-a" }),
+    makeMaster("src-m-c", "", "이름 마스터"),
+  ],
+  tocStyles: [tocStyle("src-toc", "목차", 1), tocStyle("src-toc-new", "새목차")],
+  crossReferenceFormats: [xrefFormat("src-xref", "형식", "pageNum"), xrefFormat("src-xref-new", "새형식")],
+  lists: [
+    { name: "figure", continueAcrossStories: true },
+    { name: "sourceOnly", continueAcrossBook: true },
+  ],
+  footnoteOptions: footnoteOptions(2),
+  endnoteOptions: endnoteOptions("미주2"),
+});
+
+const fullTargetDoc = (): DocumentData => ({
+  id: "doc-target",
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: {},
+  styles: [
+    { name: "본문", textStyle: { fontSize: 3 }, paragraphStyle: { lineGap: 1.0 } },
+    { name: "동일", textStyle: { fontSize: 5 }, paragraphStyle: {} },
+    { name: "강조", type: "character", textStyle: { fontWeight: 400 } },
+    { name: "대상전용", textStyle: { fontSize: 5 }, paragraphStyle: {} },
+  ],
+  colors: {
+    Red: { c: 0, m: 0, y: 0, k: 100 },
+    Blue: { c: 255, m: 0, y: 0, k: 0 },
+  },
+  masters: [
+    makeMaster("tgt-m-a", "A", "본문 마스터"),
+    makeMaster("tgt-m-c", "", "이름 마스터"),
+  ],
+  tocStyles: [tocStyle("tgt-toc", "목차", 2)],
+  crossReferenceFormats: [xrefFormat("tgt-xref", "형식", "fullPara")],
+  lists: [
+    { name: "figure", continueAcrossStories: false },
+    { name: "targetOnly" },
+  ],
+  footnoteOptions: footnoteOptions(1),
+});
+
+const makeBook = (
+  documents: BookData["documents"],
+  styleSourceDocumentId?: string,
+): BookData => ({
+  id: "book-1",
+  name: "Book",
+  documents,
+  ...(styleSourceDocumentId !== undefined && { styleSourceDocumentId }),
+});
+
+const fullOptions: BookSyncOptions = {
+  paragraphStyles: true,
+  characterStyles: true,
+  colors: true,
+  masters: true,
+  tocStyles: true,
+  crossReferenceFormats: true,
+  lists: true,
+  footnoteOptions: true,
+  endnoteOptions: true,
+};
+
+const toReportLabel = (item: BookSyncDriftItem): string => {
+  switch (item.category) {
+    case "paragraphStyles":
+      return `paragraphStyle:${item.key}`;
+    case "characterStyles":
+      return `characterStyle:${item.key}`;
+    case "colors":
+      return `color:${item.key}`;
+    case "masters":
+      return `master:${item.key}`;
+    case "tocStyles":
+      return `tocStyle:${item.key}`;
+    case "crossReferenceFormats":
+      return `crossReferenceFormat:${item.key}`;
+    case "lists":
+      return `list:${item.key}`;
+    case "footnoteOptions":
+      return "footnoteOptions";
+    case "endnoteOptions":
+      return "endnoteOptions";
+    default: {
+      const exhaustive: never = item.category;
+      return exhaustive;
+    }
+  }
+};
+
+const deepFreeze = <T>(value: T): T => {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+describe("detectBookSyncDrift — 동기화 패리티", () => {
+  it("PV1: 전 9카테고리 드리프트 items가 synchronizeBookDocument 보고서와 집합·개수까지 일치한다", () => {
+    const source = fullSourceDoc();
+    const target = fullTargetDoc();
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const docsById = new Map([
+      ["doc-source", source],
+      ["doc-target", target],
+    ]);
+
+    const drift = detectBookSyncDrift(book, docsById, fullOptions);
+    const { report } = synchronizeBookDocument(source, target, fullOptions);
+
+    expect(drift.sourceDocumentId).toBe("doc-source");
+    expect(drift.documents).toHaveLength(1);
+    expect(drift.driftedDocumentIds).toEqual(["doc-target"]);
+
+    const documentDrift = drift.documents[0];
+    expect(documentDrift?.documentId).toBe("doc-target");
+    const addedLabels = (documentDrift?.items ?? [])
+      .filter((item) => item.kind === "added")
+      .map(toReportLabel);
+    const updatedLabels = (documentDrift?.items ?? [])
+      .filter((item) => item.kind === "updated")
+      .map(toReportLabel);
+
+    expect([...addedLabels].sort()).toEqual([...report.added].sort());
+    expect([...updatedLabels].sort()).toEqual([...report.updated].sort());
+    expect(documentDrift?.counts).toEqual({
+      added: report.counts.added,
+      updated: report.counts.updated,
+    });
+    expect(documentDrift?.items.every((item) => item.kind === "added" || item.kind === "updated")).toBe(true);
+    expect(addedLabels).toContain("paragraphStyle:제목");
+    expect(addedLabels).toContain("characterStyle:신규문자");
+    expect(addedLabels).toContain("color:Black");
+    expect(addedLabels).toContain("master:B");
+    expect(addedLabels).toContain("tocStyle:새목차");
+    expect(addedLabels).toContain("crossReferenceFormat:새형식");
+    expect(addedLabels).toContain("list:sourceOnly");
+    expect(addedLabels).toContain("endnoteOptions");
+    expect(updatedLabels).toContain("paragraphStyle:본문");
+    expect(updatedLabels).toContain("characterStyle:강조");
+    expect(updatedLabels).toContain("color:Red");
+    expect(updatedLabels).toContain("master:A");
+    expect(updatedLabels).toContain("master:이름 마스터");
+    expect(updatedLabels).toContain("tocStyle:목차");
+    expect(updatedLabels).toContain("crossReferenceFormat:형식");
+    expect(updatedLabels).toContain("list:figure");
+    expect(updatedLabels).toContain("footnoteOptions");
+    expect([...addedLabels, ...updatedLabels]).not.toContain("paragraphStyle:대상전용");
+    expect([...addedLabels, ...updatedLabels]).not.toContain("paragraphStyle:동일");
+    expect([...addedLabels, ...updatedLabels]).not.toContain("master:C");
+  });
+
+  it("PV2: 마스터 id 보존·basedOnMasterId 리매핑 직후에는 드리프트가 없다", () => {
+    const source = fullSourceDoc();
+    const target = fullTargetDoc();
+    const { document: synced } = synchronizeBookDocument(source, target, fullOptions);
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const drift = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", source],
+        ["doc-target", synced],
+      ]),
+      fullOptions,
+    );
+    expect(drift.driftedDocumentIds).toEqual([]);
+    expect(drift.documents).toEqual([
+      { documentId: "doc-target", items: [], counts: { added: 0, updated: 0 } },
+    ]);
+    const masters = synced.masters ?? [];
+    expect(masters.find((m) => m.prefix === "A")?.id).toBe("tgt-m-a");
+    expect(masters.find((m) => m.prefix === "B")?.basedOnMasterId).toBe("tgt-m-a");
+    expect(masters.find((m) => m.name === "이름 마스터")?.id).toBe("tgt-m-c");
+  });
+
+  it("PV3: TOC 스타일·상호참조 형식은 id가 달라도 name·내용이 같으면 드리프트가 없다", () => {
+    const source: DocumentData = {
+      ...fullSourceDoc(),
+      styles: [],
+      colors: undefined,
+      masters: undefined,
+      lists: undefined,
+      footnoteOptions: undefined,
+      endnoteOptions: undefined,
+      tocStyles: [tocStyle("source-toc-id", "목차", 1)],
+      crossReferenceFormats: [xrefFormat("source-xref-id", "형식", "pageNum")],
+    };
+    const target: DocumentData = {
+      ...fullTargetDoc(),
+      styles: [],
+      colors: undefined,
+      masters: undefined,
+      lists: undefined,
+      footnoteOptions: undefined,
+      endnoteOptions: undefined,
+      tocStyles: [tocStyle("target-toc-id", "목차", 1)],
+      crossReferenceFormats: [xrefFormat("target-xref-id", "형식", "pageNum")],
+    };
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const docsById = new Map([
+      ["doc-source", source],
+      ["doc-target", target],
+    ]);
+    expect(detectBookSyncDrift(book, docsById).driftedDocumentIds).toEqual([]);
+    const { document: synced } = synchronizeBookDocument(source, target);
+    expect(synced.tocStyles?.[0]?.id).toBe("target-toc-id");
+    expect(synced.crossReferenceFormats?.[0]?.id).toBe("target-xref-id");
+  });
+
+  it("PV4/PV5: 비활성 카테고리는 미보고, 각주/미주 옵션은 true일 때만 보고, 대상 전용 항목은 드리프트가 아니다", () => {
+    const source = fullSourceDoc();
+    const target = fullTargetDoc();
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const docsById = new Map([
+      ["doc-source", source],
+      ["doc-target", target],
+    ]);
+
+    const disabled = detectBookSyncDrift(book, docsById, {
+      paragraphStyles: false,
+      characterStyles: false,
+      colors: false,
+      masters: false,
+      tocStyles: false,
+      crossReferenceFormats: false,
+      lists: false,
+    });
+    expect(disabled.documents[0]?.items).toEqual([]);
+
+    const defaults = detectBookSyncDrift(book, docsById);
+    const defaultLabels = (defaults.documents[0]?.items ?? []).map(toReportLabel);
+    expect(defaultLabels).not.toContain("footnoteOptions");
+    expect(defaultLabels).not.toContain("endnoteOptions");
+    expect(defaultLabels).not.toContain("paragraphStyle:대상전용");
+    expect(defaultLabels).not.toContain("color:Blue");
+    expect(defaultLabels).not.toContain("list:targetOnly");
+
+    const withNotes = detectBookSyncDrift(book, docsById, {
+      footnoteOptions: true,
+      endnoteOptions: true,
+    });
+    const noteLabels = (withNotes.documents[0]?.items ?? []).map(toReportLabel);
+    expect(noteLabels).toContain("footnoteOptions");
+    expect(noteLabels).toContain("endnoteOptions");
+  });
+
+  it("PV6: source/문서 해석 — styleSource 미지정·목록 외 id는 documents[0], source 누락·대상 누락·동기화 상태 처리", () => {
+    const source = fullSourceDoc();
+    const syncedTarget: DocumentData = {
+      ...structuredClone(source),
+      id: "doc-clean",
+    };
+    const docsById = new Map([
+      ["doc-source", source],
+      ["doc-clean", syncedTarget],
+    ]);
+
+    const noSourceOption = detectBookSyncDrift(
+      makeBook([
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-clean", title: "대상", sourceRef: "c.pubx" },
+      ]),
+      docsById,
+    );
+    expect(noSourceOption.sourceDocumentId).toBe("doc-source");
+    expect(noSourceOption.driftedDocumentIds).toEqual([]);
+    expect(noSourceOption.documents).toHaveLength(1);
+    expect(noSourceOption.documents[0]?.items).toEqual([]);
+
+    const missingOption = detectBookSyncDrift(
+      makeBook(
+        [
+          { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+          { id: "doc-clean", title: "대상", sourceRef: "c.pubx" },
+        ],
+        "not-in-book",
+      ),
+      docsById,
+    );
+    expect(missingOption.sourceDocumentId).toBe("doc-source");
+
+    const sourceMissing = detectBookSyncDrift(
+      makeBook([
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-clean", title: "대상", sourceRef: "c.pubx" },
+      ]),
+      new Map([["doc-clean", syncedTarget]]),
+    );
+    expect(sourceMissing).toEqual({
+      sourceDocumentId: "doc-source",
+      documents: [],
+      driftedDocumentIds: [],
+    });
+
+    const targetMissing = detectBookSyncDrift(
+      makeBook([
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-missing", title: "누락", sourceRef: "m.pubx" },
+        { id: "doc-clean", title: "정상", sourceRef: "c.pubx" },
+      ]),
+      docsById,
+    );
+    expect(targetMissing.documents.map((doc) => doc.documentId)).toEqual(["doc-clean"]);
+    expect(targetMissing.driftedDocumentIds).toEqual([]);
+  });
+
+  it("PV7: 입력 book/docsById를 변이하지 않는다", () => {
+    const source = deepFreeze(fullSourceDoc());
+    const target = deepFreeze(fullTargetDoc());
+    const book = deepFreeze(
+      makeBook(
+        [
+          { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+          { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+        ],
+        "doc-source",
+      ),
+    );
+    const sourceSnapshot = JSON.stringify(source);
+    const targetSnapshot = JSON.stringify(target);
+    const bookSnapshot = JSON.stringify(book);
+
+    expect(() =>
+      detectBookSyncDrift(
+        book,
+        new Map([
+          ["doc-source", source],
+          ["doc-target", target],
+        ]),
+        fullOptions,
+      ),
+    ).not.toThrow();
+    expect(JSON.stringify(source)).toBe(sourceSnapshot);
+    expect(JSON.stringify(target)).toBe(targetSnapshot);
+    expect(JSON.stringify(book)).toBe(bookSnapshot);
+  });
+});
