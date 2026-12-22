@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { synchronizeBook, synchronizeBookDocument } from './book-sync';
+import { resolveBookStyleSourceId, synchronizeBook, synchronizeBookDocument } from './book-sync';
 import type {
   BookData,
   BookSyncOptions,
@@ -258,5 +258,125 @@ describe('synchronizeBookDocument — 스타일 소스 동기화', () => {
     const ids = (synced.tocStyles ?? []).map((s) => s.id);
     expect(ids).toHaveLength(2);
     expect(new Set(ids).size).toBe(2);
+  });
+
+  it('같은 prefix의 소스 마스터가 여럿이면 이름 일치를 우선해 대상 id를 보존한다', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      masters: [
+        makeMaster('src-body', 'A', '본문 마스터', {
+          pages: [makePage('src-body-slot', { width: 100 })],
+        }),
+        makeMaster('src-ch', 'A', '챕터 마스터', {
+          pages: [makePage('src-ch-slot', { width: 200 })],
+        }),
+      ],
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      masters: [
+        // 이름과 prefix가 뒤섞인 순서로 놓여도 이름 기준으로 짝이 맞아야 한다.
+        makeMaster('tgt-ch', 'A', '챕터 마스터', {
+          pages: [makePage('tgt-ch-slot', { width: 50 })],
+        }),
+        makeMaster('tgt-body', 'A', '본문 마스터', {
+          pages: [makePage('tgt-body-slot', { width: 60 })],
+        }),
+      ],
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const masters = synced.masters ?? [];
+    expect(masters.find((m) => m.name === '본문 마스터')?.id).toBe('tgt-body');
+    expect(masters.find((m) => m.name === '챕터 마스터')?.id).toBe('tgt-ch');
+    expect(masters.find((m) => m.name === '본문 마스터')?.pages?.[0]?.width).toBe(100);
+    expect(masters.find((m) => m.name === '챕터 마스터')?.pages?.[0]?.width).toBe(200);
+  });
+
+  it('소스 마스터 집합에 없는 basedOnMasterId 참조는 리매핑하지 않고 제거한다', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      masters: [
+        makeMaster('src-m-a', 'A', '본문 마스터'),
+        makeMaster('src-m-b', 'B', '댕글링 마스터', { basedOnMasterId: 'ghost' }),
+      ],
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      masters: [makeMaster('tgt-m-a', 'A', '본문 마스터')],
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const b = (synced.masters ?? []).find((m) => m.prefix === 'B');
+    expect(b?.id).toBe('src-m-b');
+    expect('basedOnMasterId' in (b ?? {})).toBe(false);
+  });
+
+  it('prefix가 있는 소스 마스터는 다른 prefix의 타깃을 이름으로 덮어쓰지 않고 신규 추가한다', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      masters: [
+        makeMaster('src-body', 'A', 'Body'),
+        makeMaster('src-intro', 'A', 'Intro'),
+      ],
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      masters: [
+        makeMaster('tgt-a-body', 'A', 'Body'),
+        makeMaster('tgt-b-intro', 'B', 'Intro'),
+      ],
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const masters = synced.masters ?? [];
+    // prefix B/Intro 타깃은 보존된다(소스 A/Intro가 덮어쓰지 않는다).
+    const bIntro = masters.find((m) => m.id === 'tgt-b-intro');
+    expect(bIntro?.prefix).toBe('B');
+    expect(bIntro?.name).toBe('Intro');
+    // 소스 A/Intro는 신규 마스터로 추가된다.
+    const aIntro = masters.find((m) => m.prefix === 'A' && m.name === 'Intro');
+    expect(aIntro?.id).toBe('src-intro');
+    // A/Body는 기존 타깃 id를 보존한다.
+    expect(masters.find((m) => m.prefix === 'A' && m.name === 'Body')?.id).toBe('tgt-a-body');
+  });
+
+  it('빈 prefix 소스 마스터는 prefix가 있는 타깃을 이름으로 덮어쓰지 않고 신규 추가한다', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      masters: [makeMaster('src-noprefix', '', 'Body')],
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      masters: [makeMaster('tgt-a-body', 'A', 'Body')],
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const masters = synced.masters ?? [];
+    // prefix A/Body 타깃은 보존된다(빈 prefix 소스가 이름으로 덮어쓰지 않는다).
+    expect(masters.find((m) => m.id === 'tgt-a-body')?.prefix).toBe('A');
+    // 빈 prefix Body는 신규 마스터로 추가된다.
+    const added = masters.find((m) => m.prefix === '' && m.name === 'Body');
+    expect(added?.id).toBe('src-noprefix');
+  });
+});
+
+describe('resolveBookStyleSourceId — 단일 소스 규칙', () => {
+  const baseBook: BookData = {
+    id: 'book-1',
+    name: 'Book',
+    documents: [
+      { id: 'd1', title: 'D1', sourceRef: 'd1.pubx' },
+      { id: 'd2', title: 'D2', sourceRef: 'd2.pubx' },
+    ],
+  };
+
+  it('styleSourceDocumentId가 멤버면 그 값을 반환한다', () => {
+    expect(resolveBookStyleSourceId({ ...baseBook, styleSourceDocumentId: 'd2' })).toBe('d2');
+  });
+
+  it('styleSourceDocumentId가 멤버가 아니면 첫 문서로 폴백한다', () => {
+    expect(resolveBookStyleSourceId({ ...baseBook, styleSourceDocumentId: 'gone' })).toBe('d1');
+    expect(resolveBookStyleSourceId(baseBook)).toBe('d1');
+  });
+
+  it('문서가 없으면 null을 반환한다', () => {
+    expect(resolveBookStyleSourceId({ ...baseBook, documents: [] })).toBeNull();
   });
 });

@@ -152,6 +152,29 @@ const formatBookSyncReportKey = (category: BookSyncCategory, key: string): strin
 
 const isCharacterStyle = (style: NamedStyleDefinition): boolean => style.type === "character";
 
+/**
+ * 스타일 소스 문서 ID를 해석하는 단일 규칙.
+ *
+ * `styleSourceDocumentId`가 북 문서 목록의 멤버면 그 값을 쓰고, 아니면 첫 문서
+ * ID를 폴백으로 쓴다(문서가 없으면 `null`). `synchronizeBook`·`detectBookSyncDrift`와
+ * 호스트 UI(`@publix/layout-editor`)가 이 함수를 공유해 규칙이 어긋나지 않게 한다.
+ *
+ * @param book - 북 매니페스트
+ * @returns 유효 스타일 소스 문서 ID (북 문서가 없으면 null)
+ * @throws 없음
+ * @example
+ * ```ts
+ * resolveBookStyleSourceId({ documents: [{ id: 'd1', ... }] });        // 'd1' (폴백)
+ * resolveBookStyleSourceId({ styleSourceDocumentId: 'gone', documents: [{ id: 'd1', ... }] }); // 'd1'
+ * resolveBookStyleSourceId({ documents: [] });                         // null
+ * ```
+ */
+export const resolveBookStyleSourceId = (book: BookData): string | null =>
+  book.styleSourceDocumentId !== undefined &&
+  book.documents.some((d) => d.id === book.styleSourceDocumentId)
+    ? book.styleSourceDocumentId
+    : (book.documents[0]?.id ?? null);
+
 const planNamedStyles = (
   source: NamedStyles | undefined,
   target: NamedStyles | undefined,
@@ -234,9 +257,25 @@ const planMasters = (
   const claimedTargetIndices = new Set<number>();
   const sourceIdToTargetId = new Map<string, string>();
   const matchedTargetIndexBySourceId = new Map<string, number>();
+  const isUnclaimed = (i: number): boolean => !claimedTargetIndices.has(i);
   for (const sm of source) {
-    let idx = next.findIndex((tm, i) => !claimedTargetIndices.has(i) && tm.prefix === sm.prefix && sm.prefix.length > 0);
-    if (idx < 0) idx = next.findIndex((tm, i) => !claimedTargetIndices.has(i) && tm.name === sm.name);
+    let idx = -1;
+    if (sm.prefix.length > 0) {
+      // prefix가 있는 마스터는 같은 prefix 안에서만 매칭한다 — 이름 일치를 우선하고,
+      // prefix가 다른 타깃을 이름만으로 매칭해 덮어쓰지 않는다(불일치 시 신규 추가).
+      idx = next.findIndex(
+        (tm, i) => isUnclaimed(i) && tm.prefix === sm.prefix && tm.name === sm.name,
+      );
+      if (idx < 0) {
+        idx = next.findIndex((tm, i) => isUnclaimed(i) && tm.prefix === sm.prefix);
+      }
+    } else {
+      // 빈 prefix 마스터는 빈 prefix 타깃과만 이름으로 매칭한다 — prefix가 있는 타깃을
+      // 이름만으로 덮어쓰지 않는다(불일치 시 신규 추가).
+      idx = next.findIndex(
+        (tm, i) => isUnclaimed(i) && tm.prefix.length === 0 && tm.name === sm.name,
+      );
+    }
     const matched = idx >= 0 ? next[idx] : undefined;
     const targetId = matched !== undefined ? matched.id : allocateUniqueId(sm.id, usedMasterIds, "master");
     sourceIdToTargetId.set(sm.id, targetId);
@@ -249,9 +288,11 @@ const planMasters = (
   for (const sm of source) {
     const key = masterMatchKey(sm);
     const targetId = sourceIdToTargetId.get(sm.id) ?? sm.id;
+    // 리매핑 불가능한 참조(소스 마스터 집합에 없는 basedOnMasterId)는 제거한다 —
+    // InDesign은 기반 마스터가 없으면 [없음]으로 취급한다.
     const remappedBasedOn =
       sm.basedOnMasterId !== undefined
-        ? (sourceIdToTargetId.get(sm.basedOnMasterId) ?? sm.basedOnMasterId)
+        ? sourceIdToTargetId.get(sm.basedOnMasterId)
         : undefined;
     const incoming: MasterPageData = {
       ...clone(sm),
@@ -355,8 +396,11 @@ const planOptionsObject = <T extends object>(
  * 옵션을 대상 문서로 비파괴 동기화한다.
  *
  * - 이름/키가 일치하는 항목은 덮어쓰고, 없는 항목은 추가하며, 대상 전용 항목은 보존한다.
- * - 마스터(`masters`)는 `prefix`(폴백 `name`)로 매칭하되 대상 문서의 기존 `id`를
- *   보존하고 `basedOnMasterId`를 대상 문서 ID 맵으로 리매핑한다.
+ * - 마스터(`masters`)는 prefix 대칭으로만 매칭한다 — prefix가 있으면 같은 `prefix`
+ *   안에서만 매칭하고(`name` 일치 우선, 불일치 시 신규 추가), prefix가 없으면 빈
+ *   prefix 타깃과만 `name`으로 매칭한다. 다른 prefix의 타깃을 이름으로 덮어쓰지
+ *   않는다. 대상 문서의 기존 `id`를 보존하며 `basedOnMasterId`를 대상 문서 ID 맵으로
+ *   리매핑한다(리매핑 불가 참조는 제거 — InDesign [없음] 처리).
  * - `tocStyles`·`crossReferenceFormats`는 `name`으로 매칭하되 대상의 기존 `id`를 보존해
  *   기존 `tocStyleId`·`formatId` 참조를 끊지 않는다.
  * - 입력 `source`/`target` 객체는 변이하지 않는다(깊은 복제 후 새 객체 반환).
@@ -474,7 +518,8 @@ export const synchronizeBookDocument = (
 /**
  * 북의 스타일 소스 문서를 대상 문서들에 동기화한다.
  *
- * `styleSourceDocumentId`는 정규화된 북에서 먼저 찾고, 없으면 `documents[0]`을 소스로 쓴다.
+ * `styleSourceDocumentId`는 정규화된 북에서 먼저 찾고, 없으면 `documents[0]`을 소스로 쓴다
+ * (단일 소스 규칙 `resolveBookStyleSourceId` 참조).
  * `targetDocIds`를 생략하면 소스 자신을 제외한 북의 모든 문서가 대상이다.
  *
  * @param book - 북 매니페스트
@@ -490,12 +535,8 @@ export const synchronizeBook = (
   options: BookSyncOptions = {},
   targetDocIds?: readonly string[],
 ): BookSyncResult => {
-  const sourceId =
-    book.styleSourceDocumentId !== undefined &&
-    book.documents.some((d) => d.id === book.styleSourceDocumentId)
-      ? book.styleSourceDocumentId
-      : book.documents[0]?.id;
-  const source = sourceId !== undefined ? docsById.get(sourceId) : undefined;
+  const sourceId = resolveBookStyleSourceId(book);
+  const source = sourceId !== null ? docsById.get(sourceId) : undefined;
   if (source === undefined) {
     return { book, documents: new Map(), changedDocumentIds: [], reports: [] };
   }
@@ -578,12 +619,7 @@ export const detectBookSyncDrift = (
   docsById: ReadonlyMap<string, DocumentData>,
   options: BookSyncOptions = {},
 ): BookSyncDriftResult => {
-  const sourceId =
-    book.styleSourceDocumentId !== undefined &&
-    book.documents.some((d) => d.id === book.styleSourceDocumentId)
-      ? book.styleSourceDocumentId
-      : book.documents[0]?.id;
-  const sourceDocumentId = sourceId ?? null;
+  const sourceDocumentId = resolveBookStyleSourceId(book);
   const source = sourceDocumentId !== null ? docsById.get(sourceDocumentId) : undefined;
   if (source === undefined) {
     return { sourceDocumentId, documents: [], driftedDocumentIds: [] };
