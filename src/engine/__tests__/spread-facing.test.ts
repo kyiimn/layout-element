@@ -306,6 +306,102 @@ describe("spread-facing", () => {
     expect(normalizedForSingle?.paddingRight).toBe(11);
   });
 
+  it("resolveInsertedPageSlotPos: position 4종의 착지 슬롯 예측 (D-05)", () => {
+    // spread=2: 유효 번호 홀수 → pos 1(오른면), 짝수 → pos 0(왼면)
+    const pages = [makePage("p1"), makePage("p2")];
+
+    // start: 착지 인덱스 0 → 유효 번호 1 → 오른면
+    const start = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "p2", position: "start",
+    });
+    expect(start.effectivePageNumber).toBe(1);
+    expect(start.slotPos).toBe(1);
+    expect(start.facingSide).toBe("right");
+
+    // end: 착지 인덱스 2 → 유효 번호 3 → 오른면
+    const end = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "p1", position: "end",
+    });
+    expect(end.effectivePageNumber).toBe(3);
+    expect(end.slotPos).toBe(1);
+    expect(end.facingSide).toBe("right");
+
+    // before-active(p2 앞): 착지 인덱스 1 → 유효 번호 2 → 왼면
+    const before = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "p2", position: "before-active",
+    });
+    expect(before.effectivePageNumber).toBe(2);
+    expect(before.slotPos).toBe(0);
+    expect(before.facingSide).toBe("left");
+
+    // after-active(p1 뒤): 착지 인덱스 1 → 유효 번호 2 → 왼면 (기존 기본값 보존)
+    const after = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "p1",
+    });
+    expect(after.effectivePageNumber).toBe(2);
+    expect(after.slotPos).toBe(0);
+    expect(after.facingSide).toBe("left");
+  });
+
+  it("resolveInsertedPageSlotPos: position 폴백 — 앵커 null·무효 (D-05)", () => {
+    const pages = [makePage("p1"), makePage("p2")];
+
+    // after-active + null 앵커 → 끝(유효 3, 오른면)
+    const afterNull = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: null,
+    });
+    expect(afterNull.effectivePageNumber).toBe(3);
+    expect(afterNull.slotPos).toBe(1);
+
+    // after-active + 무효 앵커 → 끝
+    const afterBad = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "missing", position: "after-active",
+    });
+    expect(afterBad.effectivePageNumber).toBe(3);
+    expect(afterBad.slotPos).toBe(1);
+
+    // before-active + null/무효 앵커 → 처음(유효 1, 오른면)
+    const beforeNull = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: null, position: "before-active",
+    });
+    expect(beforeNull.effectivePageNumber).toBe(1);
+    expect(beforeNull.slotPos).toBe(1);
+    const beforeBad = resolveInsertedPageSlotPos({
+      pages, spreadPages: 2, activePageId: "missing", position: "before-active",
+    });
+    expect(beforeBad.effectivePageNumber).toBe(1);
+    expect(beforeBad.slotPos).toBe(1);
+
+    // 빈 문서: 모든 auto 위치의 착지 인덱스는 0 → 유효 1, 오른면
+    for (const position of ["after-active", "before-active", "start", "end"] as const) {
+      const empty = resolveInsertedPageSlotPos({
+        pages: [], spreadPages: 2, activePageId: null, position,
+      });
+      expect(empty.effectivePageNumber).toBe(1);
+      expect(empty.slotPos).toBe(1);
+      expect(empty.facingSide).toBe("right");
+    }
+  });
+
+  it("resolveInsertedPageSlotPos: explicit 면번호 지정 시 position을 무시한다 (D-05/D-06)", () => {
+    // p1(1), p2(2), p3(3), p5(5) — explicit 4는 3과 5 사이 착지(인덱스 3)
+    const pages = [
+      makePage("p1", { pageNumber: 1 }),
+      makePage("p2", { pageNumber: 2 }),
+      makePage("p3", { pageNumber: 3 }),
+      makePage("p5", { pageNumber: 5 }),
+    ];
+    for (const position of ["after-active", "before-active", "start", "end"] as const) {
+      const info = resolveInsertedPageSlotPos({
+        pages, spreadPages: 2, activePageId: "p1", requestedPageNumber: 4, position,
+      });
+      // 착지 유효 번호는 4 → spread=2에서 짝수 → 왼면(pos 0)
+      expect(info.effectivePageNumber).toBe(4);
+      expect(info.slotPos).toBe(0);
+      expect(info.facingSide).toBe("left");
+    }
+  });
+
   it("updateMasterPage: 2면 마스터 대칭 갱신, 1→2면 확장, marginOverridden 보호, delete/removeLocalOverrides", () => {
     const base = makeDoc(
       [

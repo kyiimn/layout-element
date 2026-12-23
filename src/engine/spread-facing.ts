@@ -198,16 +198,48 @@ export const resolveMasterSlotMarginsForTarget = (
 };
 
 /**
+ * 페이지 삽입 위치.
+ *
+ * `@publix/layout-editor` `insertPages`의 위치 리터럴(D-05)과 짝을 이루는
+ * 단일 의미 집합이며, 삽입 착지 슬롯 예측의 위치 해석은 본 파일이 소유한다.
+ * 리터럴 집합은 `@publix/dto` `PAGE_ADD_POSITIONS`와 구조적으로 동일하게 유지해야 한다.
+ */
+export type PageInsertPosition = "after-active" | "before-active" | "start" | "end";
+
+/**
  * 새 페이지 삽입 시 착지할 예상 유효 면 번호, 슬롯 위치, 면 방향을 계산한다.
- * `insertPage`의 삽입 규칙과 동일한 정렬·번호 해석을 따른다.
+ *
+ * `insertPages`(layout-editor)의 삽입 규칙과 동일한 정렬·번호 해석을 따른다.
+ * `position`은 auto 삽입의 착지 인덱스를 결정하며, explicit(`requestedPageNumber`)
+ * 지정 시 무시된다(번호 정렬 삽입이 위치를 결정).
+ *
+ * 앵커 폴백(D-05): `'after-active'`는 앵커가 null·무효면 끝, `'before-active'`는
+ * null·무효면 처음. `'start'`는 0, `'end'`는 끝.
+ *
+ * @param params - 예측 입력
+ * @param params.pages - 현재 페이지 배열
+ * @param params.spreadPages - 문서 펼침 수
+ * @param params.activePageId - 활성 면 id(null 허용)
+ * @param params.requestedPageNumber - explicit 면번호(미지정 시 auto)
+ * @param params.position - 삽입 위치(기본 `'after-active'`, explicit 지정 시 무시)
+ * @returns 착지 예상 `{ effectivePageNumber, slotPos, facingSide }`
+ * @throws 없음
+ *
+ * @example
+ * // 활성 면(p2) 앞에 삽입하면 착지 인덱스가 p2의 자리(1)가 되어 2번 면(왼면)에 착지한다
+ * resolveInsertedPageSlotPos({
+ *   pages: [p1, p2], spreadPages: 2, activePageId: "p2", position: "before-active",
+ * });
+ * // → { effectivePageNumber: 2, slotPos: 0, facingSide: "left" }
  */
 export const resolveInsertedPageSlotPos = (params: {
   pages: ReadonlyArray<PageData>;
   spreadPages: number;
   activePageId: string | null;
   requestedPageNumber?: number;
+  position?: PageInsertPosition;
 }): { effectivePageNumber: number; slotPos: number; facingSide: FacingSide } => {
-  const { pages, spreadPages, activePageId, requestedPageNumber } = params;
+  const { pages, spreadPages, activePageId, requestedPageNumber, position = "after-active" } = params;
   const spread = Number.isFinite(spreadPages) ? Math.max(1, Math.floor(spreadPages)) : 1;
   const items: Array<{ id: string; pageNumber?: number }> = pages.map((p, idx) => ({
     id: p.id ?? `__existing_${idx}`,
@@ -223,13 +255,21 @@ export const resolveInsertedPageSlotPos = (params: {
 
   let insertAt = items.length;
   if (placeholder.pageNumber === undefined) {
-    if (activePageId !== null) {
-      const activeIdx = items.findIndex((p) => p.id === activePageId);
-      if (activeIdx !== -1) {
-        insertAt = activeIdx + 1;
-      }
+    const activeIdx =
+      activePageId !== null ? items.findIndex((p) => p.id === activePageId) : -1;
+    if (position === "start") {
+      insertAt = 0;
+    } else if (position === "end") {
+      insertAt = items.length;
+    } else if (position === "before-active") {
+      // 앵커가 null·무효면 처음에 삽입(D-05 폴백).
+      insertAt = activeIdx !== -1 ? activeIdx : 0;
+    } else {
+      // after-active(기본): 앵커 뒤, 앵커가 없으면 끝(기존 폴백 보존).
+      insertAt = activeIdx !== -1 ? activeIdx + 1 : items.length;
     }
   } else {
+    // explicit: 번호 비감소 위치에 착지(기존 계약) — `position`은 무시된다.
     const effective = resolvePageEffectiveNumbers(items);
     for (let i = 0; i < items.length; i++) {
       if ((effective[i] ?? 0) < placeholder.pageNumber) {
