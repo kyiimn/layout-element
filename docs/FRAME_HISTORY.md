@@ -1301,7 +1301,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 
 ### 14.1 배경
 
-DTP 갭 분석(`docs/DTP_INDESIGN_GAP_ANALYSIS.md` §3.4)의 다중 객체 정렬·분배가 미구현이었다.
+DTP 갭 분석(`docs/plan/2026112301_DTP_INDESIGN_GAP_ANALYSIS.md` §3.4)의 다중 객체 정렬·분배가 미구현이었다.
 InDesign 대비 P0 기능으로, 기존 좌표계(`static`/`absolute` 이중 배치)·회전 외접 AABB·lockup 단일 유닛·
 걸침(cross-page) 재인코딩·마스터 투영 가드와 정합하는 정렬·분배가 요구되었다.
 

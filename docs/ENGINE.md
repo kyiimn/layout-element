@@ -2856,7 +2856,7 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 
 ## 30. 펼침면 슬롯 단일 소스 (Spread Slot Single-Source — 엔진 계약, 2026-12-20)
 
-> 설계서: `docs/SPREAD_SLOT_SINGLE_SOURCE_DESIGN.md` (단일 소스). 이 절은 엔진 계약 요약이다.
+> 설계서: `docs/plan/2026122001_SPREAD_SLOT_SINGLE_SOURCE_DESIGN.md` (단일 소스). 이 절은 엔진 계약 요약이다.
 
 - **두 단일 소스** — 각 객체의 슬롯은 정확히 하나의 소스에서 유도한다:
   - **문서·북 페이지** → 페이지 유효 번호의 **홀짝** (`pageSpreadRowOf(pageNumber, spread)`): 홀수=우(recto), 짝수=좌(verso), 1페이지=첫 행 우측 끝(lead = spread − 1). 인디자인과 동일(어도비 헬프: "Odd-numbered pages always appear on the right").
