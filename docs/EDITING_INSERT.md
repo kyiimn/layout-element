@@ -715,6 +715,17 @@ _updateInsertHighlight(previewRect)
 - **커밋**: 스팬이면 소유 면(`ownerPageNumber`)에 `appendChildData(frameData)`(descriptor 포함) 후 **T1** — `documentElement.layout()` 동기 호출. zIndex는 기존 `_getNextZIndex` 규칙 그대로(인코더가 저장 zIndex를 변형하지 않는다).
 - **회전 프레임 선택 상태에서도 insert 진입이 허용된다**(편집 v2 — insert 드래그는 신규 프레임(회전 0)의 기하만 다룬다, `EDITING_LAYOUT.md` § 9.1.5).
 
+### 8.7 프리뷰 = 커밋 기하 공유 계약 (`insertPreview`)
+
+삽입 드래그 중 실시간 크기(`insertPreview` 이벤트)와 실제로 만들어지는 프레임의 크기는 **같은 함수** `_resolveInsertGeometry(mode, previewRect)`를 통과한다. 이 메서드는 프리뷰 사각형을 삽입될 요소의 컨테이너와 선언 기하(`{ container, left, top, width, height }`)로 해석하며, 삽입할 수 없으면 `null`을 반환한다.
+
+- **호출자**: 커밋(`_finishInsert`)과 크기 프리뷰(`_computeInsertPreview`)가 공유한다. `_computeInsertPreview`는 결과의 `width`/`height`를 컨테이너 모델의 `columnSpanWidthMm`/`clampedLineSpanHeightMm`(테이블 셀은 `Math.max(0, contentHeight)`)로 mm 환산해 `widthMm`/`heightMm`를 낸다(정적 배치면 `grid: { columns, lines }` 포함). `clampedLineSpanHeightMm`는 `FrameEngine.absHeight`와 같은 `contentHeight` 클램프를 공유한다. 절대 배치면 선언 기하가 곧 mm다.
+- **직선**: `endpointsToLineFrameRect(start, end, DEFAULT_LINE_STROKE_WIDTH_MM)`로 길이(`width`)와 각도(`rotation`)를 계산하며, `Shift` 제약(각도 스냅)을 반영한다.
+- **다중 면 걸침**: `_spanPreviewPx`가 `resolveCrossPage`로 해석한 `spanWidthMm`/`renderRect.height`를 `_lastSpanSize`에 저장하고, 프리뷰는 그 값을 그대로 발행한다. 커밋(`_trySpanInsert`)은 같은 인코더·해석기 결과를 소유 면에 append 하므로 크기가 일치한다. 드래그 사각형이 1px 이하로 줄거나 걸침 문맥이 사라지면 `_clearSpanPreviewState()`가 `_lastSpanRowRect`/`_lastSpanSize`를 함께 비운다.
+- **표시하지 않는 경우**: 드래그 거리 3px 미만, 배치 불가(컨테이너 없음·폭/높이 1 미만·직선 최소 길이 미만), 프리뷰 사각형이 1px 이하 — 이때는 `insertPreviewDetail: null`만 발송하거나 아무것도 발송하지 않는다.
+- **종료**: `_cleanup()`이 `insertPreviewDetail: null`을 한 번 발송한다(ESC·mouseup·임계값 미만 클릭 포함).
+- **이벤트 payload**: `InsertPreviewDetail` — `EDITING_EVENTS.md` §7.3 참조.
+
 ---
 
 ## 9. 드래그 임계값
@@ -800,7 +811,7 @@ ESC 키 이외의 입력은 무시한다.
 
 ## 12. 이벤트
 
-삽입 모드에서 발생하는 `insert` / `insertCancel` 이벤트의 명세는 `EDITING_EVENTS.md`를 참조한다.
+삽입 모드에서 발생하는 `insert` / `insertCancel` / `insertPreview` 이벤트의 명세는 `EDITING_EVENTS.md`(§7.1~§7.3)를 참조한다. `insertPreview`는 드래그 중 크기(`InsertPreviewDetail`)를 실시간으로 알리며, `_cleanup()`에서 `null`로 종료된다.
 
 ---
 

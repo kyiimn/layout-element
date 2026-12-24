@@ -165,6 +165,7 @@ export type EditManagerEventType =
   | 'layoutRemove'
   | 'insert'
   | 'insertCancel'
+  | 'insertPreview'
   | 'modeChange'
   | 'framePropertyChange'
   | 'contextMenu'
@@ -237,7 +238,28 @@ export interface EditManagerEvent {
   imagePropertyDetail?: ImagePropertyChangeEventDetail;
   /** 스레드 변경 상세 정보 (threadChange 이벤트에서만) */
   threadChangeDetail?: ThreadChangeEventDetail;
+  /** 삽입 드래그 중 실시간 크기 (insertPreview 이벤트에서만, null이면 프리뷰 종료) */
+  insertPreviewDetail?: InsertPreviewDetail | null;
 }
+```
+
+**`InsertPreviewDetail`** (`insertPreview` 이벤트 payload):
+
+```typescript
+export type InsertPreviewDetail =
+  | {
+      kind: 'rect';
+      type: Exclude<InsertType, 'line'>;
+      position: InsertPosition;
+      widthMm: number;    // 너비 (mm)
+      heightMm: number;   // 높이 (mm)
+      grid?: { columns: number; lines: number };  // 정적 배치의 그리드 크기 (absolute면 없음)
+    }
+  | {
+      kind: 'line';
+      lengthMm: number;   // 직선 길이 (mm)
+      angleDeg: number;   // 각도 (도, 시계 방향)
+    };
 ```
 
 **`ImageMoveResizeEventDetail`** (`imageMove`/`imageResize` 공용):
@@ -269,7 +291,7 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 |----------|------------|----------|
 | **텍스트 편집** | `focusChange`, `textChange`, `styleChange`, `selectionStart`, `selectionEnd`, `cursorMove` | `TextEditController` |
 | **레이아웃 편집** | `layoutSelectionChange`, `layoutMove`, `layoutResize`, `layoutAdd`, `layoutRemove` | `LayoutEditController`, `LayoutSelectionController`, `InsertController`, `EditManager.selectLayout` |
-| **삽입 모드** | `insert`, `insertCancel` | `InsertController` |
+| **삽입 모드** | `insert`, `insertCancel`, `insertPreview` | `InsertController` |
 | **이미지 편집** | `imageMove`, `imageResize`, `imagePropertyChange` | `ImageEditController` (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange`) |
 | **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/imageEditMode/insertMode setter) |
 | **Frame 속성 변경** | `framePropertyChange` | `LayoutFrameElement` (role/contentUid/groupMember/priority/zIndex/lock/visible setter) |
@@ -644,6 +666,51 @@ manager.addEventListener('insertCancel', (event) => {
 **발생 트리거**: `InsertController._cancel()` → `EditManager._dispatchInsertCancel()`.
 
 **`_suppressLayoutClick` 호출**: `_dispatchInsertCancel`도 `_suppressLayoutClick()`을 호출한다. 취소 직후 발생하는 클릭이 레이아웃 선택을 해제하지 않도록 window capture phase에서 차단한다.
+
+### 7.3 `insertPreview`
+
+삽입 드래그 중 지금 마우스를 놓으면 만들어질 요소의 크기를 실시간으로 알린다.
+
+```typescript
+manager.addEventListener('insertPreview', (event) => {
+  if (event.insertPreviewDetail === null) {
+    // 프리뷰 종료
+    return;
+  }
+  console.log(event.insertPreviewDetail.kind); // 'rect' | 'line'
+});
+```
+
+| 필드 | 타입 | 설명 |
+|------|------|------|
+| `type` | `'insertPreview'` | 이벤트 타입 |
+| `textFrame` | `null` | 항상 `null` |
+| `controller` | `null` | 항상 `null` |
+| `insertPreviewDetail` | `InsertPreviewDetail \| null` | 드래그 중 크기. `null`이면 프리뷰 종료 |
+
+`insertPreviewDetail` 필드:
+
+| `kind` | 필드 | 타입 | 설명 |
+|--------|------|------|------|
+| `'rect'` | `type` | `Exclude<InsertType, 'line'>` | 삽입될 요소 타입 |
+| `'rect'` | `position` | `InsertPosition` | 배치 모드 |
+| `'rect'` | `widthMm` | `number` | 너비 (mm) |
+| `'rect'` | `heightMm` | `number` | 높이 (mm) |
+| `'rect'` | `grid?` | `{ columns: number; lines: number }` | 정적 배치의 그리드 크기 (absolute면 없음) |
+| `'line'` | `lengthMm` | `number` | 직선 길이 (mm) |
+| `'line'` | `angleDeg` | `number` | 각도 (도, 시계 방향 — Shift 제약 반영) |
+
+**발생 시점**:
+- `mousemove` — 삽입 드래그 중 매 이동마다. 드래그 거리가 3px 미만이거나 만들어지지 않을 상태(임계값 미만·배치 불가)면 `null`.
+- 직선 삽입에서 `Shift` 키를 누르거나 뗄 때 — 각도 제약이 적용된 크기를 다시 계산해 발행한다.
+
+**`null` 종료 규칙**: 크기를 알린 드래그마다 한 번만 보낸다. `_cleanup()`에서 `insertPreviewDetail: null`을 한 번 발송하며, 알릴 크기가 없는 상태가 이어지면 중복 발행하지 않는다.
+
+**재진입 가드 미적용**: `_dispatchLayoutPreview`처럼 `_dispatching` 플래그로 막지 않는다. 드래그 중 반복되는 표시용 이벤트이기 때문이다.
+
+**구독자 없음 → 계산 생략**: `InsertController._emitInsertPreview`는 크기를 지연 계산하며, `insertPreview` 구독자가 없으면(정보 패널이 닫혀 있는 등) 이동마다의 컨테이너 해석(`_resolveInsertGeometry`) 비용을 지불하지 않는다(`EditManager._hasListeners` 선행 검사). 구독자가 생기면 다음 이동부터 계산·발행을 재개한다.
+
+**커밋과 동일 계산**: 크기는 커밋(`_finishInsert`)과 같은 `_resolveInsertGeometry` 경로로 계산한다. 표시한 크기와 만들어지는 프레임의 `absWidth`/`absHeight`가 어긋나지 않는다(`EDITING_INSERT.md` §8.7).
 
 ---
 
@@ -1280,6 +1347,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `layoutRemove` | 레이아웃 | `layoutRemoveDetail.element`, `layoutRemoveDetail.previousContainer`, `layoutRemoveDetail.source` | 레이아웃 요소 DOM 제거 (reparent) |
 | `insert` | 삽입 | `position`, `element`, `container`, `left/top/width/height`, `zIndex`, `canceled` | 요소 삽입 완료 |
 | `insertCancel` | 삽입 | (없음) | 삽입 드래그 ESC 취소 |
+| `insertPreview` | 삽입 | `insertPreviewDetail` (`InsertPreviewDetail \| null`) | 삽입 드래그 중 크기 변경 / 종료 |
 | `modeChange` | 모드 전환 | `previousMode`, `mode` | textEditMode/layoutEditMode/insertMode 변경 |
 | `framePropertyChange` | Frame 속성 | `framePropertyDetail.frame`, `framePropertyDetail.property`, `framePropertyDetail.oldValue`, `framePropertyDetail.newValue` | frame의 role/contentUid/groupMember/priority/zIndex/visible/lock 변경 |
 | `contextMenu` | 컨텍스트 메뉴 | `contextMenuDetail.element`, `contextMenuDetail.mouseX`, `contextMenuDetail.mouseY`, `contextMenuDetail.selectedLayouts` | frame/document 우클릭 (선택 룰 적용 후) |
@@ -1305,7 +1373,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `src/edit/insert-controller.ts` | `InsertController`: `insert`, `insertCancel` 이벤트 발생 (`_dispatchInsert`, `_dispatchInsertCancel` 호출), `layoutAdd` 이벤트 발생 (`_dispatchLayoutAdd` 호출) |
 | `src/edit/image-edit-controller.ts` | `ImageEditController`: 이미지 드래그 이동·휠 리사이즈·속성 변경 처리 — `imageMove`/`imageResize` 커밋 이벤트와 `imagePropertyChange` 이벤트 발생 (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange` 경유) |
 | `src/edit/place-gun-controller.ts` | `PlaceGunController`: Place Gun 클릭 배치 처리, `_consumePlaceGunItem` 호출로 항목 소비 → `placeGunChange` 간접 발생. 새 요소를 생성하지 않고 기존 textFrame/image에 데이터 주입하므로 `layoutAdd` 이벤트는 발생하지 않음 |
-| `src/types/edit/insert.type.ts` | `InsertEventDetail` 타입 정의 (`insert` 이벤트 payload) |
+| `src/types/edit/insert.type.ts` | `InsertEventDetail`, `InsertPreviewDetail` 타입 정의 (`insert`/`insertPreview` 이벤트 payload) |
 | `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `FramePropertyChangeEventDetail`, `ContextMenuEventDetail`, `ImagePropertyChangeEventDetail` 타입 정의 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunItem`, `PlaceGunChangeEventDetail`, `PlaceGunBeforeEventDetail`, `PlaceGunAfterEventDetail` 타입 정의 (`placeGunChange`/`placeGunBefore`/`placeGunAfter` 이벤트 payload) |
 | `src/edit/edit-manager.ts` (타입) | `ImageMoveResizeEventDetail` (`imageMove`/`imageResize` payload) 타입 정의 |
