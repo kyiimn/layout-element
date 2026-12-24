@@ -4091,7 +4091,14 @@ export class TextFrameEngine {
           }
 
           if (!hasLine || partWidths.length === 0) {
-            if (isColumnOverflow) continue;
+            if (isColumnOverflow) {
+              // 마지막 컬럼에서 블록 첫 라인부터 넘치면 charLoop에 들어가지 않으므로
+              // 이 블록의 숨은 글자를 여기서 센다 — 세지 않으면 넘침이 블록 경계에서
+              // 시작할 때 overflow가 0으로 남아 overset이 검출되지 않는다.
+              // clamp 재배치 프레임은 제외한다 (clamp 이후 글자는 다음 프레임 소속).
+              if (clampFrom < 0) this._overflow += blockTotalChars - flatIdxInBlock;
+              continue;
+            }
             break;
           }
         }
