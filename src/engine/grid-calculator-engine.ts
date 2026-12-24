@@ -233,4 +233,47 @@ export class GridCalculatorEngine {
   get lineGapMode(): LineGapMode {
     return this.paragraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
   }
+
+  /**
+   * 정적 배치의 컬럼 스팬 폭(mm). 컬럼 간격을 포함하고 그리드 밖 컬럼은 잘라낸다.
+   *
+   * @param left - 시작 컬럼 인덱스
+   * @param columns - 컬럼 스팬 수
+   * @returns 폭 (mm). 그리드 밖이면 0.
+   */
+  columnSpanWidthMm(left: number, columns: number): number {
+    if (left < 0 || columns <= 0) return 0;
+    const lastIndex = Math.min(this.columnCount, left + columns) - 1;
+    if (lastIndex < left) return 0;
+    const first = this.columnCoords[left];
+    const last = this.columnCoords[lastIndex];
+    return first && last ? last.x2 - first.x1 : 0;
+  }
+
+  /**
+   * 정적 배치의 라인 스팬 높이(mm) — 마지막 라인의 줄 간격은 제외한다.
+   *
+   * @param lines - 라인 수
+   * @returns 높이 (mm)
+   */
+  lineSpanHeightMm(lines: number): number {
+    return this.lineHeight * lines - (this.lineHeight - this.fontSize);
+  }
+
+  /**
+   * 정적 배치 프레임의 실제 높이(mm) — 마지막 라인의 줄 간격을 제외하고
+   * 컨테이너 `contentHeight`로 클램프한다 (`FrameEngine.absHeight` 단일 소스).
+   *
+   * @param lines - 라인 수
+   * @param topOffsetMm - 컨테이너 상단 패딩 기준 시작 Y 오프셋 (mm). 생략 시 0.
+   * @returns 클램프된 높이 (mm, 최소 0)
+   */
+  clampedLineSpanHeightMm(lines: number, topOffsetMm = 0): number {
+    let calcHeight = this.lineSpanHeightMm(lines);
+    const { contentHeight } = this;
+    if (contentHeight) {
+      calcHeight = Math.min(calcHeight, contentHeight - topOffsetMm);
+    }
+    return Math.max(0, calcHeight);
+  }
 }

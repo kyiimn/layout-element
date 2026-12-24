@@ -1214,10 +1214,7 @@ export class FrameEngine {
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
-      const { columnCoords, columnCount } = gc;
-      const col = Math.min(columnCount, this.left + this.width) - 1;
-      if (col < 0 || !columnCoords[col] || !columnCoords[this.left]) return 0;
-      return columnCoords[col].x2 - columnCoords[this.left].x1;
+      return gc.columnSpanWidthMm(this.left, this.width);
     }
     return this.width;
   }
@@ -1240,13 +1237,7 @@ export class FrameEngine {
       if ((this._parent as { isTableCellEngine?: boolean }).isTableCellEngine) {
         return Math.max(0, gc.contentHeight);
       }
-      const { fontSize, lineHeight, contentHeight } = gc;
-      let calcHeight = lineHeight * this.height - (lineHeight - fontSize);
-      if (contentHeight) {
-        const parentPadTop = this._parent.paddingTop;
-        calcHeight = Math.min(calcHeight, contentHeight - (this.relTop - parentPadTop));
-      }
-      return Math.max(0, calcHeight);
+      return gc.clampedLineSpanHeightMm(this.height, this.relTop - this._parent.paddingTop);
     }
     return this.height;
   }
@@ -2234,10 +2225,7 @@ export class FrameEngine {
     if (this._data.position === 'absolute') return this._data.width;
     const gc = this._parent.gridCalculator;
     if (!gc) return 0;
-    const { columnCoords, columnCount } = gc;
-    const col = Math.min(columnCount, this._data.left + this._data.width) - 1;
-    if (col < 0 || !columnCoords[col] || !columnCoords[this._data.left]) return 0;
-    return columnCoords[col].x2 - columnCoords[this._data.left].x1;
+    return gc.columnSpanWidthMm(this._data.left, this._data.width);
   }
 
   /** 스팬 오버라이드를 무시한 선언 기하 높이 (`absHeight`와 동일 공식). */
@@ -2249,14 +2237,8 @@ export class FrameEngine {
     if ((this._parent as { isTableCellEngine?: boolean }).isTableCellEngine) {
       return Math.max(0, gc.contentHeight);
     }
-    const { fontSize, lineHeight, contentHeight } = gc;
-    let calcHeight = lineHeight * this._data.height - (lineHeight - fontSize);
-    if (contentHeight) {
-      const parentPadTop = this._parent.paddingTop;
-      const relTop = (gc.columnCoords[this._data.left]?.y1 ?? 0) + lineHeight * this._data.top;
-      calcHeight = Math.min(calcHeight, contentHeight - (relTop - parentPadTop));
-    }
-    return Math.max(0, calcHeight);
+    const relTopOffset = (gc.columnCoords[this._data.left]?.y1 ?? 0) + gc.lineHeight * this._data.top - this._parent.paddingTop;
+    return gc.clampedLineSpanHeightMm(this._data.height, relTopOffset);
   }
 
   /** 콘텐츠 엔진 동기화 — 이미지 재빌드 금지, 표는 셀 프레임 재구축(§7.1-②-e). */

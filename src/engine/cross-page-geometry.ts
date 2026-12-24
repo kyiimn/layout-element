@@ -1021,6 +1021,6 @@ export function staticLandingSizeMm(
   const cols = Math.max(1, Math.floor(widthCols));
   return {
     width: Math.max(1, cols * pitch - gap),
-    height: Math.max(0, Math.floor(heightLines) * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
+    height: Math.max(0, gc.lineSpanHeightMm(Math.floor(heightLines))),
   };
 }
