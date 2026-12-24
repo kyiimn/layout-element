@@ -25,7 +25,7 @@ import { computeLineEndpointGeometry } from "./frame-geometry-strategy";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns, screenPointToContainerMm } from "@/utils";
-import type { InsertMode, InsertEventDetail } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPreviewDetail } from "@/types/edit";
 import {
   SNAP_THRESHOLD_PX,
   snapAbsoluteInsertStart,
@@ -34,6 +34,15 @@ import {
 } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
 import { buildTableData } from "./insert-table-data";
+
+/** 삽입될 요소의 컨테이너와 선언 기하 (static: 컬럼/라인, absolute: mm). */
+type InsertGeometry = {
+  container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
 export class InsertController {
@@ -54,6 +63,10 @@ export class InsertController {
   private _lastPreviewRect: { left: number; top: number; width: number; height: number } | null = null;
   /** 커밋용 물리 행-로컬(mm) 드래그 사각형(뷰 변환 후) — 프리뷰와 동일 인코더 입력으로 WYSIWYP를 보장. */
   private _lastSpanRowRect: { left: number; top: number; width: number; height: number } | null = null;
+  /** 걸침 삽입의 해석된 크기 — `_lastSpanRowRect`와 함께 갱신된다. */
+  private _lastSpanSize: Pick<Extract<InsertPreviewDetail, { kind: 'rect' }>, 'widthMm' | 'heightMm' | 'grid'> | null = null;
+  /** 구독자에게 크기 프리뷰를 알린 상태인지 (종료 `null` 1회 발송용). */
+  private _insertPreviewActive = false;
   /**
    * 삽입 드래그 중 현재 하이라이트된 컨테이너.
    * `null`이면 하이라이트 없음. 드래그 영역이 다른 컨테이너를 가리키면 이전 하이라이트를
@@ -221,10 +234,12 @@ export class InsertController {
     this._shiftKey = event.shiftKey;
     if (this._mode?.type === 'line') {
       this._updateLinePreview();
+      this._emitInsertPreview(() => this._computeInsertPreview());
       return;
     }
     this._lastPreviewRect = this._updatePreview(this._startClientX, this._startClientY, this._currentClientX, this._currentClientY);
     this._updateInsertHighlight(this._lastPreviewRect);
+    this._emitInsertPreview(() => this._computeInsertPreview());
   }
 
   private _onMouseUp(event: MouseEvent): void {
@@ -251,6 +266,7 @@ export class InsertController {
     if (event.key === 'Shift' && this._isDragging && this._mode?.type === 'line') {
       this._shiftKey = true;
       this._updateLinePreview();
+      this._emitInsertPreview(() => this._computeInsertPreview());
     }
   }
 
@@ -258,6 +274,7 @@ export class InsertController {
     if (event.key === 'Shift' && this._isDragging && this._mode?.type === 'line') {
       this._shiftKey = false;
       this._updateLinePreview();
+      this._emitInsertPreview(() => this._computeInsertPreview());
     }
   }
 
@@ -327,17 +344,62 @@ export class InsertController {
       return;
     }
 
+    if (this._trySpanInsert(mode)) return;
+
+    const geometry = this._resolveInsertGeometry(mode, previewRect);
+    if (!geometry) {
+      this._cleanup();
+      return;
+    }
+    const { container, left, top, width, height } = geometry;
+    const manager = this._manager;
+    const zIndex = this._getNextZIndex(container);
+
+    const element = this._createElement(mode, container, left, top, width, height, zIndex);
+
+    this._cleanup();
+
+    const detail: InsertEventDetail = {
+      type: mode.type,
+      position: mode.position,
+      element,
+      container,
+      left,
+      top,
+      width,
+      height,
+      zIndex,
+      canceled: false,
+    };
+    manager._dispatchInsert(detail);
+
+    manager._dispatchLayoutAdd({
+      element,
+      container,
+      source: 'insert',
+    });
+  }
+
+  /**
+   * 프리뷰 사각형을 삽입될 요소의 컨테이너와 선언 기하로 해석한다.
+   *
+   * 커밋(`_finishInsert`)과 크기 프리뷰(`_emitInsertPreview`)가 공유하므로
+   * 드래그 중 알린 크기와 만들어진 크기가 어긋나지 않는다.
+   *
+   * @returns 컨테이너 좌표계 기하. 삽입할 수 없으면 `null`.
+   */
+  private _resolveInsertGeometry(
+    mode: InsertMode,
+    previewRect: { left: number; top: number; width: number; height: number },
+  ): InsertGeometry | null {
     const startX = previewRect.left;
     const startY = previewRect.top;
     const endX = previewRect.left + previewRect.width;
     const endY = previewRect.top + previewRect.height;
 
-    if (this._trySpanInsert(mode)) return;
-
     const container = this._resolveInsertContainer(startX, startY, endX, endY);
     if (!container) {
-      this._cleanup();
-      return;
+      return null;
     }
 
     const containerRect = container.getBoundingClientRect();
@@ -359,8 +421,6 @@ export class InsertController {
 
     const { left: leftMm, top: topMm } = this._screenToContainerMm(clampedStartX, clampedStartY, container);
 
-    const zIndex = this._getNextZIndex(container);
-
     let left: number;
     let top: number;
     let width: number;
@@ -369,8 +429,7 @@ export class InsertController {
     if (mode.position === 'static') {
       if (container instanceof LayoutTableCellElement) {
         if (widthMm > containerContentW || heightMm > containerContentH) {
-          this._cleanup();
-          return;
+          return null;
         }
         left = 0;
         top = 0;
@@ -402,33 +461,61 @@ export class InsertController {
     }
 
     if (width < 1 || height < 1) {
-      this._cleanup();
-      return;
+      return null;
     }
 
-    const element = this._createElement(mode, container, left, top, width, height, zIndex);
+    return { container, left, top, width, height };
+  }
 
-    this._cleanup();
+  /** 지금 놓으면 만들어질 요소의 크기를 계산한다. 만들어지지 않으면 `null`. */
+  private _computeInsertPreview(): InsertPreviewDetail | null {
+    const mode = this._mode;
+    if (!mode) return null;
+    const dragPx = Math.hypot(this._currentClientX - this._startClientX, this._currentClientY - this._startClientY);
+    if (dragPx < InsertController.DRAG_THRESHOLD) return null;
 
-    const detail: InsertEventDetail = {
-      type: mode.type,
-      position: mode.position,
-      element,
-      container,
-      left,
-      top,
-      width,
-      height,
-      zIndex,
-      canceled: false,
+    if (mode.type === 'line') {
+      const start = this._lineStartContainerMm;
+      const end = this._lineEndContainerMm;
+      if (!start || !end || Math.hypot(end.x - start.x, end.y - start.y) < LINE_MIN_LENGTH_MM) return null;
+      const line = endpointsToLineFrameRect(start, end, DEFAULT_LINE_STROKE_WIDTH_MM);
+      return { kind: 'line', lengthMm: line.width, angleDeg: line.rotation };
+    }
+
+    const base = { kind: 'rect', type: mode.type, position: mode.position } as const;
+    if (this._lastSpanSize) return { ...base, ...this._lastSpanSize };
+
+    const previewRect = this._lastPreviewRect;
+    if (!previewRect || previewRect.width <= 1 || previewRect.height <= 1) return null;
+    const geometry = this._resolveInsertGeometry(mode, previewRect);
+    if (!geometry) return null;
+    const { container, left, top, width, height } = geometry;
+    if (mode.position === 'absolute') return { ...base, widthMm: width, heightMm: height };
+
+    const model = container.model;
+    if (!model) return null;
+    const relTopOffset = (model.columnCoords[left]?.y1 ?? 0) + model.lineHeight * top - container.paddingTop;
+    return {
+      ...base,
+      widthMm: model.columnSpanWidthMm(left, width),
+      heightMm: container instanceof LayoutTableCellElement
+        ? Math.max(0, model.contentHeight)
+        : model.clampedLineSpanHeightMm(height, relTopOffset),
+      grid: { columns: width, lines: height },
     };
-    manager._dispatchInsert(detail);
+  }
 
-    manager._dispatchLayoutAdd({
-      element,
-      container,
-      source: 'insert',
-    });
+  /**
+   * 크기 프리뷰를 알린다. 알릴 크기가 없는 상태가 이어지면 다시 보내지 않는다.
+   *
+   * 크기는 `compute`로 지연 계산한다 — `insertPreview` 구독자가 없으면(정보 패널이
+   * 닫혀 있는 등) 컨테이너 해석 비용을 아예 지불하지 않는다(§9 리스크 완화).
+   */
+  private _emitInsertPreview(compute: () => InsertPreviewDetail | null): void {
+    const detail = this._manager._hasListeners('insertPreview') ? compute() : null;
+    if (detail === null && !this._insertPreviewActive) return;
+    this._insertPreviewActive = detail !== null;
+    this._manager._dispatchInsertPreview(detail);
   }
 
   /**
@@ -738,11 +825,23 @@ export class InsertController {
    * 커밋과 동일한 인코더·해석기를 통과시킨 렌더 사각형(해석 폭·풀폭 스냅)을
    * 화면 px로 변환한다. 단일 면 드래그면 null — 호출자는 기존 스냅 경로를 쓴다.
    */
+  /** 걸침 삽입 프리뷰·커밋 임시 상태를 초기화한다. */
+  private _clearSpanPreviewState(): void {
+    this._lastSpanRowRect = null;
+    this._lastSpanSize = null;
+  }
+
   private _spanPreviewPx(dragRect: { left: number; top: number; width: number; height: number }): { left: number; top: number; width: number; height: number } | null {
     const mode = this._mode;
-    if (!mode) return null;
+    if (!mode) {
+      this._clearSpanPreviewState();
+      return null;
+    }
     const ctx = this._spanRowContext();
-    if (!ctx) return null;
+    if (!ctx) {
+      this._clearSpanPreviewState();
+      return null;
+    }
     const manager = this._manager;
     // 행-로컬 mm: 원점(originLeftMm)은 행의 최소 leftMm이며, 좌측 빈 슬롯이 있으면 0이 아니다.
     // 두 점을 각각 뷰→물리 변환한다 — 박스가 뷰 거터를 가로지르면 물리 폭 < 시각 폭이다.
@@ -754,7 +853,7 @@ export class InsertController {
     const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, 1);
     const placement = encodeSpanInsert(ctx.rowPages, rowRect, mode.position, template);
     if (!placement) {
-      this._lastSpanRowRect = null;
+      this._clearSpanPreviewState();
       return null;
     }
     const resolution = resolveCrossPage(
@@ -766,10 +865,20 @@ export class InsertController {
       ctx.gutters,
     );
     if (!resolution) {
-      this._lastSpanRowRect = null;
+      this._clearSpanPreviewState();
       return null;
     }
     this._lastSpanRowRect = rowRect;
+    this._lastSpanSize = {
+      widthMm: resolution.spanWidthMm,
+      heightMm: resolution.renderRect.height,
+      ...(mode.position === 'static' && {
+        grid: {
+          columns: resolution.totalColumns ?? placement.frameData.width,
+          lines: placement.frameData.height,
+        },
+      }),
+    };
     const renderLeftMm = ctx.pageViewLeftMm(placement.ownerPageIndex) + resolution.renderRect.left;
     const renderTopMm = resolution.renderRect.top;
     const screenPpm = manager.pageEl.ppm * manager.scale;
@@ -1141,6 +1250,7 @@ export class InsertController {
     const height = Math.abs(cy - sy);
 
     if (width <= 1 && height <= 1) {
+      this._clearSpanPreviewState();
       this._previewEl.style.display = 'none';
       return null;
     }
@@ -1400,6 +1510,7 @@ export class InsertController {
   /** 이벤트 리스너와 미리보기를 정리한다. */
   private _cleanup(): void {
     this._isDragging = false;
+    this._emitInsertPreview(() => null);
     this._dragPage = null;
     this._insertSnapCache.clear();
     this._lastSnappedAbsoluteRect = null;
@@ -1408,7 +1519,7 @@ export class InsertController {
       this._manager._dispatchDragPageSpanChange([]);
     }
     this._lastPreviewRect = null;
-    this._lastSpanRowRect = null;
+    this._clearSpanPreviewState();
     this._lineStartContainerMm = null;
     this._lineEndContainerMm = null;
     this._lineContainer = null;

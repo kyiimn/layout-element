@@ -48,6 +48,30 @@ export type InsertMode = {
 };
 
 /**
+ * 삽입 드래그 중 실시간 크기 (`insertPreview` 이벤트).
+ * 지금 마우스를 놓으면 만들어질 요소의 크기이며, 커밋과 같은 계산 경로를 쓴다.
+ */
+export type InsertPreviewDetail =
+  | {
+      kind: 'rect';
+      type: Exclude<InsertType, 'line'>;
+      position: InsertPosition;
+      /** 너비 (mm) */
+      widthMm: number;
+      /** 높이 (mm) */
+      heightMm: number;
+      /** 정적 배치의 그리드 크기 (absolute면 없음) */
+      grid?: { columns: number; lines: number };
+    }
+  | {
+      kind: 'line';
+      /** 직선 길이 (mm) */
+      lengthMm: number;
+      /** 각도 (도, 시계 방향) */
+      angleDeg: number;
+    };
+
+/**
  * 삽입 완료 이벤트의 상세 정보.
  */
 export type InsertEventDetail = {

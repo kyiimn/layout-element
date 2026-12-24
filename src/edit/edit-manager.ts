@@ -35,7 +35,7 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, PlaceGunTocStoryPlan, StoryPlaceContent, TocStoryPlaceContent, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPreviewDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, PlaceGunTocStoryPlan, StoryPlaceContent, TocStoryPlaceContent, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
@@ -200,6 +200,7 @@ export type EditManagerEventType =
   | 'alignChange'
   | 'alignKeyObjectChange'
   | 'layoutPreview'
+  | 'insertPreview'
   | 'documentMutation'
   | 'noteFocusChange';
 
@@ -330,6 +331,8 @@ export type EditManagerEvent = {
   alignKeyObjectId?: string | null;
   /** 드래그·리사이즈 중 실시간 기하 프리뷰 (`layoutPreview` 이벤트에서만, null이면 프리뷰 종료) */
   layoutPreviewDetail?: LayoutPreviewDetail | null;
+  /** 삽입 드래그 중 실시간 크기 (`insertPreview` 이벤트에서만, null이면 프리뷰 종료) */
+  insertPreviewDetail?: InsertPreviewDetail | null;
   /** 각주 본문 편집 포커스 변경 (`noteFocusChange` 이벤트에서만, null이면 블러) */
   noteFocusDetail?: { footnoteId: string | null };
   /**
@@ -6068,6 +6071,38 @@ export class EditManager {
       }
     } finally {
       this._dispatching = false;
+    }
+  }
+
+  /**
+   * 이벤트 타입의 구독자가 있는지 반환한다 — 비용이 있는 계산을 구독자 없이
+   * 수행하지 않기 위한 선행 검사에 쓴다.
+   * @internal
+   */
+  _hasListeners(type: EditManagerEventType): boolean {
+    const listeners = this._listeners.get(type);
+    return !!listeners && listeners.size > 0;
+  }
+
+  /**
+   * 삽입 드래그 크기 프리뷰를 발생시킨다. `null`이면 프리뷰 종료.
+   * @internal
+   */
+  _dispatchInsertPreview(detail: InsertPreviewDetail | null): void {
+    const listeners = this._listeners.get('insertPreview');
+    if (!listeners || listeners.size === 0) return;
+
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'insertPreview',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          insertPreviewDetail: detail,
+        });
+      } catch (e) {
+        editManagerLogger.error(e);
+      }
     }
   }
 
