@@ -139,11 +139,19 @@ export type PageGuide = {
 3. **2×2 Grid & 좌표 투영 (`ruler-geometry.ts` · `canvas-ruler.tsx`)**:
    - 평상시 `effectiveActivePageId`, 걸침 드래그 중 `dragSpanPageIds` 전체를 표시한다.
    - `computeRulerSegments`는 `originPx = pageRect.left/top - rulerRect.left/top`, `pxPerMm = page.ppm * previewScale`로 1:1 투영하고, 수직 눈금자에서 동일 Y행 펼침면을 1개 세그먼트로 병합할 때도 `RulerSegment.guideEntries: ReadonlyArray<RulerGuideEntry>`로 마커별 출처 `pageId`를 보존한다.
-   - `CanvasRuler`는 `window.devicePixelRatio` 스케일링과 `selectRulerStepMm(pxPerMm)` 적응형 눈금을 사용한다.
+   - `CanvasRuler`는 `window.devicePixelRatio` 스케일링과 `selectRulerStepMm(pxPerMm)` 적응형 눈금을 사용한다. 색상은 그리는 시점에 테마 토큰(`--background`/`--popover`/`--input`/`--muted-foreground`/`--foreground`/`--primary`)의 계산값을 읽으며, 가이드 마커만 고정색이다.
 4. **가이드선 2중 조작 & 오버레이 (`use-guide-interaction.ts` · `guide-overlays.tsx`)**:
    - **경로 A**: 상단/좌측 눈금자 바에서 드래그 생성 및 마커(`±5px`) 직접 드래그·우클릭(병합 세그먼트에서도 `guideEntries`의 소속 `pageId` 타깃팅).
    - **경로 B**: 캔버스 빈 영역(프레임·핸들·스레드 포트 위 제외)에서 `±4px` 직접 호버·드래그·우클릭(`mousedown` 차단으로 마퀴 선택 충돌 방지).
    - **오버레이 Z-Index (`RULES.md#ui`)**: `GuideDragPreviewOverlay`와 `GuideContextMenuPopover`는 반드시 `z-100000` 이상을 사용해 리사이즈 핸들(`Z_INDEX_RESIZE_HANDLE = 99999`) 위에 렌더링한다.
+5. **프레임 시작·끝점 표시 (`ruler-frame-extents.ts` · `use-ruler-frame-extents.ts`)**: X·Y 눈금자에 대상 프레임의 시작·끝선(`--primary`, 2px)과 그 사이 구간 띠(alpha 0.25)를 그린다.
+   - **대상 (`resolveRulerExtentTargets`)**: 모드는 `EditManager` 상태로 판정한다.
+     - `textEditMode`: 포커스된 텍스트 프레임(각주 편집 중에는 `noteEditSession.hostFrame`)의 컨테이너 프레임만. 텍스트/표 스레드에 속하면 `resolveThreadConnectorChain`으로 체인 전체를 표시한다. 포커스가 없으면 표시하지 않는다.
+     - `imageEditMode`: `focusedImage`의 컨테이너 프레임만.
+     - 그 외(선택·레이아웃 편집·삽입): `selectedLayouts` 전체. 스레드로 확장하지 않는다.
+   - **좌표 (`computeRulerFrameExtents`)**: 요소의 `getBoundingClientRect()`를 눈금자 로컬 px로 투영한다. 회전 프레임은 화면 AABB의 양 끝을 쓴다. 숨김 프레임(크기 0)과 트랙 밖 구간은 제외하고 같은 구간은 합친다. 마운트되지 않은(parked) 면의 프레임은 DOM이 없어 표시되지 않는다.
+   - **프레임 기준 눈금 (`computeRulerExtentRegions`)**: 프레임 구간 안에서는 면 좌표 대신 프레임 시작점을 `0mm`로 하는 눈금·숫자를 그리고, 구간 밖은 면 좌표를 유지한다. 구간이 겹치면 더 나중에 시작한 프레임의 좌표를 쓰고, 그 프레임이 끝나면 바깥 프레임의 좌표로 돌아간다. 가이드선 마커는 프레임 눈금 위에 그리며, 가이드선 위치·조작은 계속 면 좌표 기준이다.
+   - **갱신 (`useRulerFrameExtents`)**: 선택·포커스·모드·기하 이벤트(`layoutPreview` 포함), 스크롤, 크기 변경, `previewScale`·문서 데이터 변경을 rAF당 1회로 합쳐 재계산한다.
 
 ---
 
@@ -159,4 +167,4 @@ export type PageGuide = {
 ### 검증 스위트
 - **단위 테스트 (`packages/layout-element`)**: [`src/edit/snap-engine.test.ts`](../src/edit/snap-engine.test.ts) — `PageGuide` 정규화/`omit-when-empty`/byte-identity, 후보 수집·tie-break, `snapAbsoluteMove`(회전 포함), `snapAbsoluteResize`(8방향 + `Shift`), `snapRotatedAbsoluteResize`(1축/자유 코너/`Shift`/근직교 가드 + AABB·고정 코너 불변), `snapAbsoluteInsert*`, `static` 회귀.
 - **DOM·컨트롤러 통합 테스트 (`packages/layout-element`)**: [`src/edit/guides-integration.test.ts`](../src/edit/guides-integration.test.ts) — `[data-user-guides]`/`visibleGuide`/`smartGuidesEnabled`/`@media print`, `EditManager.updatePageGuides`, `InsertController` 프리뷰≡커밋, `dragPageSpanChange`, `LayoutEditController` 다중선택 union·회전 리사이즈 스냅 정합·실제 마우스 드래그.
-- **눈금자·UI 테스트 (`packages/layout-editor`)**: [`ruler-geometry.test.ts`](../../layout-editor/src/components/ruler/ruler-geometry.test.ts), [`ruler-integration.test.tsx`](../../layout-editor/src/components/ruler/ruler-integration.test.tsx) — `computeRulerSegments`(걸침·병합 `guideEntries`·`previewScale`·bleed), `NEWSPAPER_PROFILE` 게이팅, 눈금자/경로 B 생성·이동·잠금·삭제·Undo/Redo, 병합 수직 눈금자 타깃 `pageId` 격리, `z-100000`, `CanvasRuler` DPR 드로잉.
+- **눈금자·UI 테스트 (`packages/layout-editor`)**: [`ruler-geometry.test.ts`](../../layout-editor/src/components/ruler/ruler-geometry.test.ts), [`ruler-integration.test.tsx`](../../layout-editor/src/components/ruler/ruler-integration.test.tsx) — `computeRulerSegments`(걸침·병합 `guideEntries`·`previewScale`·bleed), `NEWSPAPER_PROFILE` 게이팅, 눈금자/경로 B 생성·이동·잠금·삭제·Undo/Redo, 병합 수직 눈금자 타깃 `pageId` 격리, `z-100000`, `CanvasRuler` DPR 드로잉·테마 토큰 색상. [`ruler-frame-extents.test.tsx`](../../layout-editor/src/components/ruler/ruler-frame-extents.test.tsx) — 모드별 대상 해석, 좌표 투영, 겹침 구간 분할, 이벤트 갱신, 시작·끝선·프레임 기준 눈금 드로잉.
