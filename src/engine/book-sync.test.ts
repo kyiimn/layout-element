@@ -477,4 +477,104 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     const { document: synced } = synchronizeBookDocument(source, target, {});
     expect(synced.inkManager?.inks?.PlacedSpot).toEqual({ solidity: 0.8 });
   });
+
+  it('normalizes a newly added inkManager by omitting undefined inks, dangling aliases, and duplicate undefined color keys', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'MissingSwatch', solidity: 0.5 },
+          SpotB: undefined as unknown as { solidity: number },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: undefined,
+    };
+    const { document: firstDoc, report: firstReport } = synchronizeBookDocument(source, target, {});
+    expect(firstReport.added).toContain('color:inkManager');
+    expect(firstDoc.inkManager).toEqual({
+      inks: { SpotA: { solidity: 0.5 } },
+    });
+    const { document: secondDoc, report: secondReport } = synchronizeBookDocument(source, firstDoc, {});
+    expect(secondReport.updated).not.toContain('color:inkManager');
+    expect(secondReport.unchanged).toContain('color:inkManager');
+    expect(secondDoc.inkManager).toEqual(firstDoc.inkManager);
+
+    const deletedColorTarget: DocumentData = {
+      ...targetDoc(),
+      colors: {
+        ...targetDoc().colors,
+        DeletedSwatch: undefined as unknown as { c: number; m: number; y: number; k: number },
+      },
+      inkManager: {
+        inks: {
+          PlacedSpot: { aliasTo: 'DeletedSwatch', solidity: 0.8 },
+        },
+      },
+    };
+    const { document: cleanedDoc } = synchronizeBookDocument(
+      { ...sourceDoc(), inkManager: { inks: {} } },
+      deletedColorTarget,
+      {},
+    );
+    expect(cleanedDoc.inkManager?.inks?.PlacedSpot).toEqual({ solidity: 0.8 });
+  });
+
+  it('breaks self-referencing and multi-node inkManager alias cycles deterministically', () => {
+    const selfSource: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'SpotA', solidity: 0.5 },
+        },
+      },
+    };
+    const { document: selfDoc } = synchronizeBookDocument(
+      selfSource,
+      { ...targetDoc(), inkManager: undefined },
+      {},
+    );
+    expect(selfDoc.inkManager?.inks?.SpotA).toEqual({ solidity: 0.5 });
+
+    const twoNodeSource: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotB: { aliasTo: 'SpotA' },
+        },
+      },
+    };
+    const twoNodeTarget: DocumentData = {
+      ...targetDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'SpotB' },
+        },
+      },
+    };
+    const { document: twoNodeDoc } = synchronizeBookDocument(twoNodeSource, twoNodeTarget, {});
+    expect(twoNodeDoc.inkManager?.inks?.SpotA).toEqual({ aliasTo: 'SpotB' });
+    expect(twoNodeDoc.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
+
+    const threeNodeSource: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'SpotB' },
+          SpotB: { aliasTo: 'SpotC' },
+          SpotC: { aliasTo: 'SpotA' },
+        },
+      },
+    };
+    const { document: threeNodeDoc } = synchronizeBookDocument(
+      threeNodeSource,
+      { ...targetDoc(), inkManager: undefined },
+      {},
+    );
+    expect(threeNodeDoc.inkManager?.inks?.SpotA).toEqual({ aliasTo: 'SpotB' });
+    expect(threeNodeDoc.inkManager?.inks?.SpotB).toEqual({ aliasTo: 'SpotC' });
+    expect(threeNodeDoc.inkManager?.inks?.SpotC?.aliasTo).toBeUndefined();
+  });
 });

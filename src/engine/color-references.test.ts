@@ -287,7 +287,12 @@ const expectStyleName = (style: Record<string, unknown> | undefined, name: strin
   }
 };
 
-const expectAllReferences = (doc: DocumentData, name: string, expectSwatchDag = true): void => {
+const expectAllReferences = (
+  doc: DocumentData,
+  name: string,
+  expectSwatchDag = true,
+  expectInkManager = true,
+): void => {
   expectStyleName(doc.textStyle as Record<string, unknown>, name);
   expectStyleName(doc.pages?.[0]?.textStyle as Record<string, unknown>, name);
   expectStyleName(doc.masters?.[0]?.pages?.[0]?.textStyle as Record<string, unknown>, name);
@@ -350,8 +355,10 @@ const expectAllReferences = (doc: DocumentData, name: string, expectSwatchDag = 
     ).toBe(name);
   }
   expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe(name);
-  expect(Object.keys(doc.inkManager?.inks ?? {})).toContain(name);
-  expect(doc.inkManager?.inks?.[name]?.aliasTo).toBeUndefined();
+  if (expectInkManager) {
+    expect(Object.keys(doc.inkManager?.inks ?? {})).toContain(name);
+    expect(doc.inkManager?.inks?.[name]?.aliasTo).toBeUndefined();
+  }
 };
 
 describe("color-references — 15-path atomic rewriting", () => {
@@ -384,7 +391,8 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(countSwatchReferences(result, "SpotA")).toBe(0);
     expect(result.colors?.["TintA"] && "parentName" in result.colors["TintA"] ? result.colors["TintA"].parentName : undefined).toBe("ProcessRed");
     expect(result.colors?.["MixA"]).toBeUndefined();
-    expectAllReferences(result, "ProcessRed", false);
+    expectAllReferences(result, "ProcessRed", false, false);
+    expect(result.inkManager?.inks?.["ProcessRed"]).toBeUndefined();
   });
 
   it("merges duplicate process channels and keeps valid mixed inks after replacement", () => {
@@ -756,5 +764,50 @@ describe("color-references — 15-path atomic rewriting", () => {
         : undefined,
     ).toBe("PANTONE 185 C");
     expect(findUnusedSwatches(renamed)).not.toContain("Brand Red");
+  });
+
+  it("breaks multi-node inkManager alias cycles after remapping keys on replace and merge", () => {
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: {
+        SpotA: { aliasTo: "SpotB" },
+        SpotB: { aliasTo: "SpotC" },
+        SpotC: { aliasTo: "SpotA" },
+      },
+    };
+    for (const result of [
+      replaceColorInDocumentData(doc, "SpotA", "SpotB"),
+      mergeColorsInDocumentData(doc, ["SpotA"], "SpotB"),
+    ]) {
+      expect(result.inkManager?.inks?.SpotB).toEqual({ aliasTo: "SpotC" });
+      expect(result.inkManager?.inks?.SpotC?.aliasTo).toBeUndefined();
+    }
+  });
+
+  it("does not migrate inkManager keys onto system or process non-spot swatch names", () => {
+    for (const target of ["[None]", "[Paper]", "Cyan", "ProcessRed"]) {
+      const doc = makeDoc();
+      doc.inkManager = {
+        inks: {
+          SpotA: { printingOrder: 1, inkType: "opaque", solidity: 0.7 },
+        },
+      };
+      const replaced = replaceColorInDocumentData(doc, "SpotA", target);
+      expect(Object.prototype.hasOwnProperty.call(replaced.inkManager?.inks ?? {}, target)).toBe(false);
+      expect(replaced.textStyle.color).toBe(target);
+    }
+
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: {
+        SpotA: { printingOrder: 1, inkType: "opaque", solidity: 0.7 },
+      },
+    };
+    const renamed = renameColorInDocumentData(doc, "SpotA", "SpotB");
+    expect(renamed.inkManager?.inks?.["SpotB"]).toEqual({
+      printingOrder: 1,
+      inkType: "opaque",
+      solidity: 0.7,
+    });
   });
 });

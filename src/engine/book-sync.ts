@@ -80,6 +80,7 @@ export type BookSyncDriftResult = {
 
 import { areStructuredValuesEqual } from "./style-resolver";
 import { normalizeSwatchEntry } from "./color-resolver";
+import { breakInkAliasCycles } from "./ink-alias";
 
 const clone = <T>(value: T): T => structuredClone(value);
 
@@ -319,7 +320,9 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
   new Set<string>([
     ...SYSTEM_SWATCH_NAMES,
     ...PDF_PROCESS_COLORANT_NAMES,
-    ...Object.keys(colors ?? {}),
+    ...Object.entries(colors ?? {})
+      .filter(([, value]) => value !== undefined)
+      .map(([name]) => name),
   ]);
 
 const planInkManager = (
@@ -332,11 +335,9 @@ const planInkManager = (
     return { events: [], next: target };
   }
   const key = "inkManager";
-  if (target === undefined) {
-    return { events: [{ category: "colors", kind: "added", key }], next: clone(source) };
-  }
+  const isAdded = target === undefined;
   const mergedInks: Record<string, SpotInkOverride> = {};
-  for (const [inkName, rawValue] of Object.entries(target.inks ?? {})) {
+  for (const [inkName, rawValue] of Object.entries(target?.inks ?? {})) {
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
     mergedInks[inkName] = clone(value);
@@ -359,30 +360,34 @@ const planInkManager = (
       }
     }
   }
+  breakInkAliasCycles(mergedInks);
   const hasInks = Object.keys(mergedInks).length > 0;
   const merged: InkManagerConfig = {
     ...(source.allSpotsToProcess !== undefined
       ? { allSpotsToProcess: source.allSpotsToProcess }
-      : target.allSpotsToProcess !== undefined
+      : target?.allSpotsToProcess !== undefined
         ? { allSpotsToProcess: target.allSpotsToProcess }
         : {}),
     ...(source.useStandardLabValues !== undefined
       ? { useStandardLabValues: source.useStandardLabValues }
-      : target.useStandardLabValues !== undefined
+      : target?.useStandardLabValues !== undefined
         ? { useStandardLabValues: target.useStandardLabValues }
         : {}),
     ...(source.overprintBlack100 !== undefined
       ? { overprintBlack100: source.overprintBlack100 }
-      : target.overprintBlack100 !== undefined
+      : target?.overprintBlack100 !== undefined
         ? { overprintBlack100: target.overprintBlack100 }
         : {}),
     ...(source.defaultOverprintMode !== undefined
       ? { defaultOverprintMode: source.defaultOverprintMode }
-      : target.defaultOverprintMode !== undefined
+      : target?.defaultOverprintMode !== undefined
         ? { defaultOverprintMode: target.defaultOverprintMode }
         : {}),
     ...(hasInks ? { inks: mergedInks } : {}),
   };
+  if (isAdded) {
+    return { events: [{ category: "colors", kind: "added", key }], next: merged };
+  }
   if (areStructuredValuesEqual(target, merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
   }

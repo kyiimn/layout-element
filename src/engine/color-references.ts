@@ -34,9 +34,32 @@ import {
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
+import { breakInkAliasCycles } from "./ink-alias";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
+
+/** 시스템/PDF 프로세스 스와치 이름 — Ink Manager 잉크 키로 이관할 수 없는 대상. */
+const NON_SPOT_INK_KEYS: ReadonlySet<string> = new Set<string>([
+  ...SYSTEM_SWATCH_NAMES,
+  ...PDF_PROCESS_COLORANT_NAMES,
+]);
+
+/**
+ * 대상 스와치 이름이 비(非)별색 잉크 키인지 판정한다.
+ *
+ * @param doc - 스와치 정의를 조회할 문서.
+ * @param name - remap된 Ink Manager 키.
+ * @returns 시스템/프로세스 이름이거나 색상 셋의 명시적 프로세스 스와치이면 true.
+ * @throws This function does not throw.
+ */
+const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
+  if (NON_SPOT_INK_KEYS.has(name)) return true;
+  const entry = doc.colors?.[name];
+  if (entry === undefined) return false;
+  const normalized = normalizeSwatchEntry(entry);
+  return normalized.kind === "base" && normalized.colorType === "process";
+};
 
 /**
  * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
@@ -370,12 +393,14 @@ const visitDocumentColorSlots = (
     // Pass 2: remapped keys only fill slots not already owned by surviving keys.
     for (const { key, nextKey, value } of entries) {
       if (nextKey === key) continue;
+      if (isNonSpotInkTarget(doc, nextKey)) continue;
       if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
         const nextValue = remapValue(value);
         if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
         mappedInks[nextKey] = nextValue;
       }
     }
+    breakInkAliasCycles(mappedInks);
     doc.inkManager.inks = mappedInks;
   }
 

@@ -8,7 +8,7 @@ import {
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -149,13 +149,13 @@ export class LayoutTableCellElement extends HTMLElement {
       this.setAttribute('colspan', String(this._colspan));
       this.setAttribute('rowspan', String(this._rowspan));
       this._backgroundColor = data.backgroundColor;
-      this._backgroundTint = data.backgroundTint;
+      this._backgroundTint = normalizeTint(data.backgroundTint);
       this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
       this._backgroundOpacity = data.backgroundOpacity;
       this._diagonals = data.diagonals;
       this._diagonalWidth = data.diagonalWidth ?? 0.1;
       this._diagonalColor = data.diagonalColor;
-      this._diagonalTint = data.diagonalTint;
+      this._diagonalTint = normalizeTint(data.diagonalTint);
       this._diagonalOverprint = typeof data.diagonalOverprint === 'boolean' ? data.diagonalOverprint : undefined;
       this._paddingTop = data.paddingTop ?? 0;
       this._paddingRight = data.paddingRight ?? 0;
@@ -252,10 +252,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get backgroundTint(): number | undefined { return this._backgroundTint; }
   set backgroundTint(value: number | undefined) {
-    const normalized = typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value))
-      : undefined;
-    const next = normalized === 100 ? undefined : normalized;
+    const next = normalizeTint(value);
     if (this._backgroundTint === next) return;
     this._backgroundTint = next;
     if (this.isConnected) this.layout();
@@ -292,10 +289,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get diagonalTint(): number | undefined { return this._diagonalTint; }
   set diagonalTint(value: number | undefined) {
-    const normalized = typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value))
-      : undefined;
-    const next = normalized === 100 ? undefined : normalized;
+    const next = normalizeTint(value);
     if (this._diagonalTint === next) return;
     this._diagonalTint = next;
     if (this.isConnected) this._renderDiagonals();

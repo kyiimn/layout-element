@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
-import type { CMYKColorSet } from "@/types";
+import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
 import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
@@ -186,5 +186,86 @@ describe("spot color DOM component regressions", () => {
     };
     expect(image.colorizeTint).toBe(40);
     expect(image.colorizeOverprint).toBe(true);
+  });
+
+  it("normalizes frame set data tint and overprint inputs through the same rules as setters", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame element missing");
+    const base = frame.data;
+
+    frame.data = {
+      ...base,
+      backgroundTint: 150,
+      borderTint: 100,
+      backgroundOverprint: "true" as unknown as boolean,
+      borderOverprint: 1 as unknown as boolean,
+    };
+    expect(frame.backgroundOverprint).toBeUndefined();
+    expect(frame.borderOverprint).toBeUndefined();
+    expect(frame.backgroundTint).toBeUndefined();
+    expect(frame.borderTint).toBeUndefined();
+
+    frame.data = { ...base, backgroundTint: -10, borderTint: 45, backgroundOverprint: true };
+    expect(frame.backgroundTint).toBe(0);
+    expect(frame.borderTint).toBe(45);
+    expect(frame.backgroundOverprint).toBe(true);
+
+    frame.data = { ...base, backgroundTint: Number.NaN };
+    expect(frame.backgroundTint).toBeUndefined();
+  });
+
+  it("normalizes td set data backgroundTint and diagonalTint consistently", async () => {
+    const docEl = await mountDocument();
+    const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
+    if (!td) throw new Error("td element missing");
+    const base = td.data;
+
+    td.data = { ...base, backgroundTint: 100, diagonalTint: 150 };
+    expect(td.backgroundTint).toBeUndefined();
+    expect(td.diagonalTint).toBeUndefined();
+    expect(td._rawData().backgroundTint).toBeUndefined();
+    expect(td._rawData().diagonalTint).toBeUndefined();
+
+    td.data = { ...base, backgroundTint: -5, diagonalTint: Number.NaN };
+    expect(td.backgroundTint).toBe(0);
+    expect(td.diagonalTint).toBeUndefined();
+
+    td.data = { ...base, diagonalTint: 60 };
+    expect(td.diagonalTint).toBe(60);
+  });
+
+  it("removes stale data-overprint from a reused char span when no overprint remains active", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column element missing");
+
+    const span = document.createElement("span");
+    span.setAttribute("data-overprint", "true");
+    column._applyInlineOverrides(span, { outline: 0.1, outlineColorOverprint: false });
+    expect(span.hasAttribute("data-overprint")).toBe(false);
+
+    const zeroOutlineSpan = document.createElement("span");
+    zeroOutlineSpan.setAttribute("data-overprint", "true");
+    column._applyInlineOverrides(zeroOutlineSpan, { outline: 0, outlineColorOverprint: false });
+    expect(zeroOutlineSpan.hasAttribute("data-overprint")).toBe(false);
+
+    const fillSpan = document.createElement("span");
+    fillSpan.setAttribute("data-overprint", "true");
+    column._applyInlineOverrides(fillSpan, {
+      outline: 0.1,
+      outlineColorOverprint: false,
+      colorOverprint: true,
+    });
+    expect(fillSpan.getAttribute("data-overprint")).toBe("true");
   });
 });

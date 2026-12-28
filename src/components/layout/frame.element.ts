@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -1776,8 +1776,8 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.position !== undefined) this._position = data.position;
       if (data.zIndex !== undefined && this._role !== 'ad' && this._role !== 'header') this._zIndex = data.zIndex;
       if (data.backgroundColor !== undefined) this._backgroundColor = data.backgroundColor;
-      this._backgroundTint = data.backgroundTint;
-      this._backgroundOverprint = data.backgroundOverprint;
+      this._backgroundTint = normalizeTint(data.backgroundTint);
+      this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
       if (data.backgroundOpacity !== undefined) this._backgroundOpacity = data.backgroundOpacity;
       this._opacity = FrameEngine.normalizeOpacity(data.opacity);
       if (data.borderTopWidth !== undefined) this._borderTopWidth = data.borderTopWidth;
@@ -1786,8 +1786,8 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.borderRightWidth !== undefined) this._borderRightWidth = data.borderRightWidth;
       if (data.borderStyle !== undefined) this._borderStyle = data.borderStyle;
       if (data.borderColor !== undefined) this._borderColor = data.borderColor;
-      this._borderTint = data.borderTint;
-      this._borderOverprint = data.borderOverprint;
+      this._borderTint = normalizeTint(data.borderTint);
+      this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
       // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
       // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
@@ -2116,10 +2116,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   get backgroundTint(): number | undefined { return this._backgroundTint; }
   set backgroundTint(value: number | undefined) {
-    const normalized = typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value))
-      : undefined;
-    const next = normalized === 100 ? undefined : normalized;
+    const next = normalizeTint(value);
     if (this._backgroundTint === next) return;
     this._backgroundTint = next;
     if (this.isConnected) this.layout();
@@ -2135,10 +2132,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   get borderTint(): number | undefined { return this._borderTint; }
   set borderTint(value: number | undefined) {
-    const normalized = typeof value === 'number' && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value))
-      : undefined;
-    const next = normalized === 100 ? undefined : normalized;
+    const next = normalizeTint(value);
     if (this._borderTint === next) return;
     this._borderTint = next;
     if (this.isConnected) this.layout();

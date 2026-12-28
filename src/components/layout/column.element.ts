@@ -758,7 +758,12 @@ export class LayoutColumnElement extends HTMLElement {
    * ```
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
-    if (!inlineStyle) return;
+    if (!inlineStyle) {
+      const fillOverprintActive = this.model?.effectiveTextStyle?.colorOverprint === true;
+      if (fillOverprintActive) charEl.setAttribute('data-overprint', 'true');
+      else charEl.removeAttribute('data-overprint');
+      return;
+    }
     const effective = this.model?.effectiveTextStyle;
 
     if (inlineStyle.fontFamily) {
@@ -774,6 +779,7 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.color !== undefined ||
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
+    let fillOverprintActive = false;
     if (hasColorOverride) {
       const colorName = inlineStyle.color ?? effective?.color ?? '';
       const colorTint = inlineStyle.colorTint ?? effective?.colorTint;
@@ -781,8 +787,10 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.style.color = colorName !== ''
         ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
         : '';
-      if (colorOverprint === true) charEl.setAttribute('data-overprint', 'true');
-      else charEl.removeAttribute('data-overprint');
+      fillOverprintActive = colorOverprint === true;
+    } else {
+      const effectiveFillOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
+      fillOverprintActive = effectiveFillOverprint === true;
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== this.model!.fontSize) {
       charEl.style.fontSize = `${inlineStyle.fontSize}mm`;
@@ -795,6 +803,7 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.outlineColor !== undefined ||
       inlineStyle.outlineColorTint !== undefined ||
       inlineStyle.outlineColorOverprint !== undefined;
+    let outlineOverprintActive = false;
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
       const outlineEm = inlineStyle.outline ?? effective?.outline ?? 0;
@@ -806,10 +815,15 @@ export class LayoutColumnElement extends HTMLElement {
           : '';
         charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
         const outlineOverprint = inlineStyle.outlineColorOverprint ?? effective?.outlineColorOverprint ?? inlineStyle.colorOverprint ?? effective?.colorOverprint;
-        if (outlineOverprint === true) charEl.setAttribute('data-overprint', 'true');
+        outlineOverprintActive = outlineOverprint === true;
       } else {
         charEl.style.webkitTextStroke = '';
       }
+    }
+    if (fillOverprintActive || outlineOverprintActive) {
+      charEl.setAttribute('data-overprint', 'true');
+    } else {
+      charEl.removeAttribute('data-overprint');
     }
   }
 

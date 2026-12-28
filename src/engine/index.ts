@@ -81,5 +81,6 @@ export * from "./note-reference-remap";
 export * from "./book-normalize";
 export * from "./book-numbering";
 export * from "./book-sync";
+export * from "./ink-alias";
 export * from "./list-numbering";
 export * from "./book-process";
