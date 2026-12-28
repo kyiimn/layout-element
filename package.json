@@ -41,6 +41,7 @@
     "preview": "vite preview",
     "verify:engine": "npx tsx scripts/verify-engine-node.mjs",
     "verify:engine-dom-free": "node scripts/verify-engine-dom-free.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "npx playwright test",
     "test:headed": "npx playwright test --headed"
