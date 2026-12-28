@@ -648,13 +648,13 @@ export const mergeColorsInDocumentData = (
   sourceNames: string[],
   targetName: string,
 ): DocumentData => {
-  for (const name of sourceNames) {
+  const sourceSet = new Set(sourceNames.filter((name) => name !== targetName));
+  for (const name of sourceSet) {
     if (isProtectedSwatchName(name)) {
       throw new Error(`Cannot merge protected swatch "${name}" as a source`);
     }
   }
   const clone = structuredClone(doc);
-  const sourceSet = new Set(sourceNames.filter((name) => name !== targetName));
   if (sourceSet.size === 0) return clone;
 
   // 병합 전에 영향을 받는 Mixed Ink를 기록한다.

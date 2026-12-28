@@ -632,6 +632,33 @@ describe("color-references — 15-path atomic rewriting", () => {
     }
   });
 
+  it("treats a protected targetName in sourceNames as a no-op instead of a protected source", () => {
+    const doc = makeDoc();
+    const merged = mergeColorsInDocumentData(doc, ["[Black]"], "[Black]");
+    expect(merged).toEqual(doc);
+    expect(merged).not.toBe(doc);
+  });
+
+  it("merges only non-target sources when sourceNames includes the protected targetName", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      "[Black]": { c: 0, m: 0, y: 0, k: 255 },
+    };
+    const merged = mergeColorsInDocumentData(doc, ["[Black]", "SpotA"], "[Black]");
+    expect(merged.colors?.["[Black]"]).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    expect(merged.colors?.["SpotA"]).toBeUndefined();
+    expect(merged.textStyle.color).toBe("[Black]");
+    expect(countSwatchReferences(merged, "SpotA")).toBe(0);
+  });
+
+  it("still rejects a protected swatch when it is a real merge source", () => {
+    const doc = makeDoc();
+    expect(() => mergeColorsInDocumentData(doc, ["[Black]"], "SpotA")).toThrow(
+      /Cannot merge protected swatch "\[Black\]" as a source/,
+    );
+  });
+
   it("rejects renaming onto an existing swatch and allows replacing to a system swatch", () => {
     const doc = makeDoc();
     expect(() => renameColorInDocumentData(doc, "SpotA", "ProcessRed")).toThrow(/existing swatch/);
