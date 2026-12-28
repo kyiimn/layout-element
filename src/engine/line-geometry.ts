@@ -162,6 +162,10 @@ export const normalizeLineStyle = (
   const strokeWidth = round3(resolved.strokeWidth);
   const arrowScale = round2(resolved.arrowScale);
 
+  const strokeTint =
+    typeof style.strokeTint === "number" && Number.isFinite(style.strokeTint)
+      ? clamp(style.strokeTint, 0, 100)
+      : undefined;
   const out: FrameLineStyle = {
     ...(strokeWidth !== DEFAULT_LINE_STROKE_WIDTH_MM && { strokeWidth }),
     ...(resolved.strokeColor !== DEFAULT_LINE_STROKE_COLOR && {
@@ -178,6 +182,8 @@ export const normalizeLineStyle = (
       endArrow: resolved.endArrow,
     }),
     ...(arrowScale !== DEFAULT_LINE_ARROW_SCALE && { arrowScale }),
+    ...(strokeTint !== undefined && strokeTint !== 100 && { strokeTint }),
+    ...(style.strokeOverprint === true && { strokeOverprint: true }),
   };
 
   return Object.keys(out).length === 0 ? undefined : out;

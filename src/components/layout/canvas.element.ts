@@ -24,7 +24,8 @@
 
 import { TextFrameEngine } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
-import type { TextStyle, InheritStyle } from "@/types";
+import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
+import { SYSTEM_SWATCH_NONE } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -84,6 +85,30 @@ const hasWeightAxis = (parsedFont: NonNullable<ReturnType<FontLoader['getParsedF
   } catch {
     return false;
   }
+};
+
+/**
+ * canvas 페인트 시점 글자/외곽선 색상 이름·Tint를 runStyleRef에서 해석한다.
+ *
+ * @param inline - 인라인 런 스타일
+ * @param ts - 문단 주입 텍스트 스타일
+ * @param inherit - 상속 스타일
+ * @param kind - `'color'`(글자) 또는 `'outline'`(외곽선)
+ * @returns 색상 이름과 Tint(0–100)
+ * @throws 없음
+ */
+const resolveRunPaintColor = (
+  inline: TextInlineStyle | undefined,
+  ts: TextStyle,
+  inherit: Partial<InheritStyle>,
+  kind: "color" | "outline",
+): { name: string; tint: number } => {
+  const colorName = inline?.color ?? ts.color ?? inherit.color ?? "";
+  const colorTint = inline?.colorTint ?? ts.colorTint ?? inherit.colorTint ?? 100;
+  if (kind === "color") return { name: colorName, tint: colorTint };
+  const outlineName = inline?.outlineColor ?? inline?.color ?? ts.outlineColor ?? ts.color ?? inherit.outlineColor ?? inherit.color ?? colorName;
+  const outlineTint = inline?.outlineColorTint ?? ts.outlineColorTint ?? inherit.outlineColorTint ?? colorTint;
+  return { name: outlineName, tint: outlineTint };
 };
 
 /**
@@ -538,8 +563,9 @@ export class LayoutCanvasElement extends HTMLElement {
       parsedFont = null;
     }
 
-    const colorName = inline?.color ?? ts.color ?? inherit.color ?? '';
-    const cssColor = colorName !== '' ? colorRegistry.getCSSColor(colorName) : '#000000';
+    const paintedColor = resolveRunPaintColor(inline, ts, inherit, "color");
+    if (paintedColor.name === SYSTEM_SWATCH_NONE) return;
+    const cssColor = paintedColor.name !== '' ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint) : '#000000';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const fontSizeMm = cmd.fontSizeMm;
@@ -581,10 +607,14 @@ export class LayoutCanvasElement extends HTMLElement {
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
     ctx.scale((fontSizePx / unitsPerEm) * wr * 0.88, fontSizePx / unitsPerEm);
     if (ol > 0) {
-      const outlineColorName = inline?.outlineColor ?? inline?.color ?? ts.color ?? inherit.color ?? colorName;
-      ctx.strokeStyle = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName) : cssColor;
-      ctx.lineWidth = ol * 2 * ppm;
-      ctx.stroke(path);
+      const outlinePaint = resolveRunPaintColor(inline, ts, inherit, "outline");
+      if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
+        ctx.strokeStyle = outlinePaint.name !== ''
+          ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
+          : cssColor;
+        ctx.lineWidth = ol * 2 * ppm;
+        ctx.stroke(path);
+      }
     }
     ctx.fill(path);
     // synthetic bold — 정적 폰트(단일 FontFace, variation 축 없음)는 wght 축이
@@ -636,8 +666,9 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? inherit.fontStyle ?? 'normal';
     const fontSizePx = fontSizeMm * ppm;
 
-    const colorName = inline?.color ?? ts.color ?? inherit.color ?? '';
-    const cssColor = colorName !== '' ? colorRegistry.getCSSColor(colorName) : '#000000';
+    const paintedColor = resolveRunPaintColor(inline, ts, inherit, "color");
+    if (paintedColor.name === SYSTEM_SWATCH_NONE) return;
+    const cssColor = paintedColor.name !== '' ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint) : '#000000';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
@@ -664,10 +695,14 @@ export class LayoutCanvasElement extends HTMLElement {
     }
     ctx.scale(wr * 0.88, 1);
     if (ol > 0) {
-      const outlineColorName = inline?.outlineColor ?? inline?.color ?? ts.color ?? inherit.color ?? colorName;
-      ctx.strokeStyle = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName) : cssColor;
-      ctx.lineWidth = ol * 2 * ppm;
-      ctx.strokeText(cmd.char, 0, 0);
+      const outlinePaint = resolveRunPaintColor(inline, ts, inherit, "outline");
+      if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
+        ctx.strokeStyle = outlinePaint.name !== ''
+          ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
+          : cssColor;
+        ctx.lineWidth = ol * 2 * ppm;
+        ctx.strokeText(cmd.char, 0, 0);
+      }
     }
     ctx.fillText(cmd.char, 0, 0);
     // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
@@ -736,7 +771,8 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
-    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName) : '#000000';
+    if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
+    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName, cmd.tint) : '#000000';
     ctx.save();
     ctx.strokeStyle = cssColor;
     ctx.lineWidth = Math.max(0.5, cmd.weightMm * ppm);
@@ -758,7 +794,8 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
-    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName) : '#000000';
+    if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
+    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName, cmd.colorTint) : '#000000';
     ctx.save();
     ctx.fillStyle = cssColor;
     ctx.fillRect(

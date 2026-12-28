@@ -26,6 +26,10 @@ export type NoteRuleOptions = {
   weightMm: number;
   style: FrameBorderStyle;
   color: string;
+  /** 선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  tint?: number;
+  /** 선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  overprint?: boolean;
   widthMm?: number;
   leftIndentMm?: number;
   offsetMm: number;

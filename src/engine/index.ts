@@ -41,6 +41,8 @@ export * from "./page-engine";
 export * from "./document-engine";
 export * from "./font-loader-engine";
 export * from "./color-conversion";
+export * from "./color-resolver";
+export * from "./color-references";
 export * from "./color-registry-engine";
 export * from "./thread-engine";
 export * from "./table-story-engine";

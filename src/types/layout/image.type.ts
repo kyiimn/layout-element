@@ -1,3 +1,5 @@
+import type { PlacedSpotInkInfo } from "../style";
+
 /**
  * 이미지 object-fit 동작.
  *
@@ -183,4 +185,16 @@ export type ImageData = {
    * `0` 또는 생략 시 직렬화에서 생략된다.
    */
   rotation?: number;
+
+  /** 그레이스케일/1비트 비트맵 이미지 별색 착색용 스와치 키 (omit-when-undefined). */
+  colorizeColor?: string;
+
+  /** 별색 착색 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  colorizeTint?: number;
+
+  /** 별색 착색 오버프린트 지정 (기본 false, omit-when-default). */
+  colorizeOverprint?: boolean;
+
+  /** DTP 배치 PDF/EPS/AI/PSD/TIFF에서 감지된 내장 별색 목록 (omit-when-empty). */
+  placedSpotInks?: PlacedSpotInkInfo[];
 }

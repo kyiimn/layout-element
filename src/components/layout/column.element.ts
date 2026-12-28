@@ -35,6 +35,8 @@ const _inlineStyleKey = (style: TextInlineStyle | undefined): string => {
   if (style.fontWeight !== undefined) parts.push(`fontWeight=${style.fontWeight}`);
   if (style.fontStyle !== undefined) parts.push(`fontStyle=${style.fontStyle}`);
   if (style.color !== undefined) parts.push(`color=${style.color}`);
+  if (style.colorTint !== undefined) parts.push(`colorTint=${style.colorTint}`);
+  if (style.colorOverprint !== undefined) parts.push(`colorOverprint=${style.colorOverprint}`);
   if (style.letterSpacing !== undefined) parts.push(`letterSpacing=${style.letterSpacing}`);
   if (style.widthRatio !== undefined) parts.push(`widthRatio=${style.widthRatio}`);
   if (style.spaceRatio !== undefined) parts.push(`spaceRatio=${style.spaceRatio}`);
@@ -42,8 +44,14 @@ const _inlineStyleKey = (style: TextInlineStyle | undefined): string => {
   if (style.breakline !== undefined) parts.push(`breakline=${style.breakline}`);
   if (style.outline !== undefined) parts.push(`outline=${style.outline}`);
   if (style.underlineColor !== undefined) parts.push(`underlineColor=${style.underlineColor}`);
+  if (style.underlineColorTint !== undefined) parts.push(`underlineColorTint=${style.underlineColorTint}`);
+  if (style.underlineColorOverprint !== undefined) parts.push(`underlineColorOverprint=${style.underlineColorOverprint}`);
   if (style.breaklineColor !== undefined) parts.push(`breaklineColor=${style.breaklineColor}`);
+  if (style.breaklineColorTint !== undefined) parts.push(`breaklineColorTint=${style.breaklineColorTint}`);
+  if (style.breaklineColorOverprint !== undefined) parts.push(`breaklineColorOverprint=${style.breaklineColorOverprint}`);
   if (style.outlineColor !== undefined) parts.push(`outlineColor=${style.outlineColor}`);
+  if (style.outlineColorTint !== undefined) parts.push(`outlineColorTint=${style.outlineColorTint}`);
+  if (style.outlineColorOverprint !== undefined) parts.push(`outlineColorOverprint=${style.outlineColorOverprint}`);
   return parts.join('|');
 }
 
@@ -455,7 +463,7 @@ export class LayoutColumnElement extends HTMLElement {
 
     const usedKeys = new Set<string>();
     for (const rect of rects) {
-      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}|${rect.color}`;
+      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}|${rect.color}|${rect.colorOverprint === true ? 1 : 0}`;
       usedKeys.add(key);
       let decoEl = partEl.querySelector<HTMLDivElement>(`& > div[data-deco-key="${CSS.escape(key)}"]`);
       if (!decoEl) {
@@ -465,6 +473,8 @@ export class LayoutColumnElement extends HTMLElement {
         decoEl.style.pointerEvents = 'none';
         partEl.appendChild(decoEl);
       }
+      if (rect.colorOverprint === true) decoEl.setAttribute('data-overprint', 'true');
+      else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
       const needWidth = `${rect.width}mm`;
@@ -476,7 +486,7 @@ export class LayoutColumnElement extends HTMLElement {
       // 색상 미지정(color === '')이면 currentColor(글자 색상)를 따른다 —
       // backgroundColor를 비워두면 부모의 color가 선에 상속된다.
       if (decoEl.style.backgroundColor !== rect.color) decoEl.style.backgroundColor = rect.color;
-      decoEl.style.display = '';
+      decoEl.style.display = rect.colorName === '[None]' ? 'none' : '';
     }
 
     for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -749,6 +759,7 @@ export class LayoutColumnElement extends HTMLElement {
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
     if (!inlineStyle) return;
+    const effective = this.model?.effectiveTextStyle;
 
     if (inlineStyle.fontFamily) {
       charEl.style.fontFamily = inlineStyle.fontFamily;
@@ -759,8 +770,19 @@ export class LayoutColumnElement extends HTMLElement {
     if (inlineStyle.fontStyle !== undefined) {
       charEl.style.fontStyle = inlineStyle.fontStyle;
     }
-    if (inlineStyle.color) {
-      charEl.style.color = ColorRegistry.getInstance().getCSSColor(inlineStyle.color);
+    const hasColorOverride =
+      inlineStyle.color !== undefined ||
+      inlineStyle.colorTint !== undefined ||
+      inlineStyle.colorOverprint !== undefined;
+    if (hasColorOverride) {
+      const colorName = inlineStyle.color ?? effective?.color ?? '';
+      const colorTint = inlineStyle.colorTint ?? effective?.colorTint;
+      const colorOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
+      charEl.style.color = colorName !== ''
+        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
+        : '';
+      if (colorOverprint === true) charEl.setAttribute('data-overprint', 'true');
+      else charEl.removeAttribute('data-overprint');
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== this.model!.fontSize) {
       charEl.style.fontSize = `${inlineStyle.fontSize}mm`;
@@ -768,12 +790,23 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.style.display = 'inline-block';
       charEl.style.height = `${inlineStyle.fontSize}mm`;
     }
-    if (inlineStyle.outline !== undefined) {
+    const hasOutlineOverride =
+      inlineStyle.outline !== undefined ||
+      inlineStyle.outlineColor !== undefined ||
+      inlineStyle.outlineColorTint !== undefined ||
+      inlineStyle.outlineColorOverprint !== undefined;
+    if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
-      if (inlineStyle.outline > 0) {
-        const outlineColorName = inlineStyle.outlineColor ?? inlineStyle.color ?? this.model!.effectiveTextStyle.color!;
-        const outlineCssColor = outlineColorName !== '' ? ColorRegistry.getInstance().getCSSColor(outlineColorName) : '';
-        charEl.style.webkitTextStroke = `${inlineStyle.outline * fs}mm ${outlineCssColor}`;
+      const outlineEm = inlineStyle.outline ?? effective?.outline ?? 0;
+      if (outlineEm > 0) {
+        const outlineColorName = inlineStyle.outlineColor ?? inlineStyle.color ?? effective?.outlineColor ?? effective?.color ?? '';
+        const outlineTint = inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? inlineStyle.colorTint ?? effective?.colorTint;
+        const outlineCssColor = outlineColorName !== ''
+          ? ColorRegistry.getInstance().getCSSColor(outlineColorName, outlineTint)
+          : '';
+        charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
+        const outlineOverprint = inlineStyle.outlineColorOverprint ?? effective?.outlineColorOverprint ?? inlineStyle.colorOverprint ?? effective?.colorOverprint;
+        if (outlineOverprint === true) charEl.setAttribute('data-overprint', 'true');
       } else {
         charEl.style.webkitTextStroke = '';
       }

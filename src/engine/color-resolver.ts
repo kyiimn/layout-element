@@ -1,0 +1,789 @@
+/**
+ * 단일 색상 해석 엔진 (DOM 무의존 순수 모듈).
+ *
+ * `ColorRegistry`(브라우저 싱글턴)와 `ColorRegistryEngineImpl`(Node 엔진)이
+ * 공유하는 단일 소스다. Process/Spot, CMYK/Lab, Tint Swatch, Mixed Ink Swatch,
+ * 시스템 예약 스와치 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)을
+ * 해석하며, 화면용 CSS 색상과 출력용 `PrintColorSpec`을 동일 규칙으로 산출한다.
+ *
+ * @file src/engine/color-resolver.ts
+ */
+
+import type {
+  BaseColorSwatch,
+  CMYKColor,
+  CMYKColorSet,
+  ColorSwatchEntry,
+  MixedInkColorSwatch,
+  PrintColorSpec,
+  PrintColorSpecOptions,
+  SpotAlternateSpec,
+  TintColorSwatch,
+} from "@/types";
+import {
+  SYSTEM_SWATCH_BLACK,
+  SYSTEM_SWATCH_NAMES,
+  SYSTEM_SWATCH_NONE,
+  SYSTEM_SWATCH_PAPER,
+  SYSTEM_SWATCH_REGISTRATION,
+} from "@/types";
+import {
+  applyTintToRgb,
+  blendSubtractiveInksToRgb,
+  cmykToRgb,
+  labD50ToSrgb,
+  rgbToHex,
+} from "./color-conversion";
+
+/** 정규화된 스와치 엔트리 유니온. */
+export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
+
+/** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
+export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
+
+/** CMYK K100 (0,0,0,255) 판정. */
+const isPureK100 = (cmyk: CMYKColor): boolean =>
+  Math.abs(cmyk.c) < 1e-6 &&
+  Math.abs(cmyk.m) < 1e-6 &&
+  Math.abs(cmyk.y) < 1e-6 &&
+  Math.abs(cmyk.k - 255) < 1e-6;
+
+/** 프로세스 성분 대표 RGB (Mixed Ink 화면 합성용). */
+const PROCESS_COLORANT_RGB: Readonly<Record<string, { r: number; g: number; b: number }>> = {
+  Cyan: { r: 0, g: 255, b: 255 },
+  Magenta: { r: 255, g: 0, b: 255 },
+  Yellow: { r: 255, g: 255, b: 0 },
+  Black: { r: 0, g: 0, b: 0 },
+};
+
+/** 프로세스 성분 대표 CMYK (Mixed Ink의 레거시 CMYK 폴백 계산용). */
+const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
+  Cyan: { c: 255, m: 0, y: 0, k: 0 },
+  Magenta: { c: 0, m: 255, y: 0, k: 0 },
+  Yellow: { c: 0, m: 0, y: 255, k: 0 },
+  Black: { c: 0, m: 0, y: 0, k: 255 },
+};
+
+/**
+ * 레거시 CMYK 엔트리(`{ c, m, y, k }`)인지 판정한다.
+ *
+ * @param entry - 스와치 엔트리
+ * @returns 레거시 CMYK 엔트리면 true
+ * @throws 없음
+ */
+export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor => {
+  if (typeof entry !== "object" || entry === null || "kind" in entry) return false;
+  const candidate = entry as Partial<CMYKColor>;
+  return (
+    typeof candidate.c === "number" &&
+    typeof candidate.m === "number" &&
+    typeof candidate.y === "number" &&
+    typeof candidate.k === "number"
+  );
+};
+
+/**
+ * 스와치 엔트리를 판별 유니온 스와치 객체로 정규화한다.
+ *
+ * @param entry - 레거시 또는 판별 스와치 엔트리
+ * @returns 정규화된 스와치
+ * @throws 없음
+ */
+export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch => {
+  if (isLegacyCmykColor(entry)) {
+    return {
+      kind: "base",
+      colorType: "process",
+      colorModel: "cmyk",
+      cmyk: { c: entry.c, m: entry.m, y: entry.y, k: entry.k },
+    };
+  }
+  return entry as NormalizedColorSwatch;
+};
+
+/**
+ * 문서 직렬화 시 기본값·불필요 키를 정리한다 (SC-D1 / I1).
+ *
+ * 메타데이터가 없는 process/cmyk Base 스와치는 레거시 `{ c, m, y, k }`로
+ * 축약해 기존 CMYK 문서의 byte-identity를 보장한다.
+ *
+ * @param entry - 스와치 엔트리
+ * @returns 직렬화용 스와치 엔트리
+ * @throws 없음
+ */
+export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSwatchEntry => {
+  if (isLegacyCmykColor(entry)) {
+    return { c: entry.c, m: entry.m, y: entry.y, k: entry.k };
+  }
+  if (entry.kind !== "base") return entry;
+
+  const { inkType, ...rest } = entry;
+  const normalizedBase: BaseColorSwatch = {
+    ...rest,
+    ...(inkType !== undefined && inkType !== "normal" ? { inkType } : {}),
+  };
+
+  if (
+    normalizedBase.colorType === "process" &&
+    normalizedBase.colorModel === "cmyk" &&
+    normalizedBase.lab === undefined &&
+    normalizedBase.spotName === undefined &&
+    normalizedBase.systemRole === undefined &&
+    normalizedBase.inkType === undefined &&
+    normalizedBase.solidity === undefined &&
+    normalizedBase.bookRef === undefined &&
+    normalizedBase.description === undefined &&
+    normalizedBase.linkedExternal === undefined
+  ) {
+    return {
+      c: normalizedBase.cmyk.c,
+      m: normalizedBase.cmyk.m,
+      y: normalizedBase.cmyk.y,
+      k: normalizedBase.cmyk.k,
+    };
+  }
+  return normalizedBase;
+};
+
+/**
+ * 예약 시스템 스와치 4종의 기본 정의를 생성한다.
+ *
+ * @returns 시스템 스와치 이름 → Base 스와치 맵 (매 호출 새 객체)
+ * @throws 없음
+ */
+export const createDefaultSystemSwatches = (): Record<string, BaseColorSwatch> => ({
+  [SYSTEM_SWATCH_NONE]: {
+    kind: "base",
+    colorType: "process",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 0, y: 0, k: 0 },
+    systemRole: "none",
+  },
+  [SYSTEM_SWATCH_PAPER]: {
+    kind: "base",
+    colorType: "process",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 0, y: 0, k: 0 },
+    systemRole: "paper",
+  },
+  [SYSTEM_SWATCH_BLACK]: {
+    kind: "base",
+    colorType: "process",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    systemRole: "black",
+  },
+  [SYSTEM_SWATCH_REGISTRATION]: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    spotName: "All",
+    systemRole: "registration",
+  },
+});
+
+/**
+ * 시스템 예약 스와치 이름인지 판정한다.
+ *
+ * @param name - 스와치 이름
+ * @returns `[None]`/`[Paper]`/`[Black]`/`[Registration]` 중 하나면 true
+ * @throws 없음
+ */
+export const isSystemSwatchName = (name: string): boolean => SYSTEM_SWATCH_NAMES.has(name);
+
+/**
+ * 숫자 Tint를 0–100으로 정규화한다 (미지정/비유한수 → 100).
+ *
+ * @param tint - 입력 Tint 퍼센트
+ * @returns 0–100 범위의 Tint
+ * @throws 없음
+ */
+const normalizeTint = (tint: number | undefined): number => {
+  if (tint === undefined || !Number.isFinite(tint)) return 100;
+  return Math.max(0, Math.min(100, tint));
+};
+
+/**
+ * CMYK 채널을 Tint 퍼센트로 스케일링한다 (0–255 범위, 소수 유지).
+ *
+ * @param cmyk - 원본 CMYK
+ * @param tintPct - 0–100 Tint
+ * @returns 스케일링된 CMYK
+ * @throws 없음
+ */
+const scaleCmyk = (cmyk: CMYKColor, tintPct: number): CMYKColor => {
+  const factor = normalizeTint(tintPct) / 100;
+  const scale = (channel: number): number =>
+    Math.max(0, Math.min(255, (Number.isFinite(channel) ? channel : 0) * factor));
+  return {
+    c: scale(cmyk.c),
+    m: scale(cmyk.m),
+    y: scale(cmyk.y),
+    k: scale(cmyk.k),
+  };
+};
+
+/**
+ * CMYK 채널을 Tint 퍼센트로 스케일링하고 정수 바이트로 반올림한다.
+ *
+ * @param cmyk - 원본 CMYK
+ * @param tintPct - 0–100 Tint
+ * @returns 0–255 정수 CMYK
+ * @throws 없음
+ */
+const scaleCmykRounded = (cmyk: CMYKColor, tintPct: number): CMYKColor => {
+  const scaled = scaleCmyk(cmyk, tintPct);
+  return {
+    c: Math.round(scaled.c),
+    m: Math.round(scaled.m),
+    y: Math.round(scaled.y),
+    k: Math.round(scaled.k),
+  };
+};
+
+/**
+ * 두 잉크의 반사율을 감산 합성해 CMYK 채널을 병합한다.
+ *
+ * @param base - 누적 CMYK
+ * @param addition - 추가 CMYK
+ * @returns 합성된 CMYK (0–255 정수)
+ * @throws 없음
+ */
+const combineCmykSubtractive = (base: CMYKColor, addition: CMYKColor): CMYKColor => {
+  const combine = (a: number, b: number): number => {
+    const ra = 1 - Math.max(0, Math.min(255, a)) / 255;
+    const rb = 1 - Math.max(0, Math.min(255, b)) / 255;
+    return Math.round(Math.max(0, Math.min(255, 255 * (1 - ra * rb))));
+  };
+  return {
+    c: combine(base.c, addition.c),
+    m: combine(base.m, addition.m),
+    y: combine(base.y, addition.y),
+    k: combine(base.k, addition.k),
+  };
+};
+
+/**
+ * 별색 Base 스와치의 AlternateSpace 스펙을 만든다.
+ *
+ * @param swatch - BaseColorSwatch
+ * @returns SpotAlternateSpec
+ * @throws 없음
+ */
+const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
+  if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
+    return {
+      model: "lab",
+      lab: { ...swatch.lab },
+      fallbackCmyk: { ...swatch.cmyk },
+    };
+  }
+  return { model: "cmyk", cmyk: { ...swatch.cmyk } };
+};
+
+/**
+ * `ColorRegistryEngineImpl`과 `ColorRegistry`가 공유하는 색상 해석기.
+ *
+ * @example
+ * ```ts
+ * const resolver = new ColorResolver();
+ * resolver.init({ spot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 } } });
+ * resolver.getCSSColor('spot', 50); // Tint 50% 화면색
+ * ```
+ */
+export class ColorResolver {
+  private _colorSet: CMYKColorSet = {};
+  private _normalizedCache: Map<string, NormalizedColorSwatch> = new Map();
+  private _defaultColor: CMYKColor = { ...DEFAULT_COLOR_CMYK };
+  private _ready = false;
+
+  /**
+   * 색상 셋으로 초기화한다.
+   *
+   * @param colorSet - 스와치 색상 셋
+   * @returns 없음
+   * @throws 없음
+   */
+  init(colorSet: CMYKColorSet): void {
+    this._colorSet = colorSet;
+    this._normalizedCache = new Map();
+    this._defaultColor = { ...DEFAULT_COLOR_CMYK };
+    this._ready = true;
+  }
+
+  /** 초기화 여부. */
+  get ready(): boolean {
+    return this._ready;
+  }
+
+  /**
+   * 레지스트리 공통 가드를 실행한다 (`default` 예약명/초기화 여부).
+   *
+   * @param name - 조회 이름
+   * @param method - 오류 메시지용 메서드명
+   * @returns 없음
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  private _assertReadyName(name: string, method: string): void {
+    if (!this._ready) throw new Error("color map is not ready");
+    if (name === "default") {
+      throw new Error(`ColorRegistryEngine.${method}: 'default' is a reserved name and cannot be used as a color name`);
+    }
+  }
+
+  /**
+   * 이름에 해당하는 스와치 엔트리를 조회한다 (내부용 — 시스템/미등록 처리 포함).
+   *
+   * @param name - 스와치 이름
+   * @returns 정규화 스와치 또는 undefined
+   * @throws 없음
+   */
+  private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
+    if (Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
+      const cached = this._normalizedCache.get(name);
+      if (cached !== undefined) return cached;
+      const raw = this._colorSet[name];
+      if (raw === undefined) return undefined;
+      const normalized = normalizeSwatchEntry(raw);
+      this._normalizedCache.set(name, normalized);
+      return normalized;
+    }
+    if (SYSTEM_SWATCH_NAMES.has(name)) {
+      const cached = this._normalizedCache.get(name);
+      if (cached !== undefined) return cached;
+      const defaults = createDefaultSystemSwatches();
+      const fallback = defaults[name];
+      if (fallback !== undefined) {
+        this._normalizedCache.set(name, fallback);
+        return fallback;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 이름이 Base 스와치(또는 레거시 CMYK)인지 조회한다.
+   *
+   * @param name - 스와치 이름
+   * @returns Base 스와치 또는 undefined
+   * @throws 없음
+   */
+  private _resolveBase(name: string): BaseColorSwatch | undefined {
+    const entry = this._resolveEntry(name);
+    if (!entry) return undefined;
+    return entry.kind === "base" ? entry : undefined;
+  }
+
+  /**
+   * Base 스와치의 Tint 미적용 대표 RGB를 반환한다.
+   *
+   * @param name - 스와치 이름
+   * @param swatch - Base 스와치
+   * @returns 대표 RGB
+   * @throws 없음
+   */
+  private _resolveBaseRgb(name: string, swatch: BaseColorSwatch): { r: number; g: number; b: number } {
+    if (swatch.systemRole === "registration" || name === SYSTEM_SWATCH_REGISTRATION) {
+      return { r: 0, g: 0, b: 0 };
+    }
+    if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) {
+      return { r: 255, g: 255, b: 255 };
+    }
+    if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
+      const rgb = labD50ToSrgb(swatch.lab);
+      return { r: rgb.r, g: rgb.g, b: rgb.b };
+    }
+    return cmykToRgb(swatch.cmyk);
+  }
+
+  /**
+   * Mixed Ink 성분의 대표 RGB를 반환한다.
+   *
+   * @param name - 성분 이름
+   * @param type - 성분 타입
+   * @returns 대표 RGB
+   * @throws 없음
+   */
+  private _componentRgb(name: string, type: "process" | "spot"): { r: number; g: number; b: number } {
+    if (type === "process") {
+      return PROCESS_COLORANT_RGB[name] ?? { r: 0, g: 0, b: 0 };
+    }
+    const base = this._resolveBase(name);
+    if (!base) return cmykToRgb(this._defaultColor);
+    return this._resolveBaseRgb(name, base);
+  }
+
+  /**
+   * 색상 이름으로 CMYKColor를 반환한다 (레거시·Base·Tint·MixedInk 모두 유효 CMYK).
+   *
+   * @param name - 스와치 이름
+   * @returns CMYKColor (0–255)
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  get(name: string): CMYKColor {
+    this._assertReadyName(name, "get");
+    if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
+      return { c: 0, m: 0, y: 0, k: 0 };
+    }
+    const entry = this._resolveEntry(name);
+    if (!entry) return { ...this._defaultColor };
+
+    if (entry.kind === "base") {
+      return { ...entry.cmyk };
+    }
+    if (entry.kind === "tint") {
+      const parent = this._resolveBase(entry.parentName);
+      if (!parent) return scaleCmykRounded(this._defaultColor, normalizeTint(entry.tint));
+      if (entry.parentName === SYSTEM_SWATCH_NONE || entry.parentName === SYSTEM_SWATCH_PAPER) {
+        return { c: 0, m: 0, y: 0, k: 0 };
+      }
+      return scaleCmykRounded(parent.cmyk, normalizeTint(entry.tint));
+    }
+
+    let result: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
+    for (const comp of entry.components) {
+      const compTint = normalizeTint(comp.tint);
+      if (comp.type === "process") {
+        const primary = PROCESS_COLORANT_CMYK[comp.name];
+        if (primary) {
+          result = combineCmykSubtractive(result, scaleCmykRounded(primary, compTint));
+        }
+        continue;
+      }
+      const base = this._resolveBase(comp.name);
+      if (!base) continue;
+      result = combineCmykSubtractive(result, scaleCmykRounded(base.cmyk, compTint));
+    }
+    return result;
+  }
+
+  /**
+   * 색상 이름으로 CSS 색상 문자열을 반환한다 (Tint는 불투명 망점 보간).
+   *
+   * @param name - 스와치 이름
+   * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
+   * @returns `#RRGGBB` hex 또는 `[None]`의 `'transparent'`
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  getCSSColor(name: string, tint?: number): string {
+    this._assertReadyName(name, "getCSSColor");
+    if (name === SYSTEM_SWATCH_NONE) return "transparent";
+    if (name === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
+
+    const localTint = normalizeTint(tint);
+    const entry = this._resolveEntry(name);
+    if (!entry) {
+      return rgbToHex(applyTintToRgb(cmykToRgb(this._defaultColor), localTint));
+    }
+
+    if (entry.kind === "base") {
+      const rgb = this._resolveBaseRgb(name, entry);
+      return rgbToHex(applyTintToRgb(rgb, localTint));
+    }
+
+    if (entry.kind === "tint") {
+      const effectiveTint = (normalizeTint(entry.tint) * localTint) / 100;
+      const parent = this._resolveBase(entry.parentName);
+      if (!parent) {
+        return rgbToHex(applyTintToRgb(cmykToRgb(this._defaultColor), effectiveTint));
+      }
+      const rgb = this._resolveBaseRgb(entry.parentName, parent);
+      return rgbToHex(applyTintToRgb(rgb, effectiveTint));
+    }
+
+    const factor = localTint / 100;
+    const inks = entry.components.map((comp) => ({
+      rgb: this._componentRgb(comp.name, comp.type),
+      tintPct: normalizeTint(comp.tint) * factor,
+    }));
+    return rgbToHex(blendSubtractiveInksToRgb(inks));
+  }
+
+  /**
+   * 색상 이름을 출력용 `PrintColorSpec`으로 해석한다.
+   *
+   * @param name - 스와치 이름
+   * @param options - Tint/Overprint/텍스트·선 여부/Ink Manager 옵션
+   * @returns PrintColorSpec
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  getPrintColorSpec(name: string, options: PrintColorSpecOptions = {}): PrintColorSpec {
+    this._assertReadyName(name, "getPrintColorSpec");
+    return this._resolvePrintSpec(name, options, new Set());
+  }
+
+  /**
+   * 재귀적으로 PrintColorSpec을 해석한다 (Tint 부모 추적 포함).
+   *
+   * @param name - 스와치 이름
+   * @param options - 해석 옵션
+   * @param visited - 순환 방어용 방문 집합
+   * @returns PrintColorSpec
+   * @throws 없음
+   */
+  private _resolvePrintSpec(
+    name: string,
+    options: PrintColorSpecOptions,
+    visited: Set<string>,
+  ): PrintColorSpec {
+    if (name === SYSTEM_SWATCH_NONE) return { kind: "none" };
+    if (name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
+
+    const visitKey = `name:${name}`;
+    if (visited.has(visitKey)) {
+      return {
+        kind: "process",
+        cmyk: scaleCmyk(this._defaultColor, normalizeTint(options.tint)),
+      };
+    }
+    visited.add(visitKey);
+
+    const entry = this._resolveEntry(name);
+    if (!entry) {
+      const localTint = normalizeTint(options.tint);
+      return this._resolveProcessSpec(this._defaultColor, localTint, options);
+    }
+
+    if (entry.kind === "base") {
+      return this._resolveBasePrintSpec(name, entry, normalizeTint(options.tint), options);
+    }
+
+    if (entry.kind === "tint") {
+      const localTint = normalizeTint(options.tint);
+      const effectiveTint = (normalizeTint(entry.tint) * localTint) / 100;
+      const parent = this._resolveEntry(entry.parentName);
+      if (!parent) {
+        return this._resolveProcessSpec(this._defaultColor, effectiveTint, options);
+      }
+      if (parent.kind === "base") {
+        return this._resolveBasePrintSpec(entry.parentName, parent, effectiveTint, options);
+      }
+      return this._resolvePrintSpec(entry.parentName, { ...options, tint: effectiveTint }, visited);
+    }
+
+    return this._resolveMixedInkPrintSpec(entry, options);
+  }
+
+  /**
+   * Base 스와치의 PrintColorSpec을 만든다.
+   *
+   * @param name - 스와치 이름
+   * @param swatch - Base 스와치
+   * @param effectiveTint - 0–100 유효 Tint
+   * @param options - 해석 옵션
+   * @returns PrintColorSpec
+   * @throws 없음
+   */
+  private _resolveBasePrintSpec(
+    name: string,
+    swatch: BaseColorSwatch,
+    effectiveTint: number,
+    options: PrintColorSpecOptions,
+  ): PrintColorSpec {
+    if (swatch.systemRole === "registration" || name === SYSTEM_SWATCH_REGISTRATION) {
+      return {
+        kind: "registration",
+        tint: effectiveTint,
+        ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+      };
+    }
+    if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
+    if (swatch.systemRole === "none" || name === SYSTEM_SWATCH_NONE) return { kind: "none" };
+
+    if (swatch.colorType === "spot") {
+      return {
+        kind: "spot",
+        spotName: swatch.spotName ?? name,
+        tint: effectiveTint,
+        alternate: buildAlternateSpec(swatch),
+        ...(swatch.inkType !== undefined ? { inkType: swatch.inkType } : {}),
+        ...(swatch.solidity !== undefined ? { solidity: swatch.solidity } : {}),
+        ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+      };
+    }
+
+    return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+  }
+
+  /**
+   * Process 스와치의 PrintColorSpec을 만든다 (`[Black]` 자동 오버프린트 포함).
+   *
+   * @param cmyk - 원본 CMYK
+   * @param effectiveTint - 0–100 유효 Tint
+   * @param options - 해석 옵션
+   * @returns PrintColorSpec
+   * @throws 없음
+   */
+  private _resolveProcessSpec(
+    cmyk: CMYKColor,
+    effectiveTint: number,
+    options: PrintColorSpecOptions,
+  ): PrintColorSpec {
+    let overprint = options.overprint;
+    let overprintMode: 0 | 1 | undefined;
+
+    if (overprint === undefined) {
+      const autoOverprint =
+        options.inkManager?.overprintBlack100 !== false &&
+        options.isTextOrLine === true &&
+        isPureK100(cmyk) &&
+        effectiveTint === 100;
+      if (autoOverprint) {
+        overprint = true;
+        overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+      }
+    } else if (overprint === true) {
+      overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+    }
+
+    return {
+      kind: "process",
+      cmyk: scaleCmyk(cmyk, effectiveTint),
+      ...(overprint !== undefined ? { overprint } : {}),
+      ...(overprintMode !== undefined ? { overprintMode } : {}),
+    };
+  }
+
+  /**
+   * Mixed Ink 스와치의 PrintColorSpec을 만든다.
+   *
+   * @param swatch - MixedInkColorSwatch
+   * @param options - 해석 옵션
+   * @returns `{ kind: 'devicen', ... }`
+   * @throws 없음
+   */
+  private _resolveMixedInkPrintSpec(
+    swatch: MixedInkColorSwatch,
+    options: PrintColorSpecOptions,
+  ): PrintColorSpec {
+    const localTint = normalizeTint(options.tint);
+    const tintFactor = localTint / 100;
+    const colorants: Array<{
+      name: string;
+      type: "process" | "spot";
+      tint: number;
+      alternate?: SpotAlternateSpec;
+      solidity?: number;
+    }> = swatch.components.map((comp) => {
+      const base = comp.type === "spot" ? this._resolveBase(comp.name) : undefined;
+      return {
+        name: comp.name,
+        type: comp.type,
+        tint: normalizeTint(comp.tint) * tintFactor,
+        ...(base !== undefined ? { alternate: buildAlternateSpec(base) } : {}),
+        ...(base?.solidity !== undefined ? { solidity: base.solidity } : {}),
+      };
+    });
+
+    let overprintMode: 0 | 1 | undefined;
+    if (options.overprint === true) {
+      overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+    }
+    return {
+      kind: "devicen",
+      colorants,
+      ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+      ...(overprintMode !== undefined ? { overprintMode } : {}),
+    };
+  }
+
+  /**
+   * 색상 이름이 별색(Spot) 계열인지 판정한다.
+   *
+   * Tint는 부모가 별색 Base일 때, Mixed Ink는 spot 성분을 포함할 때 별색으로
+   * 판정한다. 시스템 예약 스와치(`[Registration]` 포함)는 별색으로 보지 않는다.
+   *
+   * @param name - 스와치 이름
+   * @returns 별색이면 true
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  isSpot(name: string): boolean {
+    this._assertReadyName(name, "isSpot");
+    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    const entry = this._resolveEntry(name);
+    if (!entry) return false;
+    if (entry.kind === "base") {
+      return entry.colorType === "spot" && entry.systemRole !== "registration";
+    }
+    if (entry.kind === "tint") {
+      const parent = this._resolveBase(entry.parentName);
+      if (!parent) return false;
+      if (SYSTEM_SWATCH_NAMES.has(entry.parentName)) return false;
+      return parent.colorType === "spot" && parent.systemRole !== "registration";
+    }
+    return entry.components.some(
+      (comp) => comp.type === "spot" && this.isSpotComponentTarget(comp.name),
+    );
+  }
+
+  /**
+   * Mixed Ink spot 성분의 대상이 별색 Base인지 판정한다.
+   *
+   * @param name - 성분 이름
+   * @returns 별색 Base이면 true
+   * @throws 없음
+   */
+  private isSpotComponentTarget(name: string): boolean {
+    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    const base = this._resolveBase(name);
+    return base !== undefined && base.colorType === "spot" && base.systemRole !== "registration";
+  }
+
+  /**
+   * 색상 이름의 정규화 스와치 엔트리를 반환한다.
+   *
+   * @param name - 스와치 이름
+   * @returns 정규화 스와치 또는 미등록 시 undefined
+   * @throws {Error} 초기화 전이거나 `name === 'default'`일 때
+   */
+  getSwatch(name: string): NormalizedColorSwatch | undefined {
+    this._assertReadyName(name, "getSwatch");
+    return this._resolveEntry(name);
+  }
+
+  /**
+   * 색상 이름이 정의되어 있는지(또는 시스템 스와치인지) 확인한다.
+   *
+   * @param name - 스와치 이름
+   * @returns 존재하면 true
+   * @throws 없음
+   */
+  has(name: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this._colorSet, name) || SYSTEM_SWATCH_NAMES.has(name);
+  }
+
+  /**
+   * 문서 색상 셋의 모든 키를 반환한다.
+   *
+   * @returns 스와치 키 배열
+   * @throws 없음
+   */
+  keys(): string[] {
+    return Object.keys(this._colorSet);
+  }
+
+  /**
+   * 문서 색상 셋의 원본 엔트리를 반환한다.
+   *
+   * @param name - 스와치 이름
+   * @returns 원본 엔트리 또는 undefined
+   * @throws 없음
+   */
+  rawEntry(name: string): ColorSwatchEntry | undefined {
+    return Object.prototype.hasOwnProperty.call(this._colorSet, name)
+      ? this._colorSet[name]
+      : undefined;
+  }
+
+  /**
+   * 기본 폴백 CMYK(K100)를 반환한다.
+   *
+   * @returns K100 CMYK 사본
+   * @throws 없음
+   */
+  get defaultColor(): CMYKColor {
+    return { ...this._defaultColor };
+  }
+
+}

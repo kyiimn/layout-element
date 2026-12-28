@@ -1,8 +1,10 @@
-import { InheritStyle, ImageData, ImageObjectFit, TextWrapMode } from "@/types";
+import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
+import { SYSTEM_SWATCH_NONE } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm } from "@/engine";
+import { ColorRegistry } from "@/resource";
+import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
 
 /**
  * URL 로더 함수 타입.
@@ -81,6 +83,10 @@ export class LayoutImageElement extends HTMLElement {
   private _flipX?: boolean;
   private _flipY?: boolean;
   private _rotation?: number;
+  private _colorizeColor?: string;
+  private _colorizeTint?: number;
+  private _colorizeOverprint?: boolean;
+  private _placedSpotInks?: PlacedSpotInkInfo[];
 
   /**
    * 캐싱된 `HTMLImageElement`. `render()`가 호출될 때마다 `new Image()`를 만들고
@@ -241,6 +247,8 @@ export class LayoutImageElement extends HTMLElement {
 
     this.refreshParentCornerClip();
     this.refreshParentShapeClip();
+    if (this._colorizeOverprint === true) this.setAttribute("data-overprint", "true");
+    else this.removeAttribute("data-overprint");
   }
 
   /**
@@ -535,8 +543,44 @@ export class LayoutImageElement extends HTMLElement {
         ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, -dw / 2, -dh / 2, dw, dh);
         ctx.restore();
       }
+      this._applyColorize(ctx, canvasW, canvasH);
     } catch (e) {
       this._dispatchRenderError('image-draw-failed', String(e));
+    }
+  }
+
+  /**
+   * 그레이스케일/1비트 이미지 캔버스에 별색 착색을 적용한다.
+   *
+   * @param ctx - 캔버스 2D 컨텍스트
+   * @param width - 캔버스 픽셀 폭
+   * @param height - 캔버스 픽셀 높이
+   * @returns 없음
+   * @throws 없음 — 캔버스 픽셀 API가 없는 환경에서는 무동작
+   */
+  private _applyColorize(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    const colorizeColor = this._colorizeColor;
+    if (!colorizeColor || colorizeColor === SYSTEM_SWATCH_NONE) return;
+    if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
+    let hex: string;
+    try {
+      hex = ColorRegistry.getInstance().getCSSColor(colorizeColor, 100);
+    } catch {
+      return;
+    }
+    const rgb = hexToRgb(hex);
+    if (!rgb) return;
+    try {
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const colored = colorizeGrayscalePixels(
+        new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength),
+        rgb,
+        this._colorizeTint ?? 100,
+      );
+      imageData.data.set(colored);
+      ctx.putImageData(imageData, 0, 0);
+    } catch {
+      // CORS taint 등 캔버스 픽셀 접근 불가 시 원본 표시 유지
     }
   }
 
@@ -606,6 +650,16 @@ export class LayoutImageElement extends HTMLElement {
     this._flipX = normalizeImageFlip(data.flipX);
     this._flipY = normalizeImageFlip(data.flipY);
     this._rotation = normalizeImageRotation(data.rotation);
+    this._colorizeColor = data.colorizeColor;
+    const rawColorizeTint = data.colorizeTint;
+    this._colorizeTint =
+      typeof rawColorizeTint === "number" && Number.isFinite(rawColorizeTint)
+        ? Math.max(0, Math.min(100, rawColorizeTint))
+        : undefined;
+    this._colorizeOverprint = data.colorizeOverprint === true;
+    this._placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
+      ? data.placedSpotInks
+      : undefined;
 
     if (urlChanged) {
       this._clearImageCache();
@@ -651,6 +705,10 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._flipX ? { flipX: true } : {}),
       ...(this._flipY ? { flipY: true } : {}),
       ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
+      ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
+      ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
+      ...(this._colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
     };
     if (!this._engine) {
       this._engine = ImageEngine.create(engineData);
@@ -881,6 +939,45 @@ export class LayoutImageElement extends HTMLElement {
     return this._rotation ?? 0;
   }
 
+  get colorizeColor(): string | undefined { return this._colorizeColor; }
+  set colorizeColor(value: string | undefined) {
+    if (this._colorizeColor === value) return;
+    this._colorizeColor = value;
+    this._updateEngine();
+    this.render();
+  }
+
+  get colorizeTint(): number | undefined { return this._colorizeTint; }
+  set colorizeTint(value: number | undefined) {
+    const normalized = typeof value === "number" && Number.isFinite(value)
+      ? Math.max(0, Math.min(100, value))
+      : undefined;
+    const next = normalized === 100 ? undefined : normalized;
+    if (this._colorizeTint === next) return;
+    this._colorizeTint = next;
+    this._updateEngine();
+    this.render();
+  }
+
+  get colorizeOverprint(): boolean | undefined { return this._colorizeOverprint; }
+  set colorizeOverprint(value: boolean | undefined) {
+    const next = value === true ? true : undefined;
+    if (this._colorizeOverprint === next) return;
+    this._colorizeOverprint = next;
+    this._layoutStructure();
+    this._applyStyle();
+    this._updateEngine();
+    this.render();
+  }
+
+  get placedSpotInks(): PlacedSpotInkInfo[] | undefined { return this._placedSpotInks; }
+  set placedSpotInks(value: PlacedSpotInkInfo[] | undefined) {
+    const next = value !== undefined && value.length > 0 ? value : undefined;
+    if (this._placedSpotInks === next) return;
+    this._placedSpotInks = next;
+    this._updateEngine();
+  }
+
   /**
    * AI 처리 중 상태를 반환한다.
    *
@@ -963,6 +1060,10 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._flipX ? { flipX: true } : {}),
       ...(this._flipY ? { flipY: true } : {}),
       ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
+      ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
+      ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
+      ...(this._colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
       type: this.type,
     };
   }

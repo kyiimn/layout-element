@@ -25,11 +25,113 @@ export type CMYKColor = {
   k: number;
 };
 
+/** CIE L*a*b* 색상 (D50 백색점, ICC PCS 인코딩). */
+export type LabColor = {
+  /** 명도, 0–100 */
+  l: number;
+  /** a* 축, -128–127 (녹–적) */
+  a: number;
+  /** b* 축, -128–127 (청–황) */
+  b: number;
+};
+
+/** Adobe Color Book 엔트리 출처 참조. */
+export type ColorBookRef = {
+  /** Adobe Color Book 식별자 (`.acb` 헤더의 `bookId`). */
+  bookId: string;
+  /** 컬러북 표시 이름. */
+  bookName: string;
+  /** `.acb` 레코드의 색상 코드 (trim된 6바이트 코드). */
+  code: string;
+  /** 출처 `.acb` 형식 버전. */
+  acbVersion?: number;
+};
+
+/** PDF ink type (`/MixingHints` `/InkType` 의미론). */
+export type InkType = 'normal' | 'opaque' | 'opaque-ignore' | 'transparent';
+
+/** 예약 시스템 스와치 역할 (SC-D6). */
+export type SystemSwatchRole = 'none' | 'paper' | 'black' | 'registration';
+
+/** 기본(Base) 스와치: process/spot, CMYK/Lab 원본 색 모델. */
+export type BaseColorSwatch = {
+  kind: 'base';
+  colorType: 'process' | 'spot';
+  colorModel: 'cmyk' | 'lab';
+  /** 0–255. `colorModel === 'cmyk'`일 때 원본, `'lab'`일 때 ICC 변환 캐시/폴백. */
+  cmyk: CMYKColor;
+  /** D50 Lab. `colorModel === 'lab'`일 때 원본. */
+  lab?: LabColor;
+  /** PDF `/Separation` 판 이름. spot 스와치에서 필수(미지정 시 스와치 키). */
+  spotName?: string;
+  systemRole?: SystemSwatchRole;
+  inkType?: InkType;
+  /** 0.0–1.0 (PDF `/MixingHints` `/Solidities`). */
+  solidity?: number;
+  bookRef?: ColorBookRef;
+  /** 외부 배치 링크(PDF/EPS/PSD/TIFF)에서 수집된 별색 여부. */
+  linkedExternal?: boolean;
+  description?: string;
+};
+
+/** Tint 스와치: 단일 Base 스와치의 농도 비율 (Tint 중첩 금지). */
+export type TintColorSwatch = {
+  kind: 'tint';
+  /** Base 스와치 키. Base/Tint 중첩은 금지 (InDesign 표준). */
+  parentName: string;
+  /** 농도 비율, 0–100. */
+  tint: number;
+  description?: string;
+};
+
+/** Mixed Ink(DeviceN) 스와치의 단일 색소 성분. */
+export type MixedInkComponent = {
+  /** `'Cyan'|'Magenta'|'Yellow'|'Black'` 또는 spot BaseColorSwatch 키. */
+  name: string;
+  type: 'process' | 'spot';
+  /** 성분 농도 비율, 0–100. */
+  tint: number;
+};
+
+/** Mixed Ink(DeviceN) 스와치. */
+export type MixedInkColorSwatch = {
+  kind: 'mixed-ink';
+  /** 1–16 성분, 최소 1개 spot 포함, 이름 중복 금지. */
+  components: MixedInkComponent[];
+  groupId?: string;
+  description?: string;
+};
+
+/** Mixed Ink Group 정의 — 혼합 잉크 스와치 집합을 생성하는 템플릿. */
+export type MixedInkGroupDef = {
+  id: string;
+  name: string;
+  inks: Array<{
+    name: string;
+    type: 'process' | 'spot';
+    initialPct: number;
+    repeat: number;
+    incrementPct: number;
+  }>;
+};
+
+/**
+ * 문서 색상 셋의 모든 엔트리.
+ *
+ * 레거시 문서는 평범한 `{ c, m, y, k }` (`CMYKColor`)를 저장하고,
+ * 신규 엔트리는 판별 유니온(discriminated union) 스와치 객체를 사용한다.
+ */
+export type ColorSwatchEntry =
+  | CMYKColor
+  | BaseColorSwatch
+  | TintColorSwatch
+  | MixedInkColorSwatch;
+
 /**
  * 이름으로 CMYK 색상에 접근하기 위한 딕셔너리.
  *
- * `ColorRegistry.getInstance()`가 `color.json`에서 이 데이터를 로드하여
- * 내부에 보관하고, `getCSSColor(name)` 호출 시 해당 색상을 RGB로 변환하여
+ * `ColorRegistry.getInstance()`와 `ColorRegistryEngineImpl`이 이 데이터를
+ * 보관하고, `getCSSColor(name)` 호출 시 해당 색상을 RGB로 변환하여
  * `#RRGGBB` hex로 반환한다.
  *
  * 이 딕셔너리의 **키(색상 이름)가 곧 스타일 필드의 색상 값**이다.
@@ -45,10 +147,122 @@ export type CMYKColor = {
  *   "black": { "c": 0, "m": 0, "y": 0, "k": 255 },
  *   "red": { "c": 0, "m": 255, "y": 255, "k": 0 }
  * }
- *
- * @example
- * // 스타일 필드에서는 이 키를 문자열로 참조
- * const textStyle: TextStyle = { color: 'black' };   // ← 'black'은 위 color.json의 키
- * const frame: FrameData = { backgroundColor: 'red' };   // ← 'red' 역시 키
  */
-export type CMYKColorSet = { [name: string]: CMYKColor };
+export type CMYKColorSet = Record<string, ColorSwatchEntry>;
+
+/** 별색 잉크의 대체 색공간 정의. */
+export type SpotAlternateSpec =
+  | { model: 'cmyk'; cmyk: CMYKColor }
+  | { model: 'lab'; lab: LabColor; fallbackCmyk: CMYKColor };
+
+/** 출력용 해석 색상 사양 (SC-D14 — 그라디언트 스톱 값으로 재사용 가능한 불변 구조). */
+export type PrintColorSpec =
+  | { kind: 'none' }
+  | { kind: 'paper' }
+  | {
+      kind: 'process';
+      cmyk: CMYKColor;
+      overprint?: boolean;
+      overprintMode?: 0 | 1;
+    }
+  | {
+      kind: 'registration';
+      /** 0–100 */
+      tint: number;
+      overprint?: boolean;
+    }
+  | {
+      kind: 'spot';
+      spotName: string;
+      /** 0–100 */
+      tint: number;
+      alternate: SpotAlternateSpec;
+      inkType?: InkType;
+      solidity?: number;
+      overprint?: boolean;
+    }
+  | {
+      kind: 'devicen';
+      colorants: Array<{
+        /** `'Cyan'|'Magenta'|'Yellow'|'Black'` 또는 spot 이름. */
+        name: string;
+        type: 'process' | 'spot';
+        /** 0–100 */
+        tint: number;
+        alternate?: SpotAlternateSpec;
+        solidity?: number;
+      }>;
+      overprint?: boolean;
+      overprintMode?: 0 | 1;
+    };
+
+/** Ink Manager 개별 잉크 오버라이드. */
+export type SpotInkOverride = {
+  convertToProcess?: boolean;
+  aliasTo?: string;
+  printingOrder?: number;
+  inkType?: InkType;
+  solidity?: number;
+};
+
+/** 문서 레벨 Ink Manager 설정 (SC-D8). */
+export type InkManagerConfig = {
+  allSpotsToProcess?: boolean;
+  useStandardLabValues?: boolean;
+  inks?: Record<string, SpotInkOverride>;
+  /** `[Black]` 100% 자동 오버프린트 (기본 true). */
+  overprintBlack100?: boolean;
+  /** 기본 Overprint Mode (기본 1 = non-zero overprint mode). */
+  defaultOverprintMode?: 0 | 1;
+};
+
+/** 외부 배치 아트워크에서 수집된 별색 메타데이터. */
+export type PlacedSpotInkInfo = {
+  spotName: string;
+  alternate: SpotAlternateSpec;
+  solidity?: number;
+  sourceFormat: 'pdf' | 'eps' | 'ai' | 'psd' | 'tiff';
+};
+
+/** `PrintColorSpec` 해석 옵션. */
+export type PrintColorSpecOptions = {
+  /** 로컬 Tint 농도 (0–100, 기본 100). */
+  tint?: number;
+  /** 명시적 오버프린트 지정. 미지정 시 `[Black]` 100% 자동 오버프린트를 판정한다. */
+  overprint?: boolean;
+  /** 텍스트/선 요소 여부 — `[Black]` 자동 오버프린트 판정에 사용. */
+  isTextOrLine?: boolean;
+  /** 문서 Ink Manager 설정. */
+  inkManager?: InkManagerConfig;
+};
+
+/** `[None]` 스와치 이름 — 그리기 연산 생략. */
+export const SYSTEM_SWATCH_NONE = '[None]';
+/** `[Paper]` 스와치 이름 — 백지(0% 잉크, 녹아웃). */
+export const SYSTEM_SWATCH_PAPER = '[Paper]';
+/** `[Black]` 스와치 이름 — Process K=100% + 자동 오버프린트 대상. */
+export const SYSTEM_SWATCH_BLACK = '[Black]';
+/** `[Registration]` 스와치 이름 — PDF `/Separation /All`. */
+export const SYSTEM_SWATCH_REGISTRATION = '[Registration]';
+
+/** 예약 시스템 스와치 4종 이름 집합. */
+export const SYSTEM_SWATCH_NAMES: ReadonlySet<string> = new Set([
+  SYSTEM_SWATCH_NONE,
+  SYSTEM_SWATCH_PAPER,
+  SYSTEM_SWATCH_BLACK,
+  SYSTEM_SWATCH_REGISTRATION,
+]);
+
+/** PDF 예약 spot 색소 이름 (`/All`, `/None`). */
+export const PDF_RESERVED_SPOT_NAMES: ReadonlySet<string> = new Set(['All', 'None']);
+
+/** PDF process 색소 이름 (`/DeviceN` CMYK colorants). */
+export const PDF_PROCESS_COLORANT_NAMES: ReadonlySet<string> = new Set([
+  'Cyan',
+  'Magenta',
+  'Yellow',
+  'Black',
+]);
+
+/** DeviceN / Mixed Ink 스와치 최대 채널 수. */
+export const MAX_DEVICEN_CHANNELS = 16;

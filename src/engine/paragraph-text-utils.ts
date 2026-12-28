@@ -34,6 +34,8 @@ export function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineSt
     a.fontWeight === b.fontWeight &&
     a.fontStyle === b.fontStyle &&
     a.color === b.color &&
+    a.colorTint === b.colorTint &&
+    a.colorOverprint === b.colorOverprint &&
     a.letterSpacing === b.letterSpacing &&
     a.widthRatio === b.widthRatio &&
     a.spaceRatio === b.spaceRatio &&
@@ -41,8 +43,14 @@ export function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineSt
     a.breakline === b.breakline &&
     a.outline === b.outline &&
     a.underlineColor === b.underlineColor &&
+    a.underlineColorTint === b.underlineColorTint &&
+    a.underlineColorOverprint === b.underlineColorOverprint &&
     a.breaklineColor === b.breaklineColor &&
-    a.outlineColor === b.outlineColor
+    a.breaklineColorTint === b.breaklineColorTint &&
+    a.breaklineColorOverprint === b.breaklineColorOverprint &&
+    a.outlineColor === b.outlineColor &&
+    a.outlineColorTint === b.outlineColorTint &&
+    a.outlineColorOverprint === b.outlineColorOverprint
   );
 }
 

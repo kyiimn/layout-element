@@ -39,6 +39,10 @@ export type BorderSegment = {
   readonly color: string;
   /** 보더 스타일 */
   readonly style: FrameBorderStyle;
+  /** 색상 Tint 농도 (0–100, 기본 100) */
+  readonly tint?: number;
+  /** 색상 오버프린트 지정 */
+  readonly overprint?: boolean;
   /** 그리드 라인 인덱스. 수평: 0~rowCount, 수직: 0~colCount. 외곽 판정용 */
   readonly lineIndex: number;
 };
@@ -51,7 +55,8 @@ export type BorderSegment = {
  * @returns 모든 필드가 같으면 `true`
  */
 const faceEqual = (a: BorderFace, b: BorderFace): boolean => {
-  return a.width === b.width && a.color === b.color && a.style === b.style;
+  return a.width === b.width && a.color === b.color && a.style === b.style
+    && a.tint === b.tint && a.overprint === b.overprint;
 };
 
 /**
@@ -385,6 +390,8 @@ export class TableBorderStore {
           width: face.width,
           color: face.color,
           style: face.style,
+          ...(face.tint !== undefined ? { tint: face.tint } : {}),
+          ...(face.overprint !== undefined ? { overprint: face.overprint } : {}),
           lineIndex: line,
         });
       }
@@ -406,6 +413,8 @@ export class TableBorderStore {
           width: face.width,
           color: face.color,
           style: face.style,
+          ...(face.tint !== undefined ? { tint: face.tint } : {}),
+          ...(face.overprint !== undefined ? { overprint: face.overprint } : {}),
           lineIndex: line,
         });
       }

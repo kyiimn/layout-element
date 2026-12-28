@@ -2,20 +2,28 @@
  * Node.js 호환 색상 레지스트리 엔진.
  *
  * `ColorRegistry`에서 `fetch`/`document.styleSheets` 의존성을 제거하고
- * 주입된 `CMYKColorSet`으로 CMYK→RGB 변환만 수행하는 순수 엔진.
+ * 주입된 `CMYKColorSet`을 단일 색상 해석 엔진(`ColorResolver`)에 위임하는 순수 엔진.
  *
  * @file src/engine/color-registry-engine.ts
  */
 
-import type { CMYKColor, CMYKColorSet } from "@/types";
+import type {
+  CMYKColor,
+  CMYKColorSet,
+  BaseColorSwatch,
+  TintColorSwatch,
+  MixedInkColorSwatch,
+  PrintColorSpec,
+  PrintColorSpecOptions,
+} from "@/types";
 import type { ColorRegistryEngine } from "./types";
-import { cmykToRgb, opacityToHex, rgbToHex } from "./color-conversion";
+import { opacityToHex } from "./color-conversion";
+import { ColorResolver } from "./color-resolver";
 
 /**
  * Node.js 호환 색상 변환 엔진.
  *
- * `init(colorSet)`으로 색상 데이터를 주입받아
- * `getCSSColor(name)`에서 CMYK→RGB→hex 변환을 수행한다.
+ * `init(colorSet)`으로 색상 데이터를 주입받아 단일 색상 해석 엔진에 위임한다.
  * `fetch`나 DOM API를 사용하지 않는다.
  *
  * @example
@@ -24,9 +32,7 @@ import { cmykToRgb, opacityToHex, rgbToHex } from "./color-conversion";
  * engine.getCSSColor('red');  // '#FF0000'
  */
 export class ColorRegistryEngineImpl implements ColorRegistryEngine {
-  private _colorSet: CMYKColorSet = {};
-  private _defaultColor: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
-  private _ready: boolean = false;
+  private _resolver = new ColorResolver();
 
   /**
    * 정적 팩토리 메서드.
@@ -40,35 +46,63 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
 
   /** 초기화 완료 여부 */
   get ready(): boolean {
-    return this._ready;
+    return this._resolver.ready;
   }
 
   /**
    * 색상 데이터로 초기화한다 (동기).
    *
    * @param colorSet - CMYK 색상 정의
+   * @returns 없음
    */
   init(colorSet: CMYKColorSet): void {
-    this._colorSet = colorSet;
-    this._defaultColor = { c: 0, m: 0, y: 0, k: 255 };
-    this._ready = true;
+    this._resolver.init(colorSet);
   }
 
   /**
    * 색상 이름으로 #RRGGBB hex 문자열을 반환한다.
    *
    * @param name - CMYKColorSet에 등록된 키
-   * @returns #RRGGBB hex. 미등록 이름은 기본 색상 hex.
+   * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
+   * @returns #RRGGBB hex 또는 'transparent'. 미등록 이름은 기본 색상 hex.
    * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
    */
-  getCSSColor(name: string): string {
-    if (!this._ready) throw new Error('color map is not ready');
-    if (name === 'default') {
-      throw new Error("ColorRegistryEngine.getCSSColor: 'default' is a reserved name and cannot be used as a color name");
-    }
-    return Object.keys(this._colorSet).includes(name)
-      ? rgbToHex(cmykToRgb(this._colorSet[name]))
-      : rgbToHex(cmykToRgb(this._defaultColor));
+  getCSSColor(name: string, tint?: number): string {
+    return this._resolver.getCSSColor(name, tint);
+  }
+
+  /**
+   * 색상 이름을 출력용 PrintColorSpec으로 해석한다.
+   *
+   * @param name - CMYKColorSet에 등록된 키
+   * @param options - Tint/Overprint/텍스트·선 여부/Ink Manager 옵션
+   * @returns PrintColorSpec
+   * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
+   */
+  getPrintColorSpec(name: string, options?: PrintColorSpecOptions): PrintColorSpec {
+    return this._resolver.getPrintColorSpec(name, options);
+  }
+
+  /**
+   * 색상 이름이 별색(Spot) 계열인지 판정한다.
+   *
+   * @param name - CMYKColorSet에 등록된 키
+   * @returns 별색이면 true
+   * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
+   */
+  isSpot(name: string): boolean {
+    return this._resolver.isSpot(name);
+  }
+
+  /**
+   * 색상 이름의 정규화 스와치 엔트리를 반환한다.
+   *
+   * @param name - CMYKColorSet에 등록된 키
+   * @returns 정규화 스와치 또는 미등록 시 undefined
+   * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
+   */
+  getSwatch(name: string): BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch | undefined {
+    return this._resolver.getSwatch(name);
   }
 
   /**
@@ -89,10 +123,6 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
    * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
    */
   get(name: string): CMYKColor {
-    if (!this._ready) throw new Error('color map is not ready');
-    if (name === 'default') {
-      throw new Error("ColorRegistryEngine.get: 'default' is a reserved name and cannot be used as a color name");
-    }
-    return this._colorSet[name] ?? this._defaultColor;
+    return this._resolver.get(name);
   }
 }

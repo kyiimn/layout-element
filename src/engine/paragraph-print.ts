@@ -30,6 +30,8 @@ import type {
   PrintPostDataChar,
   PrintPostDecoration,
   PrintPostColumnRule,
+  PrintColorSpec,
+  PrintColorSpecOptions,
   TextInlineData,
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
@@ -41,6 +43,60 @@ import { lineSpaceAfterMm } from "./style-resolver";
 
 /** K100 블랙 CMYK 폴백 — 색 이름이 비었을 때 ColorRegistry 폴백과 동일한 값. */
 const FALLBACK_BLACK_CMYK: { c: number; m: number; y: number; k: number } = { c: 0, m: 0, y: 0, k: 255 };
+
+/** print 빌더가 소비하는 최소 색상 레지스트리 계약. */
+type PrintColorRegistry = {
+  get: (name: string) => { c: number; m: number; y: number; k: number };
+  ready?: boolean;
+  getPrintColorSpec?: (name: string, options?: PrintColorSpecOptions) => PrintColorSpec;
+};
+
+/**
+ * PrintColorSpec을 색상 이름/옵션으로 생성한다 (레지스트리에 미지원 시 undefined).
+ *
+ * @param colorRegistry - 색상 레지스트리
+ * @param name - 스와치 이름
+ * @param options - Tint/Overprint/텍스트·선 여부/Ink Manager 옵션
+ * @returns PrintColorSpec 또는 undefined
+ * @throws 없음
+ */
+const resolvePrintColorSpec = (
+  colorRegistry: PrintColorRegistry,
+  name: string,
+  options: PrintColorSpecOptions,
+): PrintColorSpec | undefined =>
+  colorRegistry.getPrintColorSpec && colorRegistry.ready !== false
+    ? colorRegistry.getPrintColorSpec(name, options)
+    : undefined;
+
+/**
+ * 선택적 숫자 필드 체인의 첫 유효값을 반환한다.
+ *
+ * @param values - 우선순위 순 숫자/undefined 목록
+ * @param fallback - 모두 미지정일 때 기본값
+ * @returns 첫 유효 숫자 또는 기본값
+ * @throws 없음
+ */
+const firstFinite = (values: (number | undefined)[], fallback: number): number => {
+  for (const value of values) {
+    if (value !== undefined && Number.isFinite(value)) return value;
+  }
+  return fallback;
+};
+
+/**
+ * 선택적 불리언 필드 체인의 첫 유효값을 반환한다.
+ *
+ * @param values - 우선순위 순 boolean/undefined 목록
+ * @returns 첫 유효 불리언 또는 undefined
+ * @throws 없음
+ */
+const firstDefinedBoolean = (values: (boolean | undefined)[]): boolean | undefined => {
+  for (const value of values) {
+    if (value !== undefined) return value;
+  }
+  return undefined;
+};
 /** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
 const OVERFLOW_EPSILON_MM = 1e-6;
 /** 회전 각도 0 판정 허용 오차 (deg). */
@@ -63,7 +119,7 @@ const ROTATION_EPSILON_DEG = 1e-9;
  */
 export function buildTextFramePrintPostData(
   engine: TextFrameEngine,
-  colorRegistry: { get: (name: string) => { c: number; m: number; y: number; k: number } },
+  colorRegistry: PrintColorRegistry,
   fontLoader: { getFontFamily: (name?: string) => string },
   textFrameData: TextFrameData,
   absLeftMm: number,
@@ -77,6 +133,7 @@ export function buildTextFramePrintPostData(
   const gaps = engine.gaps;
   const inheritStyle = engine.inheritStyle;
   const textStyle = engine.textStyle;
+  const inkManager = engine.resources.inkManager;
   const defaultLineHeightMm = engine.baseLineHeight;
 
   for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
@@ -126,12 +183,28 @@ export function buildTextFramePrintPostData(
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
         const mColorName = firstNonEmpty(mStyle.color, textStyle?.color, inheritStyle?.color);
         const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : FALLBACK_BLACK_CMYK;
+        const mColorTint = firstFinite([mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
+        const mColorOverprint = firstDefinedBoolean([mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+        const mColorSpec = resolvePrintColorSpec(colorRegistry, mColorName, {
+          tint: mColorTint,
+          ...(mColorOverprint !== undefined ? { overprint: mColorOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         const mWr = mStyle.widthRatio ?? engine.widthRatio;
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
         const mOutlineColorName = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor, mColorName);
         const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : FALLBACK_BLACK_CMYK;
+        const mOutlineTint = firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
+        const mOutlineOverprint = firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+        const mOutlineColorSpec = resolvePrintColorSpec(colorRegistry, mOutlineColorName, {
+          tint: mOutlineTint,
+          ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
 
         let markerCursorMm = 0;
         for (let mi = 0; mi < marker.text.length; mi++) {
@@ -156,8 +229,10 @@ export function buildTextFramePrintPostData(
               letterSpacing: mLs,
               spaceRatio: mSr,
               color: mCmyk,
+              ...(mColorSpec !== undefined ? { colorSpec: mColorSpec } : {}),
               outline: mOutline * mFontSize,
               outlineColor: mOutlineCmyk,
+              ...(mOutlineColorSpec !== undefined ? { outlineColorSpec: mOutlineColorSpec } : {}),
             });
           }
           markerCursorMm += chW;
@@ -228,6 +303,14 @@ export function buildTextFramePrintPostData(
           const cmyk = colorName !== ''
             ? colorRegistry.get(colorName)
             : FALLBACK_BLACK_CMYK;
+          const colorTint = firstFinite([inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
+          const colorOverprint = firstDefinedBoolean([inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+          const colorSpec = resolvePrintColorSpec(colorRegistry, colorName, {
+            tint: colorTint,
+            ...(colorOverprint !== undefined ? { overprint: colorOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          });
 
           const outlineEm = inlineStyle?.outline
             ?? textStyle?.outline
@@ -242,6 +325,19 @@ export function buildTextFramePrintPostData(
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
             : FALLBACK_BLACK_CMYK;
+          const outlineTint = firstFinite(
+            [inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint],
+            100,
+          );
+          const outlineOverprint = firstDefinedBoolean(
+            [inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint],
+          );
+          const outlineColorSpec = resolvePrintColorSpec(colorRegistry, outlineColorName, {
+            tint: outlineTint,
+            ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          });
 
           chars.push({
             char,
@@ -260,8 +356,10 @@ export function buildTextFramePrintPostData(
             letterSpacing,
             spaceRatio,
             color: cmyk,
+            ...(colorSpec !== undefined ? { colorSpec } : {}),
             outline: outlineEm * charFontSize,
             outlineColor: outlineCmyk,
+            ...(outlineColorSpec !== undefined ? { outlineColorSpec } : {}),
           });
         }
         partStartMm += part.width;
@@ -310,6 +408,12 @@ export function buildTextFramePrintPostData(
           const decoCmyk = deco.colorName !== ''
             ? colorRegistry.get(deco.colorName)
             : FALLBACK_BLACK_CMYK;
+          const decoColorSpec = resolvePrintColorSpec(colorRegistry, deco.colorName, {
+            tint: firstFinite([deco.colorTint], 100),
+            ...(deco.colorOverprint !== undefined ? { overprint: deco.colorOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          });
           decorations.push({
             kind: deco.kind,
             ...printCharRectOf(
@@ -320,6 +424,7 @@ export function buildTextFramePrintPostData(
               engine.absTransform,
             ),
             color: decoCmyk,
+            ...(decoColorSpec !== undefined ? { colorSpec: decoColorSpec } : {}),
           });
         }
         decoStartMm += part.width;
@@ -337,12 +442,19 @@ export function buildTextFramePrintPostData(
       seg.y2 - seg.y1,
       engine.absTransform,
     );
+    const colorSpec = resolvePrintColorSpec(colorRegistry, seg.color, {
+      ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
+      ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
+      isTextOrLine: true,
+      ...(inkManager !== undefined ? { inkManager } : {}),
+    });
     return {
       x: transformed.x,
       y1: transformed.y,
       y2: transformed.y + transformed.height,
       width: seg.width,
       color: colorRegistry.get(seg.color),
+      ...(colorSpec !== undefined ? { colorSpec } : {}),
       style: seg.style,
     };
   });
@@ -361,6 +473,7 @@ export function buildTextFramePrintPostData(
     frameEffectiveText: engine.effectiveTextStyle,
     widthRatio: engine.widthRatio,
     spaceRatio: engine.spaceRatio,
+    ...(inkManager !== undefined ? { inkManager } : {}),
   });
   chars.push(...footprintParts.chars);
   decorations.push(...footprintParts.decorations);
@@ -389,8 +502,9 @@ export function buildFootnotePrintParts(args: {
   absLeftMm: number;
   absTopMm: number;
   absTransform: AbsTransform | undefined;
-  colorRegistry: { get: (name: string) => { c: number; m: number; y: number; k: number } };
+  colorRegistry: PrintColorRegistry;
   fontLoader: { getFontFamily: (name?: string) => string };
+  inkManager?: PrintColorSpecOptions["inkManager"];
   fnEffText: TextStyle;
   fallbackTextStyle?: TextStyle;
   fallbackInheritStyle?: TextStyle;
@@ -416,9 +530,12 @@ export function buildFootnotePrintParts(args: {
     frameEffectiveText,
     widthRatio,
     spaceRatio,
+    inkManager,
   } = args;
   const defaultFnColor = firstNonEmpty(fnEffText.color, fallbackTextStyle?.color, fallbackInheritStyle?.color);
   const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : FALLBACK_BLACK_CMYK;
+  const defaultFnTint = firstFinite([fnEffText.colorTint, fallbackTextStyle?.colorTint, fallbackInheritStyle?.colorTint], 100);
+  const defaultFnOverprint = firstDefinedBoolean([fnEffText.colorOverprint, fallbackTextStyle?.colorOverprint, fallbackInheritStyle?.colorOverprint]);
   const defaultFnFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? fallbackInheritStyle?.fontFamily;
   const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
   const defaultFnWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? fallbackInheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
@@ -429,6 +546,12 @@ export function buildFootnotePrintParts(args: {
       const ruleX = absLeftMm + gArea.rule.xMm;
       const ruleW = gArea.rule.widthMm;
       const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, absTransform);
+      const ruleSpec = resolvePrintColorSpec(colorRegistry, gArea.rule.colorName, {
+        ...(gArea.rule.tint !== undefined ? { tint: gArea.rule.tint } : {}),
+        ...(gArea.rule.overprint !== undefined ? { overprint: gArea.rule.overprint } : {}),
+        isTextOrLine: true,
+        ...(inkManager !== undefined ? { inkManager } : {}),
+      });
       parts.rules.push({
         x: tr.x,
         x2: tr.x + tr.width,
@@ -436,6 +559,7 @@ export function buildFootnotePrintParts(args: {
         y2: tr.y,
         width: gArea.rule.weightMm,
         color: colorRegistry.get(gArea.rule.colorName),
+        ...(ruleSpec !== undefined ? { colorSpec: ruleSpec } : {}),
         style: gArea.rule.style,
       });
     }
@@ -445,8 +569,24 @@ export function buildFootnotePrintParts(args: {
         const chFs = glyph.fontSizeMm;
         const chColName = firstNonEmpty(ist?.color, defaultFnColor);
         const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
+        const chTint = firstFinite([ist?.colorTint, defaultFnTint], 100);
+        const chOverprint = firstDefinedBoolean([ist?.colorOverprint, defaultFnOverprint]);
+        const chColorSpec = resolvePrintColorSpec(colorRegistry, chColName, {
+          tint: chTint,
+          ...(chOverprint !== undefined ? { overprint: chOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
         const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
+        const chOlTint = firstFinite([ist?.outlineColorTint, ist?.colorTint, defaultFnTint], 100);
+        const chOlOverprint = firstDefinedBoolean([ist?.outlineColorOverprint, ist?.colorOverprint, defaultFnOverprint]);
+        const chOlColorSpec = resolvePrintColorSpec(colorRegistry, chOlColorName, {
+          tint: chOlTint,
+          ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         parts.chars.push({
           char: glyph.char,
           rect: printCharRectOf(
@@ -464,11 +604,19 @@ export function buildFootnotePrintParts(args: {
           letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? frameEffectiveText.letterSpacing ?? 0,
           spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? spaceRatio,
           color: chCmyk,
+          ...(chColorSpec !== undefined ? { colorSpec: chColorSpec } : {}),
           outline: (ist?.outline ?? 0) * chFs,
           outlineColor: chOlCmyk,
+          ...(chOlColorSpec !== undefined ? { outlineColorSpec: chOlColorSpec } : {}),
         });
       }
       for (const deco of gBlock.decos) {
+        const decoSpec = resolvePrintColorSpec(colorRegistry, deco.colorName, {
+          ...(deco.colorTint !== undefined ? { tint: deco.colorTint } : {}),
+          ...(deco.colorOverprint !== undefined ? { overprint: deco.colorOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         parts.decorations.push({
           kind: deco.kind as PrintPostDecoration["kind"],
           ...printCharRectOf(
@@ -479,6 +627,7 @@ export function buildFootnotePrintParts(args: {
             absTransform,
           ),
           color: deco.colorName !== '' ? colorRegistry.get(deco.colorName) : defaultFnCmyk,
+          ...(decoSpec !== undefined ? { colorSpec: decoSpec } : {}),
         });
       }
     }

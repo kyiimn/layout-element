@@ -87,8 +87,20 @@ export class ColorRegistrySingletonAdapter implements ColorRegistryEngine {
     return this._cr.get(name);
   }
 
-  getCSSColor(name: string): string {
-    return this._cr.getCSSColor(name);
+  getCSSColor(name: string, tint?: number): string {
+    return this._cr.getCSSColor(name, tint);
+  }
+
+  getPrintColorSpec(name: string, options?: import("@/types").PrintColorSpecOptions): import("@/types").PrintColorSpec {
+    return this._cr.getPrintColorSpec(name, options);
+  }
+
+  isSpot(name: string): boolean {
+    return this._cr.isSpot(name);
+  }
+
+  getSwatch(name: string): import("@/types").BaseColorSwatch | import("@/types").TintColorSwatch | import("@/types").MixedInkColorSwatch | undefined {
+    return this._cr.getSwatch(name);
   }
 
   getOpacityHex(opacity: number): string {

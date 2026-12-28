@@ -1,0 +1,807 @@
+/**
+ * 문서 전역 스와치 참조 재기록기 (DOM 무의존 순수 모듈).
+ *
+ * 문서 내 모든 색상 참조 15개 경로(스타일·프레임·이미지·표·각주 구분선·스와치 DAG·
+ * Mixed Ink Group·Ink Manager)를 단일 순회기로 방문해 이름 변경·치환·병합·미사용
+ * 판정·참조 계수를 원자적으로 수행한다.
+ *
+ * @file src/engine/color-references.ts
+ */
+
+import type {
+  BaseColorSwatch,
+  CMYKColorSet,
+  ColorSwatchEntry,
+  DocumentData,
+  FrameData,
+  ImageData,
+  MixedInkColorSwatch,
+  MixedInkComponent,
+  NoteItemData,
+  PageData,
+  ParagraphBlockStyle,
+  StoryData,
+  TableCellData,
+  TableData,
+  TextData,
+  TextFrameData,
+  TextInlineData,
+  TextInlineStyle,
+  TextStyle,
+} from "@/types";
+import {
+  PDF_PROCESS_COLORANT_NAMES,
+  SYSTEM_SWATCH_NAMES,
+} from "@/types";
+import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
+
+/** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
+const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
+
+/** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
+type NameMapper = (name: string) => string;
+
+/**
+ * 스타일 객체의 4개 색상 필드를 변환한다.
+ *
+ * @param style - TextStyle/TextInlineStyle 또는 부분 스타일
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음 (제자리 변이)
+ * @throws 없음
+ */
+const visitStyle = (style: Partial<TextStyle> | Partial<TextInlineStyle> | undefined, mapper: NameMapper): void => {
+  if (!style) return;
+  for (const field of STYLE_COLOR_FIELDS) {
+    const value = (style as Record<string, unknown>)[field];
+    if (typeof value === "string" && value !== "") {
+      (style as Record<string, unknown>)[field] = mapper(value);
+    }
+  }
+};
+
+/**
+ * 인라인 콘텐츠 배열의 textInlineStyle을 방문한다.
+ *
+ * @param content - 텍스트 콘텐츠 (문자열 또는 인라인 런 배열)
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitInlineContent = (
+  content: string | (string | TextInlineData)[] | undefined,
+  mapper: NameMapper,
+): void => {
+  if (!Array.isArray(content)) return;
+  for (const item of content) {
+    if (typeof item === "string") continue;
+    visitStyle(item.textInlineStyle, mapper);
+  }
+};
+
+/**
+ * 문단 블록 스타일 배열의 textStyle을 방문한다.
+ *
+ * @param paragraphs - 문단 블록 배열
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitParagraphBlocks = (
+  paragraphs: ParagraphBlockStyle[] | undefined,
+  mapper: NameMapper,
+): void => {
+  if (!paragraphs) return;
+  for (const block of paragraphs) {
+    visitStyle(block.textStyle, mapper);
+  }
+};
+
+/**
+ * TextFrameData의 모든 색상 이름 슬롯을 방문한다.
+ *
+ * @param tf - 텍스트 프레임 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitTextFrame = (tf: TextFrameData, mapper: NameMapper): void => {
+  visitStyle(tf.textStyle, mapper);
+  visitParagraphBlocks(tf.paragraphs, mapper);
+  visitInlineContent(tf.content, mapper);
+  if (tf.columnRule && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
+    tf.columnRule.color = mapper(tf.columnRule.color);
+  }
+};
+
+/**
+ * TextData(레거시)의 textStyle을 방문한다.
+ *
+ * @param td - 레거시 텍스트 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitLegacyText = (td: TextData, mapper: NameMapper): void => {
+  visitStyle(td.textStyle, mapper);
+};
+
+/**
+ * ImageData의 colorizeColor와 placedSpotInks를 방문한다.
+ *
+ * @param image - 이미지 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 데이터 콜백 (placedSpotInks 수집용)
+ * @returns 없음
+ * @throws 없음
+ */
+const visitImage = (image: ImageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  if (typeof image.colorizeColor === "string" && image.colorizeColor !== "") {
+    image.colorizeColor = mapper(image.colorizeColor);
+  }
+  onImage?.(image);
+};
+
+/**
+ * TableCellData의 배경/대각선 색상과 내부 프레임을 방문한다.
+ *
+ * @param cell - 셀 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+const visitTableCell = (
+  cell: TableCellData,
+  mapper: NameMapper,
+  onImage?: (image: ImageData) => void,
+): void => {
+  if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
+    cell.backgroundColor = mapper(cell.backgroundColor);
+  }
+  if (typeof cell.diagonalColor === "string" && cell.diagonalColor !== "") {
+    cell.diagonalColor = mapper(cell.diagonalColor);
+  }
+  if (cell.children) {
+    for (const child of cell.children) visitFrame(child, mapper, onImage);
+  }
+};
+
+/**
+ * TableData의 보더 면·셀·행을 방문한다.
+ *
+ * @param table - 테이블 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  if (table.borders) {
+    for (const row of table.borders.h ?? []) {
+      for (const face of row) {
+        if (typeof face.color === "string" && face.color !== "") {
+          (face as { color: string }).color = mapper(face.color);
+        }
+      }
+    }
+    for (const row of table.borders.v ?? []) {
+      for (const face of row) {
+        if (typeof face.color === "string" && face.color !== "") {
+          (face as { color: string }).color = mapper(face.color);
+        }
+      }
+    }
+  }
+  for (const row of table.children ?? []) {
+    for (const cell of row.children ?? []) visitTableCell(cell, mapper, onImage);
+  }
+};
+
+/**
+ * FrameData의 배경/테두리/직선 색상과 자식 콘텐츠를 재귀 방문한다.
+ *
+ * @param frame - 프레임 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
+    frame.backgroundColor = mapper(frame.backgroundColor);
+  }
+  if (typeof frame.borderColor === "string" && frame.borderColor !== "") {
+    frame.borderColor = mapper(frame.borderColor);
+  }
+  if (frame.lineStyle && typeof frame.lineStyle.strokeColor === "string" && frame.lineStyle.strokeColor !== "") {
+    frame.lineStyle.strokeColor = mapper(frame.lineStyle.strokeColor);
+  }
+  const children = frame.children;
+  if (!children) return;
+  if (Array.isArray(children)) {
+    for (const child of children) visitFrame(child, mapper, onImage);
+    return;
+  }
+  if (children.type === "text-frame") {
+    visitTextFrame(children, mapper);
+  } else if (children.type === "text") {
+    visitLegacyText(children, mapper);
+  } else if (children.type === "image") {
+    visitImage(children, mapper, onImage);
+  } else if (children.type === "table") {
+    visitTable(children, mapper, onImage);
+  }
+};
+
+/**
+ * StoryData의 문단/인라인 스타일을 방문한다.
+ *
+ * @param story - 스토리 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitStory = (story: StoryData, mapper: NameMapper): void => {
+  visitParagraphBlocks(story.paragraphs, mapper);
+  visitInlineContent(story.content, mapper);
+};
+
+/**
+ * Footnote/Endnote 본문 아이템의 스타일을 방문한다.
+ *
+ * @param note - 노트 아이템
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitNoteItem = (note: NoteItemData, mapper: NameMapper): void => {
+  visitParagraphBlocks(note.paragraphs, mapper);
+  visitInlineContent(note.content, mapper);
+};
+
+/**
+ * 각주/미주 옵션의 구분선 색상(`rule`/`ruleAbove`/`continuationRuleAbove`)을 방문한다.
+ *
+ * @param options - 각주/미주 옵션 객체
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
+  if (typeof options !== "object" || options === null) return;
+  const record = options as Record<string, unknown>;
+  for (const key of ["rule", "ruleAbove", "continuationRuleAbove"] as const) {
+    const rule = record[key];
+    if (typeof rule === "object" && rule !== null && typeof (rule as { color?: unknown }).color === "string") {
+      const color = (rule as { color: string }).color;
+      if (color !== "") (rule as { color: string }).color = mapper(color);
+    }
+  }
+};
+
+/**
+ * 페이지의 기본 스타일·프레임·레거시 스토리를 방문한다.
+ *
+ * @param page - 페이지 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  visitStyle(page.textStyle, mapper);
+  for (const child of page.children ?? []) visitFrame(child, mapper, onImage);
+  for (const story of page.stories ?? []) visitStory(story, mapper);
+};
+
+/**
+ * 문서의 모든 색상 이름 슬롯(15개 경로 + 확장 경로)을 단일 순회로 방문한다.
+ *
+ * @param doc - 문서 데이터
+ * @param mapper - 색상 이름 변환 함수
+ * @param onImage - 이미지 콜백 (선택)
+ * @returns 없음
+ * @throws 없음
+ */
+const visitDocumentColorSlots = (
+  doc: DocumentData,
+  mapper: NameMapper,
+  onImage?: (image: ImageData) => void,
+): void => {
+  visitStyle(doc.textStyle, mapper);
+
+  for (const page of doc.pages ?? []) visitPage(page, mapper, onImage);
+  for (const master of doc.masters ?? []) {
+    const masterStyle = (master as unknown as { textStyle?: Partial<TextStyle> }).textStyle;
+    if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
+    for (const page of master.pages ?? []) visitPage(page, mapper, onImage);
+  }
+  for (const style of doc.styles ?? []) visitStyle(style.textStyle, mapper);
+  for (const story of doc.stories ?? []) visitStory(story, mapper);
+  for (const note of doc.footnotes ?? []) visitNoteItem(note, mapper);
+  for (const note of doc.endnotes ?? []) visitNoteItem(note, mapper);
+  visitNoteOptions(doc.footnoteOptions, mapper);
+  visitNoteOptions(doc.endnoteOptions, mapper);
+  for (const tableStory of doc.tableStories ?? []) {
+    if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
+  }
+
+  for (const group of doc.mixedInkGroups ?? []) {
+    for (const ink of group.inks) {
+      if (typeof ink.name === "string" && ink.name !== "") ink.name = mapper(ink.name);
+    }
+  }
+
+  if (doc.inkManager?.inks) {
+    const mappedInks: Record<string, import("@/types").SpotInkOverride> = {};
+    for (const [key, value] of Object.entries(doc.inkManager.inks)) {
+      const nextKey = key !== "" ? mapper(key) : key;
+      const nextValue = { ...value };
+      if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
+        nextValue.aliasTo = mapper(nextValue.aliasTo);
+      }
+      if (!(nextKey in mappedInks)) mappedInks[nextKey] = nextValue;
+    }
+    doc.inkManager.inks = mappedInks;
+  }
+
+  if (doc.colors) {
+    for (const entry of Object.values(doc.colors)) {
+      if (typeof entry !== "object" || entry === null || !("kind" in entry)) continue;
+      if (entry.kind === "tint") {
+        if (typeof entry.parentName === "string" && entry.parentName !== "") {
+          entry.parentName = mapper(entry.parentName);
+        }
+      } else if (entry.kind === "mixed-ink") {
+        for (const comp of entry.components) {
+          if (typeof comp.name === "string" && comp.name !== "") {
+            comp.name = mapper(comp.name);
+          }
+        }
+      }
+    }
+  }
+};
+
+/**
+ * `colors` 맵의 키를 이름 변경한다 (원본 불변).
+ *
+ * @param colors - 원본 색상 셋
+ * @param from - 기존 키
+ * @param to - 새 키
+ * @returns 키가 교체된 새 색상 셋
+ * @throws 없음
+ */
+const renameColorSetKey = (
+  colors: CMYKColorSet | undefined,
+  from: string,
+  to: string,
+): CMYKColorSet | undefined => {
+  if (!colors || !(from in colors) || from === to) return colors;
+  const next: CMYKColorSet = {};
+  const sourceEntry = colors[from];
+  let written = false;
+  for (const [key, value] of Object.entries(colors)) {
+    if (key === from) {
+      if (!(to in next)) {
+        next[to] = sourceEntry as ColorSwatchEntry;
+        written = true;
+      }
+      continue;
+    }
+    if (key === to) continue;
+    next[key] = value;
+  }
+  if (!written && sourceEntry !== undefined && !(to in next)) next[to] = sourceEntry;
+  return next;
+};
+
+/**
+ * `colors` 맵에서 지정 키들을 제거한다 (원본 불변).
+ *
+ * @param colors - 원본 색상 셋
+ * @param removeNames - 제거할 키 집합
+ * @returns 키 제거된 새 색상 셋
+ * @throws 없음
+ */
+const removeColorSetKeys = (
+  colors: CMYKColorSet | undefined,
+  removeNames: ReadonlySet<string>,
+): CMYKColorSet | undefined => {
+  if (!colors) return colors;
+  const next: CMYKColorSet = {};
+  for (const [key, value] of Object.entries(colors)) {
+    if (!removeNames.has(key)) next[key] = value;
+  }
+  return next;
+};
+
+/**
+ * Mixed Ink 성분 목록의 중복 채널을 병합한다 (이름 기준, Tint 합산 상한 100).
+ *
+ * @param components - 성분 목록
+ * @returns 중복 병합된 성분 목록
+ * @throws 없음
+ */
+const mergeMixedComponents = (components: MixedInkComponent[]): MixedInkComponent[] => {
+  const byName = new Map<string, MixedInkComponent>();
+  const order: string[] = [];
+  for (const comp of components) {
+    const existing = byName.get(comp.name);
+    if (existing) {
+      existing.tint = Math.min(100, existing.tint + comp.tint);
+      if (comp.type === "process") existing.type = "process";
+    } else {
+      byName.set(comp.name, { ...comp });
+      order.push(comp.name);
+    }
+  }
+  return order.map((name) => byName.get(name) as MixedInkComponent);
+};
+
+/**
+ * 프로세스 Base 스와치를 DeviceN 프로세스 채널 성분으로 분해한다.
+ *
+ * @param swatch - 프로세스 Base 스와치
+ * @param componentTint - 원 성분 Tint (0–100)
+ * @returns 4색 프로세스 성분 목록 (0 채널은 생략)
+ * @throws 없음
+ */
+const decomposeProcessSwatch = (
+  swatch: BaseColorSwatch,
+  componentTint: number,
+): MixedInkComponent[] => {
+  const channelTint = (channel: number, channelName: string): MixedInkComponent[] => {
+    const scaled = componentTint * (Math.max(0, Math.min(255, channel)) / 255);
+    return scaled > 0 ? [{ name: channelName, type: "process", tint: scaled }] : [];
+  };
+  return [
+    ...channelTint(swatch.cmyk.c, "Cyan"),
+    ...channelTint(swatch.cmyk.m, "Magenta"),
+    ...channelTint(swatch.cmyk.y, "Yellow"),
+    ...channelTint(swatch.cmyk.k, "Black"),
+  ];
+};
+
+/**
+ * 치환/병합 후 Mixed Ink의 프로세스 치환 채널을 정리하고, spot 성분이
+ * 없어진 Mixed Ink를 제거하며 해당 참조를 대상 색상으로 정리한다.
+ *
+ * @param doc - 변이 대상 문서 사본
+ * @param affectedMixedNames - 이번 연산으로 성분이 치환된 Mixed Ink 키 목록
+ * @param targetName - 치환 대상 색상 이름
+ * @returns 없음 (제자리 변이)
+ * @throws 없음
+ */
+const cleanupMixedInksAfterReplacement = (
+  doc: DocumentData,
+  affectedMixedNames: ReadonlySet<string>,
+  targetName: string,
+): void => {
+  const colors = doc.colors;
+  if (!colors) return;
+  const targetEntry = colors[targetName];
+  const targetNormalized = targetEntry !== undefined ? normalizeSwatchEntry(targetEntry) : undefined;
+  const targetIsProcess =
+    targetNormalized !== undefined
+      ? targetNormalized.kind === "base" && targetNormalized.colorType === "process"
+      : PDF_PROCESS_COLORANT_NAMES.has(targetName);
+
+  const degenerateKeys = new Set<string>();
+  for (const mixedKey of affectedMixedNames) {
+    const entry = colors[mixedKey];
+    if (!entry) continue;
+    const normalized = normalizeSwatchEntry(entry);
+    if (normalized.kind !== "mixed-ink") continue;
+
+    let components = normalized.components.map((comp) => ({ ...comp }));
+
+    if (targetIsProcess) {
+      const processed: MixedInkComponent[] = [];
+      for (const comp of components) {
+        if (comp.name !== targetName) {
+          processed.push(comp);
+          continue;
+        }
+        if (PDF_PROCESS_COLORANT_NAMES.has(targetName)) {
+          processed.push({ ...comp, type: "process" });
+        } else if (targetNormalized !== undefined && targetNormalized.kind === "base") {
+          const decomposed = decomposeProcessSwatch(targetNormalized, comp.tint);
+          if (decomposed.length > 0) processed.push(...decomposed);
+          else processed.push({ ...comp, type: "process" });
+        } else {
+          processed.push({ ...comp, type: "process" });
+        }
+      }
+      components = processed;
+    }
+
+    components = mergeMixedComponents(components);
+    const hasSpot =
+      components.some((comp) => comp.type === "spot" && colors[comp.name] !== undefined);
+
+    if (components.length === 0 || !hasSpot) {
+      degenerateKeys.add(mixedKey);
+      delete colors[mixedKey];
+      continue;
+    }
+    normalized.components = components;
+    (entry as MixedInkColorSwatch).components = components;
+  }
+
+  if (degenerateKeys.size > 0) {
+    const degenerateMapper: NameMapper = (name) =>
+      degenerateKeys.has(name) ? targetName : name;
+    const clone = structuredClone(doc);
+    visitDocumentColorSlots(clone, degenerateMapper);
+    Object.assign(doc, clone);
+  }
+};
+
+/**
+ * `sourceNames`에 속한 Mixed Ink 스와치 키 목록을 수집한다.
+ *
+ * @param doc - 문서 데이터
+ * @param sourceNames - 성분에서 치환될 색상 이름 집합
+ * @returns 영향을 받는 Mixed Ink 키 목록
+ * @throws 없음
+ */
+const collectAffectedMixedInkKeys = (
+  doc: DocumentData,
+  sourceNames: ReadonlySet<string>,
+): Set<string> => {
+  const affected = new Set<string>();
+  if (!doc.colors) return affected;
+  for (const [key, entry] of Object.entries(doc.colors)) {
+    const normalized = normalizeSwatchEntry(entry);
+    if (normalized.kind !== "mixed-ink") continue;
+    if (normalized.components.some((comp) => sourceNames.has(comp.name))) {
+      affected.add(key);
+    }
+  }
+  return affected;
+};
+
+/**
+ * 문서 내 스와치 이름을 변경한다 (스와치 키 + 모든 참조).
+ *
+ * @param doc - 원본 문서 (불변)
+ * @param from - 기존 스와치 이름
+ * @param to - 새 스와치 이름
+ * @returns 이름 변경된 새 문서
+ * @throws 없음
+ */
+export const renameColorInDocumentData = (
+  doc: DocumentData,
+  from: string,
+  to: string,
+): DocumentData => {
+  if (from === to) return structuredClone(doc);
+  const clone = structuredClone(doc);
+  if (clone.colors) {
+    const renamed = renameColorSetKey(clone.colors, from, to);
+    if (renamed) clone.colors = renamed;
+  }
+  const mapper: NameMapper = (name) => (name === from ? to : name);
+  visitDocumentColorSlots(clone, mapper);
+  return clone;
+};
+
+/**
+ * 스와치를 삭제하고 기존 참조를 `to`로 치환한다.
+ *
+ * `to`가 Process 스와치인 경우 `from`을 참조하던 Mixed Ink의 중복 채널을 병합하고
+ * spot 성분이 없어진 Mixed Ink는 유효성 정리로 제거한다.
+ *
+ * @param doc - 원본 문서 (불변)
+ * @param from - 삭제할 스와치 이름
+ * @param to - 치환 대상 스와치 이름
+ * @returns 치환된 새 문서
+ * @throws 없음
+ */
+export const replaceColorInDocumentData = (
+  doc: DocumentData,
+  from: string,
+  to: string,
+): DocumentData => {
+  if (from === to) return structuredClone(doc);
+  const clone = structuredClone(doc);
+  const affectedMixed = collectAffectedMixedInkKeys(clone, new Set([from]));
+  if (clone.colors) {
+    clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
+  }
+  visitDocumentColorSlots(clone, (name) => (name === from ? to : name));
+  cleanupMixedInksAfterReplacement(clone, affectedMixed, to);
+  return clone;
+};
+
+/**
+ * 여러 스와치를 하나의 대상 스와치로 병합한다 (참조 치환 + 소스 키 제거).
+ *
+ * @param doc - 원본 문서 (불변)
+ * @param sourceNames - 병합할 소스 스와치 이름 목록
+ * @param targetName - 병합 대상 스와치 이름
+ * @returns 병합된 새 문서
+ * @throws 없음
+ */
+export const mergeColorsInDocumentData = (
+  doc: DocumentData,
+  sourceNames: string[],
+  targetName: string,
+): DocumentData => {
+  const clone = structuredClone(doc);
+  const sourceSet = new Set(sourceNames.filter((name) => name !== targetName));
+  if (sourceSet.size === 0) return clone;
+
+  // 병합 전에 영향을 받는 Mixed Ink를 기록한다.
+  const affectedMixed = collectAffectedMixedInkKeys(clone, sourceSet);
+
+  if (clone.colors) {
+    const original = clone.colors;
+    let targetEntry: ColorSwatchEntry | undefined = original[targetName];
+    let targetInserted = targetEntry !== undefined;
+    if (targetEntry === undefined) {
+      for (const name of sourceSet) {
+        if (name in original) {
+          targetEntry = original[name];
+          break;
+        }
+      }
+    }
+    const next: CMYKColorSet = {};
+    for (const [key, value] of Object.entries(original)) {
+      if (key === targetName) {
+        next[key] = value;
+        targetInserted = true;
+        continue;
+      }
+      if (sourceSet.has(key)) {
+        if (!targetInserted && targetEntry !== undefined && value === targetEntry) {
+          next[targetName] = value;
+          targetInserted = true;
+        }
+        continue;
+      }
+      next[key] = value;
+    }
+    if (!targetInserted && targetEntry !== undefined) {
+      next[targetName] = targetEntry;
+    }
+    clone.colors = next;
+  }
+
+  visitDocumentColorSlots(clone, (name) => (sourceSet.has(name) ? targetName : name));
+  cleanupMixedInksAfterReplacement(clone, affectedMixed, targetName);
+  return clone;
+};
+
+/**
+ * 문서 내 스와치 이름 참조 총 개수를 센다.
+ *
+ * @param doc - 문서 데이터
+ * @param name - 스와치 이름
+ * @returns 참조 개수 (스타일 4필드·프레임·표·스와치 DAG·Mixed Ink Group·Ink Manager 포함)
+ * @throws 없음
+ */
+export const countSwatchReferences = (doc: DocumentData, name: string): number => {
+  let count = 0;
+  visitDocumentColorSlots(structuredClone(doc), (candidate) => {
+    if (candidate === name) count += 1;
+    return candidate;
+  });
+  return count;
+};
+
+/**
+ * 문서 내 이미지의 `placedSpotInks` 이름 집합을 수집한다.
+ *
+ * @param doc - 문서 데이터
+ * @returns 배치 이미지 별색 이름 집합
+ * @throws 없음
+ */
+const collectPlacedSpotInkNames = (doc: DocumentData): Set<string> => {
+  const names = new Set<string>();
+  visitDocumentColorSlots(structuredClone(doc), (name) => name, (image) => {
+    for (const info of image.placedSpotInks ?? []) {
+      if (typeof info.spotName === "string" && info.spotName !== "") names.add(info.spotName);
+    }
+  });
+  return names;
+};
+
+/**
+ * 사용되지 않는 스와치 키 목록을 반환한다.
+ *
+ * 시스템 예약 스와치 4종, `linkedExternal === true`이면서 배치된 이미지의
+ * `placedSpotInks`에 존재하는 스와치, Tint/Mixed Ink가 참조하는 부모는 제외한다.
+ *
+ * @param doc - 문서 데이터
+ * @returns 미사용 스와치 키 배열 (문서 `colors` 키 순서)
+ * @throws 없음
+ */
+export const findUnusedSwatches = (doc: DocumentData): string[] => {
+  const colors = doc.colors;
+  if (!colors) return [];
+  const used = new Set<string>();
+  visitDocumentColorSlots(structuredClone(doc), (name) => {
+    if (name !== "") used.add(name);
+    return name;
+  });
+  const placedSpotNames = collectPlacedSpotInkNames(doc);
+
+  return Object.keys(colors).filter((name) => {
+    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    if (used.has(name)) return false;
+    const raw = colors[name];
+    if (raw === undefined) return true;
+    const normalized = normalizeSwatchEntry(raw);
+    if (
+      normalized.kind === "base" &&
+      normalized.linkedExternal === true &&
+      (placedSpotNames.has(name) || (normalized.spotName !== undefined && placedSpotNames.has(normalized.spotName)))
+    ) {
+      return false;
+    }
+    return true;
+  });
+};
+
+/**
+ * 내부 스와치 참조(부모/성분)를 제외하고 문서가 정의하는 스와치 키를 반환한다.
+ *
+ * @param doc - 문서 데이터
+ * @returns `colors` 키 배열
+ * @throws 없음
+ */
+export const listDocumentSwatchKeys = (doc: DocumentData): string[] =>
+  doc.colors ? Object.keys(doc.colors) : [];
+
+/**
+ * 레거시 CMYK 엔트리 여부를 재노출하는 타입 가드 래퍼.
+ *
+ * @param entry - 스와치 엔트리
+ * @returns 레거시 CMYK 엔트리면 true
+ * @throws 없음
+ */
+export const isLegacySwatchEntry = (entry: ColorSwatchEntry): boolean => isLegacyCmykColor(entry);
+
+/**
+ * 색상 셋의 Tint/Mixed Ink 부모 키만 반환한다 (디버그/검증용).
+ *
+ * @param set - 문서 색상 셋
+ * @returns 참조된 부모/성분 키 집합
+ * @throws 없음
+ */
+export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): Set<string> => {
+  const refs = new Set<string>();
+  if (!set) return refs;
+  for (const entry of Object.values(set)) {
+    const normalized = normalizeSwatchEntry(entry);
+    if (normalized.kind === "tint") {
+      if (normalized.parentName !== "") refs.add(normalized.parentName);
+    } else if (normalized.kind === "mixed-ink") {
+      for (const comp of normalized.components) {
+        if (comp.name !== "") refs.add(comp.name);
+      }
+    }
+  }
+  return refs;
+};
+
+/**
+ * `colors` 맵을 `BaseColorSwatch`/`Tint`/`MixedInk` 정규화 사본으로 변환한다.
+ *
+ * @param set - 색상 셋
+ * @returns 정규화된 스와치 맵 (원본 불변)
+ * @throws 없음
+ */
+export const normalizeColorSetEntries = (
+  set: CMYKColorSet | undefined,
+): Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> => {
+  const result: Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> = {};
+  if (!set) return result;
+  for (const [key, entry] of Object.entries(set)) {
+    result[key] = normalizeSwatchEntry(entry);
+  }
+  return result;
+};

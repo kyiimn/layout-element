@@ -104,6 +104,10 @@ export type FrameLineStyle = {
   strokeWidth?: number;
   /** 선 색상 (`ColorRegistry` CMYK 키, 기본값 `'black'`) */
   strokeColor?: string;
+  /** 선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  strokeTint?: number;
+  /** 선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  strokeOverprint?: boolean;
   /** 선 모양 (기본값 `'solid'`) */
   strokeStyle?: LineStrokeStyle;
   /** 선 끝 처리 (기본값 `'butt'`) */
@@ -257,6 +261,12 @@ export type FrameData = {
    */
   backgroundColor?: string;
 
+  /** 배경색 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  backgroundTint?: number;
+
+  /** 배경색 오버프린트 지정 (기본 false, omit-when-default). */
+  backgroundOverprint?: boolean;
+
   /**
    * 배경색 투명도. CSS `opacity`와 동일한 0~1 범위.
    *
@@ -297,6 +307,12 @@ export type FrameData = {
    * 기본 색상 hex로 폴백된다.
    */
   borderColor?: string;
+
+  /** 테두리 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  borderTint?: number;
+
+  /** 테두리 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  borderOverprint?: boolean;
 
   /** 테두리 스타일. 기본값: `'solid'` */
   borderStyle?: FrameBorderStyle;

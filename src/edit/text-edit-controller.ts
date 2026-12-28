@@ -3384,8 +3384,20 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (inlineStyle.fontStyle !== undefined) {
       span.style.fontStyle = inlineStyle.fontStyle;
     }
-    if (inlineStyle.color) {
-      span.style.color = ColorRegistry.getInstance().getCSSColor(inlineStyle.color);
+    const effective = model?.effectiveTextStyle;
+    const hasColorOverride =
+      inlineStyle.color !== undefined ||
+      inlineStyle.colorTint !== undefined ||
+      inlineStyle.colorOverprint !== undefined;
+    if (hasColorOverride) {
+      const colorName = inlineStyle.color ?? effective?.color ?? "";
+      const colorTint = inlineStyle.colorTint ?? effective?.colorTint;
+      const colorOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
+      span.style.color = colorName !== ""
+        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
+        : "";
+      if (colorOverprint === true) span.setAttribute("data-overprint", "true");
+      else span.removeAttribute("data-overprint");
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {
       span.style.fontSize = `${inlineStyle.fontSize}mm`;
@@ -3430,7 +3442,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
-    const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; y: number }> = [
+    const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; colorTint: number; colorOverprint?: boolean; y: number }> = [
       {
         kind: 'underline',
         // 조합 경로(forceUnderline=true)는 IME 피드백 마커로 런 설정과 무관하게
@@ -3440,17 +3452,21 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         // 엔진 _computeDecorations와 동일 폴백 체인 (런 장식색상 → 문단 장식색상 →
         // 런 글자색상 → 문단 글자색상). firstNonEmpty 단일 소스 — ''도 "값 없음"으로 skip.
         colorName: firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color),
+        colorTint: inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100,
+        colorOverprint: inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint,
         y: lineMaxFontSize - thickness,
       },
       {
         kind: 'breakline',
         on: (inlineStyle?.breakline ?? eff.breakline) === true,
         colorName: firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color),
+        colorTint: inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100,
+        colorOverprint: inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint,
         y: lineMaxFontSize / 2 - thickness / 2,
       },
     ];
 
-    for (const { kind, on, colorName, y } of kinds) {
+    for (const { kind, on, colorName, colorTint, colorOverprint, y } of kinds) {
       const decoKey = `opt-${kind}`;
       const existing = span.querySelector<HTMLDivElement>(`& > div[data-deco-key="${decoKey}"]`);
       if (!on) {
@@ -3458,7 +3474,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         continue;
       }
       const cssColor = colorName !== undefined && colorName !== ''
-        ? ColorRegistry.getInstance().getCSSColor(colorName)
+        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
         : '';
       let decoEl = existing;
       if (!decoEl) {
@@ -3472,6 +3488,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
+      if (colorOverprint === true) decoEl.setAttribute('data-overprint', 'true');
+      else decoEl.removeAttribute('data-overprint');
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;
       if (decoEl.style.backgroundColor !== cssColor) decoEl.style.backgroundColor = cssColor;

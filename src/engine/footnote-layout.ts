@@ -1345,6 +1345,8 @@ export type FootnoteGlyphRect = {
   widthMm: number;
   heightMm: number;
   colorName: string;
+  colorTint?: number;
+  colorOverprint?: boolean;
 };
 
 export type FootnoteGlyph = {
@@ -1422,6 +1424,8 @@ export type FootnoteGlyphArea = {
     weightMm: number;
     style: NoteRuleOptions["style"];
     colorName: string;
+    tint?: number;
+    overprint?: boolean;
   } | null;
   blocks: FootnoteGlyphBlock[];
 };
@@ -1474,6 +1478,8 @@ const collectFootnoteGlyphAreasCore = (
           weightMm: fnArea.rule.weightMm,
           style: fnArea.rule.style,
           colorName: fnArea.rule.color,
+          ...(fnArea.rule.tint !== undefined && { tint: fnArea.rule.tint }),
+          ...(fnArea.rule.overprint !== undefined && { overprint: fnArea.rule.overprint }),
         }
       : null;
     const blocks: FootnoteGlyphBlock[] = [];
@@ -1535,6 +1541,8 @@ const collectFootnoteGlyphAreasCore = (
               widthMm: deco.width,
               heightMm: deco.height,
               colorName: deco.colorName ?? "",
+              ...(deco.colorTint !== undefined && { colorTint: deco.colorTint }),
+              ...(deco.colorOverprint !== undefined && { colorOverprint: deco.colorOverprint }),
             });
           }
           displayAcc += part.content.length;

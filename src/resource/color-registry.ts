@@ -1,5 +1,6 @@
-import { CMYKColor, CMYKColorSet, ColorMap } from "@/types";
-import { cmykToRgb, opacityToHex, rgbToHex } from "@/engine/color-conversion";
+import { CMYKColorSet, ColorMap, BaseColorSwatch, TintColorSwatch, MixedInkColorSwatch, PrintColorSpec, PrintColorSpecOptions } from "@/types";
+import { cmykToRgb, opacityToHex } from "@/engine/color-conversion";
+import { ColorResolver } from "@/engine/color-resolver";
 import { createLogger } from "@/utils/logger";
 
 const logger = createLogger("ColorRegistry");
@@ -23,13 +24,13 @@ const logger = createLogger("ColorRegistry");
 export type ColorLoaderFn = () => Promise<CMYKColorSet>;
 
 /**
- * CMYK 색상 로드 및 RGB 변환을 관리하는 싱글턴 레지스트리.
+ * CMYK/별색 색상 로드 및 해석을 관리하는 싱글턴 레지스트리.
  *
  * `color.json`에서 `CMYKColorSet`을 로드하여 내부에 보관하고,
- * `getCSSColor(name)` 호출 시 해당 색상을 CMYK → RGB → `#RRGGBB` hex로
- * 변환하여 반환한다. 스타일시트에 CSS 변수를 주입하지 않는다.
+ * `getCSSColor(name, tint?)` 호출 시 단일 색상 해석 엔진(`ColorResolver`)으로
+ * 화면용 CSS 색상을 반환한다. 스타일시트에 CSS 변수를 주입하지 않는다.
  *
- * 컴포넌트에서 `backgroundColor: "red"`처럼 등록된 CMYK 이름을 사용하면
+ * 컴포넌트에서 `backgroundColor: "red"`처럼 등록된 색상 이름을 사용하면
  * `getCSSColor()`가 반환한 hex 문자열로 렌더링된다.
  *
  * `registerLoader()`로 커스텀 로더를 등록하면 기본 `fetch('color.json')` 대신
@@ -39,21 +40,7 @@ export class ColorRegistry {
   private static _instance?: ColorRegistry;
   private static _customLoader?: ColorLoaderFn;
 
-  private _colorSet: CMYKColorSet = {};
-  /**
-   * 기본 색상 (K100 검정).
-   *
-   * `init()` 호출 전/후 관계없이 항상 `{ c: 0, m: 0, y: 0, k: 255 }`(K100 검정)이다.
-   * `getCSSColor()`에서 등록되지 않은 색상 이름을 조회할 때 폴백으로 사용된다.
-   *
-   * **주의**: `'default'`라는 색상 이름으로 등록하거나 조회하는 것은 금지된다.
-   * `get('default')`는 `Error`를 throw한다. 외부 코드는 명시적인 색상 이름을
-   * 사용해야 하며, 등록되지 않은 이름에 대한 폴백 동작만 `_defaultColor`에
-   * 의존한다.
-   */
-  private _defaultColor: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
-
-  private _ready: boolean = false;
+  private _resolver = new ColorResolver();
 
   private constructor() {
   }
@@ -65,6 +52,7 @@ export class ColorRegistry {
    * 이미 초기화된 인스턴스가 있어도 새 로더가 다음 `init()` 호출부터 적용된다.
    *
    * @param loader - `CMYKColorSet`를 반환하는 비동기 함수
+   * @returns 없음
    *
    * @example
    * ```ts
@@ -82,6 +70,8 @@ export class ColorRegistry {
 
   /**
    * 등록된 커스텀 로더를 제거하고 기본 로더로 되돌린다.
+   *
+   * @returns 없음
    */
   public static resetLoader(): void {
     ColorRegistry._customLoader = undefined;
@@ -112,12 +102,17 @@ export class ColorRegistry {
     return this._instance;
   }
 
+  /**
+   * 색상 셋으로 초기화한다 (비동기 로더 지원).
+   *
+   * @param colorSet - 스와치 색상 셋 (생략 시 로더/fetch 사용)
+   * @returns 초기화된 colorMap
+   * @throws {Error} 로드 실패 시
+   */
   public async init(colorSet?: CMYKColorSet) {
     try {
       colorSet ??= await this._loadServer();
-      this._colorSet = colorSet;
-
-      this._ready = true;
+      this._resolver.init(colorSet);
 
       return this.colorMap;
     } catch (e) {
@@ -130,37 +125,54 @@ export class ColorRegistry {
    * CSS 색상 문자열 반환.
    *
    * 등록된 색상 이름이면 해당 색상의 `#RRGGBB` hex 문자열을 반환한다.
-   * 등록되지 않은 이름(또는 CSS 색상 문자열)은 기본 색상(`_defaultColor`,
-   * K100 검정)의 hex로 폴백된다.
+   * `[None]`은 `'transparent'`, `[Paper]`는 `#FFFFFF`다. `tint`를 지정하면
+   * 불투명 망점 Tint를 적용한다. 등록되지 않은 이름은 기본 색상(K100 검정)의
+   * hex로 폴백된다.
    *
    * **`'default'` 이름은 사용 금지**: `getCSSColor('default')`는 `Error`를
    * throw한다. 외부 코드는 명시적인 색상 이름을 사용해야 한다.
    *
-   * 반환값이 hex 문자열이므로, `getOpacityHex()`로 생성한 2자리 alpha hex를
-   * 뒤에 결합하여 `#RRGGBBAA` 형태의 투명도 포함 색상을 만들 수 있다.
-   *
-   * @param name CMYK 색상 이름. `'default'`는 금지.
-   * @returns `#RRGGBB` hex 문자열. 등록되지 않은 이름은 기본 색상(K100 검정) hex.
-   * @throws {Error} `name`이 `'default'`인 경우.
-   *
-   * @example
-   * ```ts
-   * const bg = registry.getCSSColor('red');
-   * // → '#FF0000'
-   *
-   * // 투명도 결합
-   * const bg50 = registry.getCSSColor('red') + registry.getOpacityHex(0.5);
-   * // → '#FF000080'
-   * ```
+   * @param name - 색상 이름. `'default'`는 금지.
+   * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
+   * @returns `#RRGGBB` hex 문자열 또는 `'transparent'`.
+   * @throws {Error} 초기화 전 호출 시, 또는 `name`이 `'default'`인 경우.
    */
-  public getCSSColor(name: string) {
-    if (!this.ready) throw new Error('color map is not ready');
-    if (name === 'default') {
-      throw new Error("ColorRegistry.getCSSColor: 'default' is a reserved name and cannot be used as a color name");
-    }
-    return Object.keys(this._colorSet).includes(name)
-      ? rgbToHex(cmykToRgb(this._colorSet[name]))
-      : rgbToHex(cmykToRgb(this._defaultColor));
+  public getCSSColor(name: string, tint?: number): string {
+    return this._resolver.getCSSColor(name, tint);
+  }
+
+  /**
+   * 색상 이름을 출력용 `PrintColorSpec`으로 해석한다.
+   *
+   * @param name - 색상 이름. `'default'`는 금지.
+   * @param options - Tint/Overprint/텍스트·선 여부/Ink Manager 옵션
+   * @returns PrintColorSpec
+   * @throws {Error} 초기화 전 호출 시, 또는 `name`이 `'default'`인 경우.
+   */
+  public getPrintColorSpec(name: string, options?: PrintColorSpecOptions): PrintColorSpec {
+    return this._resolver.getPrintColorSpec(name, options);
+  }
+
+  /**
+   * 색상 이름이 별색(Spot) 계열인지 판정한다.
+   *
+   * @param name - 색상 이름
+   * @returns 별색이면 true
+   * @throws {Error} 초기화 전 호출 시, 또는 `name`이 `'default'`인 경우.
+   */
+  public isSpot(name: string): boolean {
+    return this._resolver.isSpot(name);
+  }
+
+  /**
+   * 색상 이름의 정규화 스와치 엔트리를 반환한다.
+   *
+   * @param name - 색상 이름
+   * @returns 정규화 스와치 또는 undefined
+   * @throws {Error} 초기화 전 호출 시, 또는 `name`이 `'default'`인 경우.
+   */
+  public getSwatch(name: string): BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch | undefined {
+    return this._resolver.getSwatch(name);
   }
 
   /**
@@ -170,7 +182,7 @@ export class ColorRegistry {
    * hex 2자리로 변환한다. `getCSSColor()`가 반환한 `#RRGGBB` hex 뒤에 결합하여
    * `#RRGGBBAA` 형태의 8자리 hex 색상을 만드는 데 사용한다.
    *
-   * @param opacity 0~1 범위의 투명도. 범위를 벗어나면 clamp 처리된다.
+   * @param opacity - 0~1 범위의 투명도. 범위를 벗어나면 clamp 처리된다.
    * @returns 2자리 hex alpha 문자열 (`00`~`FF`)
    *
    * @example
@@ -178,7 +190,6 @@ export class ColorRegistry {
    * registry.getOpacityHex(0);   // → '00'
    * registry.getOpacityHex(0.5);  // → '80'
    * registry.getOpacityHex(1);   // → 'FF'
-   * registry.getOpacityHex(0.3);// → '4D'
    * ```
    */
   public getOpacityHex(opacity: number) {
@@ -188,38 +199,49 @@ export class ColorRegistry {
   /**
    * CMYK 색상값 반환.
    *
-   * 등록된 색상 이름이면 해당 `CMYKColor`를 반환하고,
-   * 등록되지 않은 이름이면 `_defaultColor`(K100 검정)를 폴백으로 반환한다.
+   * 등록된 색상 이름이면 레거시·Base·Tint·MixedInk 모두 유효한 `CMYKColor`를
+   * 반환하고, 등록되지 않은 이름이면 K100 검정을 폴백으로 반환한다.
    *
    * **`'default'` 이름은 사용 금지**: `get('default')`는 `Error`를 throw한다.
    *
-   * @param name 색상 이름. `'default'`는 금지.
+   * @param name - 색상 이름. `'default'`는 금지.
    * @returns 해당 색상의 CMYK 값 또는 등록되지 않은 이름은 K100 검정.
-   * @throws {Error} `name`이 `'default'`인 경우.
+   * @throws {Error} 초기화 전 호출 시, 또는 `name`이 `'default'`인 경우.
    */
   public get(name: string) {
-    if (!this.ready) throw new Error('color map is not ready');
-    if (name === 'default') {
-      throw new Error("ColorRegistry.get: 'default' is a reserved name and cannot be used as a color name");
-    }
-    return this._colorSet[name] || this._defaultColor;
+    return this._resolver.get(name);
   }
 
   /** RGB-CMYK 색상 쌍 배열 반환 */
   get colorMap(): ColorMap[] {
     if (!this.ready) throw new Error('color map is not ready');
-    return [...Object.keys(this._colorSet).map(cmyk => ({
-      rgb: cmykToRgb(this._colorSet[cmyk]),
-      cmyk: this._colorSet[cmyk],
-    })),
-    {
-      rgb: cmykToRgb(this._defaultColor),
-      cmyk: this._defaultColor,
-    }];
+    const entries: ColorMap[] = this._resolver.keys().map((key) => {
+      const cmyk = this._resolver.get(key);
+      const raw = this._resolver.rawEntry(key);
+      if (raw !== undefined && typeof raw === "object" && !("kind" in raw)) {
+        return { rgb: cmykToRgb(cmyk), cmyk };
+      }
+      const hex = this._resolver.getCSSColor(key);
+      const parsedHex = /^#[0-9A-F]{6}$/i.test(hex) ? hex : null;
+      if (parsedHex === null) {
+        return { rgb: cmykToRgb(cmyk), cmyk };
+      }
+      const value = parseInt(parsedHex.slice(1), 16);
+      return {
+        rgb: { r: (value >> 16) & 0xff, g: (value >> 8) & 0xff, b: value & 0xff },
+        cmyk,
+      };
+    });
+    const defaultCmyk = this._resolver.defaultColor;
+    entries.push({
+      rgb: cmykToRgb(defaultCmyk),
+      cmyk: defaultCmyk,
+    });
+    return entries;
   }
 
   /** 초기화 완료 여부 */
   get ready() {
-    return this._ready;
+    return this._resolver.ready;
   }
 }

@@ -1,8 +1,8 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import type { TextWrapMode, ImageObjectFit } from "@/types";
-import type { ImageData, PrintPostData } from "@/types";
-import type { ResolvedCornerRadii } from "@/types";
-import type { ImageEngineData, MmRect, TextWrapResult, AbsRect } from "./types";
+import type { ImageData, PrintPostData, PrintColorSpec } from "@/types";
+import type { ResolvedCornerRadii, RGBColor } from "@/types";
+import type { ImageEngineData, MmRect, TextWrapResult, AbsRect, ColorRegistryEngine, InkManagerConfig } from "./types";
 import { createDirtyError } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import {
@@ -21,6 +21,48 @@ export type RgbaData = {
   data: Uint8Array;
   width: number;
   height: number;
+};
+
+/**
+ * 그레이스케일/1비트 이미지 RGBA 픽셀을 별색으로 착색한다:
+ * `pixelOut = lerp(white, spotRgb, (1 - gray) * tint/100)` (알파는 보존).
+ *
+ * 투명 픽셀(alpha === 0)은 변경하지 않으며, 원본 입력을 변이하지 않고
+ * 새 버퍼를 반환한다.
+ *
+ * @param rgba - 원본 RGBA 픽셀 버퍼
+ * @param spotRgb - 별색 대표 RGB (0–255)
+ * @param tintPct - 0–100 Tint
+ * @returns 착색된 RGBA 픽셀 버퍼
+ * @throws 없음
+ */
+export const colorizeGrayscalePixels = (
+  rgba: Uint8Array,
+  spotRgb: RGBColor,
+  tintPct: number,
+): Uint8Array => {
+  const out = new Uint8Array(rgba.length);
+  const tint = Number.isFinite(tintPct) ? Math.max(0, Math.min(100, tintPct)) / 100 : 1;
+  const spotR = Math.max(0, Math.min(255, spotRgb.r));
+  const spotG = Math.max(0, Math.min(255, spotRgb.g));
+  const spotB = Math.max(0, Math.min(255, spotRgb.b));
+  for (let i = 0; i < rgba.length; i += 4) {
+    const alpha = rgba[i + 3] ?? 0;
+    if (alpha === 0) {
+      out[i] = 0;
+      out[i + 1] = 0;
+      out[i + 2] = 0;
+      out[i + 3] = 0;
+      continue;
+    }
+    const gray = ((rgba[i] ?? 0) * 0.299 + (rgba[i + 1] ?? 0) * 0.587 + (rgba[i + 2] ?? 0) * 0.114) / 255;
+    const factor = (1 - gray) * tint;
+    out[i] = Math.round(255 - (255 - spotR) * factor);
+    out[i + 1] = Math.round(255 - (255 - spotG) * factor);
+    out[i + 2] = Math.round(255 - (255 - spotB) * factor);
+    out[i + 3] = alpha;
+  }
+  return out;
 };
 
 /**
@@ -673,6 +715,12 @@ export class ImageEngine {
       ...(this._data.flipX ? { flipX: true } : {}),
       ...(this._data.flipY ? { flipY: true } : {}),
       ...(this._data.rotation !== undefined && this._data.rotation !== 0 ? { rotation: this._data.rotation } : {}),
+      ...(this._data.colorizeColor !== undefined ? { colorizeColor: this._data.colorizeColor } : {}),
+      ...(this._data.colorizeTint !== undefined && this._data.colorizeTint !== 100 ? { colorizeTint: this._data.colorizeTint } : {}),
+      ...(this._data.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(this._data.placedSpotInks !== undefined && this._data.placedSpotInks.length > 0
+        ? { placedSpotInks: this._data.placedSpotInks }
+        : {}),
     };
   }
 
@@ -693,6 +741,7 @@ export class ImageEngine {
     absRect: AbsRect,
     clipBorderRadius?: ResolvedCornerRadii,
     clipShape?: 'ellipse',
+    resources?: { colorRegistry?: ColorRegistryEngine; inkManager?: InkManagerConfig },
   ): PrintPostData[] {
     const display = this.displayRect;
     const x = display.absLeft - absRect.absLeft;
@@ -708,6 +757,19 @@ export class ImageEngine {
       width: width,
       height: height,
     };
+
+    const colorizeColorSpec: PrintColorSpec | undefined =
+      data.colorizeColor !== undefined && resources?.colorRegistry !== undefined
+        ? resources.colorRegistry.getPrintColorSpec(data.colorizeColor, {
+            ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
+            ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
+            isTextOrLine: false,
+            ...(resources.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
+          })
+        : undefined;
+    const placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
+      ? { placedSpotInks: data.placedSpotInks }
+      : {};
 
     // omit-when-zero/undefined: 클리핑 반경/타원 shape가 존재할 때만 키를 방출한다.
     // shape(타원)이 cornerRadii보다 우선한다 (상호 배타).
@@ -735,6 +797,8 @@ export class ImageEngine {
         },
         rotation: effectiveRotationDeg(t),
         ...clipEntry,
+        ...(colorizeColorSpec !== undefined ? { colorizeColorSpec } : {}),
+        ...placedSpotInks,
       }];
     }
 
@@ -747,19 +811,38 @@ export class ImageEngine {
         height: absRect.absHeight,
       },
       ...clipEntry,
+      ...(colorizeColorSpec !== undefined ? { colorizeColorSpec } : {}),
+      ...placedSpotInks,
     }];
   }
 }
 
 const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
-  const { flipX: rawFx, flipY: rawFy, rotation: rawRot, ...rest } = d;
+  const {
+    flipX: rawFx,
+    flipY: rawFy,
+    rotation: rawRot,
+    colorizeTint: rawColorizeTint,
+    colorizeOverprint: rawColorizeOverprint,
+    placedSpotInks: rawPlacedSpotInks,
+    ...rest
+  } = d;
   const fx = normalizeImageFlip(rawFx);
   const fy = normalizeImageFlip(rawFy);
   const rot = normalizeImageRotation(rawRot);
+  const colorizeTint =
+    typeof rawColorizeTint === "number" && Number.isFinite(rawColorizeTint)
+      ? Math.max(0, Math.min(100, rawColorizeTint))
+      : undefined;
   return {
     ...rest,
     ...(fx !== undefined ? { flipX: fx } : {}),
     ...(fy !== undefined ? { flipY: fy } : {}),
     ...(rot !== undefined ? { rotation: rot } : {}),
+    ...(colorizeTint !== undefined && colorizeTint !== 100 ? { colorizeTint } : {}),
+    ...(rawColorizeOverprint === true ? { colorizeOverprint: true } : {}),
+    ...(rawPlacedSpotInks !== undefined && rawPlacedSpotInks.length > 0
+      ? { placedSpotInks: rawPlacedSpotInks }
+      : {}),
   };
 };

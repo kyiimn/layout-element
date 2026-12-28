@@ -76,9 +76,9 @@ const TOKENS = [
   /\bKeyboardEvent\b/,
   /\bPointerEvent\b/,
   /\b_rawData\b/,
-  // `.items`(DOM 요소 속성 접근)만 감지한다 — `[...items]` 스프레드 문법은
-  // 앞에 또 다른 `.`이 있으므로 음수 룩비하인드로 제외해 오탐을 막는다.
-  /(?<!\.)\.items\b/,
+  // `.items`(DOM 요소 속성 접근)만 감지한다 — `[...items]` 스프레드 문법과
+  // 옵셔널 체이닝 `?.items`(데이터 프로퍼티 접근)은 음수 룩비하인드로 제외한다.
+  /(?<![.?])\.items\b/,
   /\bnew\s+Image\b/,
 ];
 

@@ -18,8 +18,10 @@ import type {
   DocumentData,
   EndnoteOptions,
   FootnoteOptions,
+  InkManagerConfig,
   ListDefinition,
   MasterPageData,
+  MixedInkGroupDef,
   NamedStyleDefinition,
   NamedStyles,
   TocStyleDefinition,
@@ -239,6 +241,54 @@ const planColors = (
   return { events, next: Object.keys(next).length > 0 ? next : undefined };
 };
 
+const planMixedInkGroups = (
+  source: MixedInkGroupDef[] | undefined,
+  target: MixedInkGroupDef[] | undefined,
+  options: BookSyncOptions,
+): BookSyncPlanOutcome<MixedInkGroupDef[]> => {
+  if (options.colors === false || !source || source.length === 0) {
+    return { events: [], next: target };
+  }
+  const events: BookSyncPlanEvent[] = [];
+  const next: MixedInkGroupDef[] = target ? target.map((g) => clone(g)) : [];
+  for (const sourceGroup of source) {
+    const key = `mixedInkGroup:${sourceGroup.id}`;
+    const idx = next.findIndex((g) => g.id === sourceGroup.id);
+    const incoming = clone(sourceGroup);
+    if (idx < 0) {
+      next.push(incoming);
+      events.push({ category: "colors", kind: "added", key });
+      continue;
+    }
+    const existing = next[idx];
+    if (existing !== undefined && areStructuredValuesEqual(existing, incoming)) {
+      events.push({ category: "colors", kind: "unchanged", key });
+    } else {
+      next[idx] = incoming;
+      events.push({ category: "colors", kind: "updated", key });
+    }
+  }
+  return { events, next: next.length > 0 ? next : undefined };
+};
+
+const planInkManager = (
+  source: InkManagerConfig | undefined,
+  target: InkManagerConfig | undefined,
+  options: BookSyncOptions,
+): BookSyncPlanOutcome<InkManagerConfig> => {
+  if (options.colors === false || source === undefined) {
+    return { events: [], next: target };
+  }
+  const key = "inkManager";
+  if (target === undefined) {
+    return { events: [{ category: "colors", kind: "added", key }], next: clone(source) };
+  }
+  if (areStructuredValuesEqual(target, source)) {
+    return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
+  }
+  return { events: [{ category: "colors", kind: "updated", key }], next: clone(source) };
+};
+
 const masterMatchKey = (master: MasterPageData): string =>
   master.prefix && master.prefix.length > 0 ? master.prefix : master.name;
 
@@ -445,6 +495,18 @@ export const synchronizeBookDocument = (
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
 
+  const mixedInkGroups = recordOutcome(
+    planMixedInkGroups(source.mixedInkGroups, working.mixedInkGroups, options),
+  );
+  if (mixedInkGroups !== undefined) working.mixedInkGroups = mixedInkGroups;
+  else delete working.mixedInkGroups;
+
+  const inkManager = recordOutcome(
+    planInkManager(source.inkManager, working.inkManager, options),
+  );
+  if (inkManager !== undefined) working.inkManager = inkManager;
+  else delete working.inkManager;
+
   const masters = recordOutcome(
     planMasters(source.masters, working.masters, options),
   );
@@ -573,6 +635,8 @@ const planDocumentSyncEvents = (
 ): BookSyncPlanEvent[] => [
   ...planNamedStyles(source.styles, target.styles, options).events,
   ...planColors(source.colors, target.colors, options).events,
+  ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options).events,
+  ...planInkManager(source.inkManager, target.inkManager, options).events,
   ...planMasters(source.masters, target.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(
     source.tocStyles,

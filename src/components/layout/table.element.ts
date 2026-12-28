@@ -606,7 +606,7 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      const cssColor = colorRegistry.getCSSColor(seg.color);
+      const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
       const widthPx = Math.ceil(seg.width * ppm);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
@@ -622,7 +622,7 @@ export class LayoutTableElement extends HTMLElement {
           cy = seg.y * ppm;
         }
         const x1 = seg.x * ppm;
-        lines.push(createSvgLine({
+        const lineEl = createSvgLine({
           x1,
           y1: cy,
           x2: x1 + lengthPx,
@@ -631,7 +631,9 @@ export class LayoutTableElement extends HTMLElement {
           strokeWidth: widthPx,
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
-        }));
+        });
+        if (seg.overprint === true) lineEl.setAttribute('data-overprint', 'true');
+        lines.push(lineEl);
       } else {
         let cx: number;
         if (seg.lineIndex === 0) {
@@ -642,7 +644,7 @@ export class LayoutTableElement extends HTMLElement {
           cx = seg.x * ppm;
         }
         const y1 = seg.y * ppm;
-        lines.push(createSvgLine({
+        const lineEl = createSvgLine({
           x1: cx,
           y1,
           x2: cx,
@@ -651,7 +653,9 @@ export class LayoutTableElement extends HTMLElement {
           strokeWidth: widthPx,
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
-        }));
+        });
+        if (seg.overprint === true) lineEl.setAttribute('data-overprint', 'true');
+        lines.push(lineEl);
       }
     }
 

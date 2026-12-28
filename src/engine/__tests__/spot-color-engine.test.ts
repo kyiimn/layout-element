@@ -1,0 +1,765 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  CMYKColorSet,
+  DocumentData,
+  FrameData,
+  PageData,
+  PrintColorSpec,
+} from "@/types";
+import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
+import { ColorRegistryEngineImpl } from "../color-registry-engine";
+import { DocumentEngine } from "../document-engine";
+import { PageEngine } from "../page-engine";
+import { FontLoaderEngineImpl } from "../font-loader-engine";
+import { normalizeDocumentData } from "../document-normalize";
+import type { TextFrameEngine } from "../text-frame-engine";
+import type { FrameEngine } from "../frame-engine";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FONT_BASE64 = readFileSync(
+  resolve(__dirname, "../../../examples/fonts/KMIBMyoungjo.ttf"),
+).toString("base64");
+
+const ppm = 96 / 25.4;
+
+const baseColors = (): CMYKColorSet => ({
+  SpotA: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 255, y: 255, k: 0 },
+    spotName: "PANTONE 185 C",
+  },
+  SpotB: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "lab",
+    lab: { l: 55, a: 70, b: 60 },
+    cmyk: { c: 0, m: 160, y: 190, k: 0 },
+    spotName: "SpotB Lab",
+    inkType: "transparent",
+    solidity: 0.65,
+  },
+  ProcessRed: { c: 255, m: 0, y: 0, k: 0 },
+});
+
+const makePage = (children: FrameData[], extra: Partial<PageData> = {}): PageData => ({
+  id: "p1",
+  pageNumber: 1,
+  width: 210,
+  height: 297,
+  columns: 4,
+  gap: 4,
+  paragraphStyle: { lineGap: 1.25 },
+  textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+  children,
+  ...extra,
+});
+
+const makeDoc = (children: FrameData[], extra: Partial<DocumentData> = {}): DocumentData => ({
+  id: "doc-1",
+  width: 210,
+  height: 297,
+  columns: 4,
+  gap: 4,
+  paragraphStyle: { lineGap: 1.25 },
+  textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+  colors: baseColors(),
+  pages: [makePage(children)],
+  ...extra,
+});
+
+const buildDocument = async (doc: DocumentData): Promise<DocumentEngine> => {
+  const fonts = FontLoaderEngineImpl.create();
+  await fonts.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+  const colors = ColorRegistryEngineImpl.create();
+  colors.init(doc.colors ?? {});
+  const docEngine = DocumentEngine.create(doc, fonts, colors, ppm);
+  const pageEngines = (doc.pages ?? []).map((page) => {
+    const pe = PageEngine.create(page, fonts, colors, ppm);
+    pe.layout(page.children ?? []);
+    return pe;
+  });
+  docEngine.adoptPageEngines(pageEngines);
+  docEngine.layout();
+  return docEngine;
+};
+
+const framePrint = (
+  docEngine: DocumentEngine,
+  id: string,
+) => docEngine.pageEngines[0]?.printPostData.find((item) => item.data.id === id);
+
+describe("spot color engine wiring", () => {
+  it("resolves 7-layer style tint/overprint inheritance into print colorSpec", async () => {
+    const doc = makeDoc(
+      [
+        {
+          type: "frame",
+          id: "f-style",
+          position: "absolute",
+          left: 10,
+          top: 10,
+          width: 80,
+          height: 40,
+          children: {
+            type: "text-frame",
+            id: "tf-style",
+            styleName: "SpotParagraph",
+            content: [
+              { content: "A", textInlineStyle: { colorOverprint: true } },
+              { content: "B", textInlineStyle: { colorTint: 25, colorOverprint: false } },
+            ],
+            column: [80],
+            gap: [],
+          },
+        },
+      ],
+      {
+        styles: [
+          {
+            name: "SpotParagraph",
+            textStyle: { color: "SpotA", colorTint: 60 },
+          },
+        ],
+      },
+    );
+    const docEngine = await buildDocument(doc);
+    const tfEngine = docEngine.pageEngines[0]?.collectVisibleTextFrameEngines()[0];
+    if (!tfEngine) throw new Error("text frame engine missing");
+    tfEngine.layoutText();
+
+    const styleA = tfEngine.getEffectiveStyleAt(0);
+    expect(styleA.colorTint).toBe(60);
+    expect(styleA.colorOverprint).toBe(true);
+
+    const post = framePrint(docEngine, "tf-style");
+    const charA = post?.chars?.find((c) => c.char === "A");
+    const charB = post?.chars?.find((c) => c.char === "B");
+    expect(charA?.colorSpec).toEqual({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 60,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+    expect(charB?.colorSpec).toEqual({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 25,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: false,
+    });
+  });
+
+  it("invalidates incremental style/deco caches after same-name Lab change via refreshStyleResources", async () => {
+    const doc = makeDoc([
+      {
+        type: "frame",
+        id: "f-lab",
+        position: "absolute",
+        left: 10,
+        top: 10,
+        width: 100,
+        height: 40,
+        children: {
+          type: "text-frame",
+          id: "tf-lab",
+          content: "AB",
+          column: [100],
+          gap: [],
+          textStyle: {
+            color: "SpotB",
+            colorTint: 50,
+            underline: true,
+            underlineColor: "SpotB",
+            underlineColorTint: 70,
+            underlineColorOverprint: true,
+          },
+        },
+      },
+    ]);
+    const fonts = FontLoaderEngineImpl.create();
+    await fonts.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+    const colors = ColorRegistryEngineImpl.create();
+    colors.init(doc.colors ?? {});
+    const docEngine = DocumentEngine.create(doc, fonts, colors, ppm);
+    const pe = PageEngine.create(doc.pages![0]!, fonts, colors, ppm);
+    pe.layout(doc.pages![0]!.children ?? []);
+    docEngine.adoptPageEngines([pe]);
+    docEngine.layout();
+
+    const tfEngine = pe.collectVisibleTextFrameEngines()[0];
+    if (!tfEngine) throw new Error("text frame engine missing");
+    const oldSpec = tfEngine.printPostData[0]?.chars?.[0]?.colorSpec;
+    const oldDecoColor = tfEngine.columnContents[0]?.[0]?.parts[0]?.decorationRects?.[0]?.color;
+    expect(oldSpec).toMatchObject({
+      kind: "spot",
+      alternate: { model: "lab", lab: { l: 55, a: 70, b: 60 } },
+    });
+    expect(oldDecoColor).toBe(colors.getCSSColor("SpotB", 70));
+
+    const nextColors: CMYKColorSet = {
+      ...baseColors(),
+      SpotB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 40, a: 20, b: -30 },
+        cmyk: { c: 80, m: 40, y: 0, k: 0 },
+        spotName: "SpotB Lab",
+      },
+    };
+    colors.init(nextColors);
+    tfEngine.refreshStyleResources();
+
+    const newHex = colors.getCSSColor("SpotB", 70);
+    expect(newHex).not.toBe(oldDecoColor);
+    const newDeco = tfEngine.columnContents[0]?.[0]?.parts[0]?.decorationRects?.[0];
+    expect(newDeco?.color).toBe(newHex);
+    expect(newDeco?.colorTint).toBe(70);
+    expect(newDeco?.colorOverprint).toBe(true);
+    expect(tfEngine.drawList.decos[0]).toMatchObject({
+      colorName: "SpotB",
+      colorTint: 70,
+      colorOverprint: true,
+    });
+
+    const newSpec = tfEngine.printPostData[0]?.chars?.[0]?.colorSpec;
+    expect(newSpec).toMatchObject({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 50,
+      alternate: { model: "lab", lab: { l: 40, a: 20, b: -30 } },
+    });
+  });
+
+  it("emits accurate PrintColorSpec for frame/line/text/table/image and decoration targets", async () => {
+    const doc = makeDoc(
+      [
+        {
+          type: "frame",
+          id: "f-bg",
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: 50,
+          height: 20,
+          backgroundColor: "SpotA",
+          backgroundTint: 50,
+          backgroundOverprint: true,
+          borderColor: "SpotB",
+          borderTint: 40,
+          borderOverprint: true,
+          borderTopWidth: 0.2,
+          borderStyle: "solid",
+        },
+        {
+          type: "frame",
+          id: "f-none",
+          position: "absolute",
+          left: 60,
+          top: 0,
+          width: 30,
+          height: 20,
+          backgroundColor: "[None]",
+        },
+        {
+          type: "frame",
+          id: "f-line",
+          position: "absolute",
+          left: 0,
+          top: 30,
+          width: 40,
+          height: 0.5,
+          shape: "line",
+          lineStyle: { strokeColor: "SpotA", strokeTint: 70, strokeOverprint: true, strokeWidth: 0.5 },
+        },
+        {
+          type: "frame",
+          id: "f-text",
+          position: "absolute",
+          left: 0,
+          top: 40,
+          width: 100,
+          height: 40,
+          children: {
+            type: "text-frame",
+            id: "tf-1",
+            content: [
+              "A",
+              {
+                content: "B",
+                textInlineStyle: { color: "SpotB", colorTint: 30, colorOverprint: true },
+              },
+            ],
+            column: [40, 40],
+            gap: [4],
+            textStyle: {
+              color: "SpotA",
+              colorTint: 80,
+              underline: true,
+              underlineColor: "SpotB",
+              underlineColorTint: 90,
+              underlineColorOverprint: true,
+              outline: 0.1,
+              outlineColor: "SpotA",
+              outlineColorTint: 60,
+              outlineColorOverprint: false,
+            },
+            columnRule: { width: 0.5, color: "SpotA", tint: 65, overprint: true },
+          },
+        },
+        {
+          type: "frame",
+          id: "f-table",
+          position: "absolute",
+          left: 0,
+          top: 90,
+          width: 100,
+          height: 30,
+          children: {
+            type: "table",
+            id: "table-1",
+            colWidths: [100],
+            borders: {
+              h: [[{ width: 0.1, color: "SpotA", tint: 35, overprint: true, style: "solid" }]],
+              v: [[{ width: 0.1, color: "SpotB", tint: 45, overprint: true, style: "solid" }]],
+            },
+            children: [
+              {
+                type: "tr",
+                id: "tr-1",
+                height: 20,
+                children: [
+                  {
+                    type: "td",
+                    id: "td-1",
+                    backgroundColor: "SpotA",
+                    backgroundTint: 55,
+                    backgroundOverprint: true,
+                    diagonals: ["tl-br"],
+                    diagonalColor: "SpotB",
+                    diagonalTint: 25,
+                    diagonalOverprint: true,
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          type: "frame",
+          id: "f-image",
+          position: "absolute",
+          left: 120,
+          top: 0,
+          width: 50,
+          height: 30,
+          children: {
+            type: "image",
+            id: "img-1",
+            dpi: 300,
+            url: "img.png",
+            colorizeColor: "SpotA",
+            colorizeTint: 40,
+            colorizeOverprint: true,
+            placedSpotInks: [
+              {
+                spotName: "PANTONE 185 C",
+                alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+                sourceFormat: "pdf",
+              },
+            ],
+          },
+        },
+      ],
+      {
+        inkManager: { overprintBlack100: true, defaultOverprintMode: 1 },
+      },
+    );
+    const docEngine = await buildDocument(doc);
+
+    const bgPost = framePrint(docEngine, "f-bg");
+    expect(bgPost?.backgroundColorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 50,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+    expect(bgPost?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 40,
+      alternate: {
+        model: "lab",
+        lab: { l: 55, a: 70, b: 60 },
+        fallbackCmyk: { c: 0, m: 160, y: 190, k: 0 },
+      },
+      inkType: "transparent",
+      solidity: 0.65,
+      overprint: true,
+    });
+
+    expect(framePrint(docEngine, "f-none")?.backgroundColorSpec).toEqual<PrintColorSpec>({
+      kind: "none",
+    });
+
+    expect(framePrint(docEngine, "f-line")?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 70,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+
+    const textPost = framePrint(docEngine, "tf-1");
+    const charA = textPost?.chars?.find((c) => c.char === "A");
+    const charB = textPost?.chars?.find((c) => c.char === "B");
+    expect(charA?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 80,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+    });
+    expect(charA?.outlineColorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 60,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: false,
+    });
+    expect(charB?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 30,
+      alternate: {
+        model: "lab",
+        lab: { l: 55, a: 70, b: 60 },
+        fallbackCmyk: { c: 0, m: 160, y: 190, k: 0 },
+      },
+      inkType: "transparent",
+      solidity: 0.65,
+      overprint: true,
+    });
+    expect(textPost?.decorations?.[0]?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 90,
+      alternate: {
+        model: "lab",
+        lab: { l: 55, a: 70, b: 60 },
+        fallbackCmyk: { c: 0, m: 160, y: 190, k: 0 },
+      },
+      inkType: "transparent",
+      solidity: 0.65,
+      overprint: true,
+    });
+    expect(textPost?.columnRules?.[0]?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 65,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+
+    const pagePost = docEngine.pageEngines[0]?.printPostData ?? [];
+    const tablePost = pagePost.find((item) => item.data.type === "table");
+    expect(tablePost?.borderEdges?.find((e) => e.direction === "horizontal")?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 35,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+    expect(tablePost?.borderEdges?.find((e) => e.direction === "vertical")?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 45,
+      alternate: {
+        model: "lab",
+        lab: { l: 55, a: 70, b: 60 },
+        fallbackCmyk: { c: 0, m: 160, y: 190, k: 0 },
+      },
+      inkType: "transparent",
+      solidity: 0.65,
+      overprint: true,
+    });
+
+    const tdPost = pagePost.find((item) => item.data.type === "td");
+    expect(tdPost?.backgroundColorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 55,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+    expect(tdPost?.diagonals?.[0]?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "SpotB Lab",
+      tint: 25,
+      alternate: {
+        model: "lab",
+        lab: { l: 55, a: 70, b: 60 },
+        fallbackCmyk: { c: 0, m: 160, y: 190, k: 0 },
+      },
+      inkType: "transparent",
+      solidity: 0.65,
+      overprint: true,
+    });
+
+    const imagePost = pagePost.find((item) => item.data.type === "image");
+    expect(imagePost?.colorizeColorSpec).toEqual<PrintColorSpec>({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 40,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+    });
+    expect(imagePost?.placedSpotInks?.[0]?.spotName).toBe("PANTONE 185 C");
+    expect(imagePost?.data.type === "image" && imagePost.data.colorizeColor).toBe("SpotA");
+  });
+
+  it("emits footnote rule colorSpec from document-level footnote options", async () => {
+    const tfFrame: FrameData = {
+      type: "frame",
+      id: "f-fn",
+      position: "absolute",
+      left: 10,
+      top: 10,
+      width: 80,
+      height: 60,
+      children: {
+        type: "text-frame",
+        id: "tf-fn",
+        content: ["body", { content: "\uE000", footnoteId: "fn-1" }],
+        column: [80],
+        gap: [],
+      },
+    };
+    const doc = makeDoc([tfFrame], {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [tfFrame],
+        },
+      ],
+      footnotes: [{ id: "fn-1", content: ["각주 설명"] }],
+      footnoteOptions: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        spanFootnotesAcrossColumns: false,
+        ruleAbove: {
+          ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove,
+          color: "SpotA",
+          tint: 45,
+          overprint: true,
+        },
+      },
+    });
+    doc.textStyle = { fontFamily: "sans-serif", fontSize: 4 };
+    doc.paragraphStyle = { lineGap: 1.4 };
+    const docEngine = await buildDocument(doc);
+    const tfPost = docEngine.pageEngines[0]?.printPostData.find((item) => item.data.id === "tf-fn");
+    expect(tfPost?.footnoteRules?.[0]).toMatchObject({
+      colorSpec: {
+        kind: "spot",
+        spotName: "PANTONE 185 C",
+        tint: 45,
+        overprint: true,
+      },
+    });
+  });
+
+  it("auto-overprints [Black] 100% text in printPostData", async () => {
+    const doc = makeDoc(
+      [
+        {
+          type: "frame",
+          id: "f-k",
+          position: "absolute",
+          left: 10,
+          top: 10,
+          width: 80,
+          height: 30,
+          children: {
+            type: "text-frame",
+            id: "tf-k",
+            content: "K",
+            column: [80],
+            gap: [],
+            textStyle: { color: "[Black]", colorTint: 100 },
+          },
+        },
+      ],
+      { inkManager: { overprintBlack100: true, defaultOverprintMode: 1 } },
+    );
+    const docEngine = await buildDocument(doc);
+    const char = framePrint(docEngine, "tf-k")?.chars?.[0];
+    expect(char?.colorSpec).toEqual<PrintColorSpec>({
+      kind: "process",
+      cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      overprint: true,
+      overprintMode: 1,
+    });
+  });
+
+  it("normalizes tint===100/overprint===false defaults out while preserving non-defaults", async () => {
+    const doc = makeDoc(
+      [
+        {
+          type: "frame",
+          id: "f-clean",
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: 100,
+          height: 50,
+          backgroundColor: "SpotA",
+          backgroundTint: 100,
+          backgroundOverprint: false,
+          borderColor: "SpotA",
+          borderTint: 50,
+          borderOverprint: true,
+          children: {
+            type: "text-frame",
+            id: "tf-clean",
+            content: [
+              {
+                content: "A",
+                textInlineStyle: { color: "SpotA", colorTint: 100, colorOverprint: false },
+              },
+            ],
+            column: [100],
+            gap: [],
+            textStyle: { color: "SpotA", colorTint: 100, colorOverprint: false },
+            columnRule: { width: 0.5, color: "SpotA", tint: 100, overprint: false },
+          },
+        },
+        {
+          type: "frame",
+          id: "f-img",
+          position: "absolute",
+          left: 0,
+          top: 60,
+          width: 50,
+          height: 30,
+          children: {
+            type: "image",
+            id: "img-clean",
+            dpi: 300,
+            url: "a.png",
+            colorizeColor: "SpotA",
+            colorizeTint: 100,
+            colorizeOverprint: false,
+            placedSpotInks: [],
+          },
+        },
+      ],
+      {
+        textStyle: { fontFamily: "sans-serif", fontSize: 4, color: "SpotA", colorTint: 100, colorOverprint: false },
+        footnoteOptions: {
+          ...DEFAULT_FOOTNOTE_OPTIONS,
+          ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, tint: 100, overprint: false },
+        },
+        mixedInkGroups: [],
+        inkManager: { overprintBlack100: true },
+      },
+    );
+    const normalized = normalizeDocumentData(doc);
+    const json = JSON.stringify(normalized);
+    expect(json).not.toContain('"colorTint"');
+    expect(json).not.toContain('"backgroundTint"');
+    expect(json).not.toContain('"colorizeTint"');
+    expect(json).not.toContain('"placedSpotInks"');
+    expect(json).not.toContain('"mixedInkGroups"');
+    const frame = normalized.pages?.[0]?.children?.[0];
+    expect(frame?.borderTint).toBe(50);
+    expect(frame?.borderOverprint).toBe(true);
+    expect(frame?.backgroundTint).toBeUndefined();
+    expect(frame?.backgroundOverprint).toBeUndefined();
+    const tf = frame?.children;
+    if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
+    expect(tf.textStyle?.colorTint).toBeUndefined();
+    expect(tf.textStyle?.colorOverprint).toBeUndefined();
+    expect(tf.columnRule?.tint).toBeUndefined();
+    expect(tf.columnRule?.overprint).toBeUndefined();
+    expect(normalized.textStyle.colorTint).toBeUndefined();
+    expect(normalized.footnoteOptions?.ruleAbove.tint).toBeUndefined();
+    expect(normalized.inkManager).toEqual({ overprintBlack100: true });
+
+    // 기존 CMYK 문서(추가 키 없음)는 정규화 후 byte-identical
+    const legacy: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: { color: "K100" },
+      colors: { K100: { c: 0, m: 0, y: 0, k: 255 } },
+      pages: [makePage([], { width: 100, height: 100, columns: 1, gap: 0 })],
+    };
+    const expectedLegacy = JSON.stringify({
+      ...legacy,
+      pageStart: "right",
+      spreadPages: 1,
+    });
+    const normalizedLegacy = normalizeDocumentData(legacy);
+    expect(JSON.stringify(normalizedLegacy)).toBe(expectedLegacy);
+    expect(normalizedLegacy.colors?.K100).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    expect(JSON.stringify(normalizedLegacy)).not.toContain('"kind"');
+    expect(JSON.stringify(normalizedLegacy)).not.toContain('"tint"');
+  });
+
+  it("extractData omits frame/image tint defaults but keeps non-defaults", async () => {
+    const doc = makeDoc([
+      {
+        type: "frame",
+        id: "f-defaults",
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width: 40,
+        height: 20,
+        backgroundTint: 100,
+        backgroundOverprint: false,
+      },
+      {
+        type: "frame",
+        id: "f-keep",
+        position: "absolute",
+        left: 50,
+        top: 0,
+        width: 40,
+        height: 20,
+        backgroundTint: 30,
+        backgroundOverprint: true,
+      },
+    ]);
+    const docEngine = await buildDocument(doc);
+    const fDefaults = docEngine.pageEngines[0]?.findFrameEngineById("f-defaults") as FrameEngine | undefined;
+    const fKeep = docEngine.pageEngines[0]?.findFrameEngineById("f-keep") as FrameEngine | undefined;
+    expect("backgroundTint" in (fDefaults?.extractData ?? {})).toBe(false);
+    expect("backgroundOverprint" in (fDefaults?.extractData ?? {})).toBe(false);
+    expect(fKeep?.extractData.backgroundTint).toBe(30);
+    expect(fKeep?.extractData.backgroundOverprint).toBe(true);
+  });
+});
+
+// keep type import used for helper clarity
+export type { TextFrameEngine };

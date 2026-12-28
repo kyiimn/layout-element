@@ -380,6 +380,8 @@ export class LayoutTextFrameElement extends HTMLElement {
     // 써서 미지정 필드의 기존 상속 의미를 보존한다.
     const foldedInherit = this._model?.inheritStyle ?? this._inheritStyle;
     const color = this.textStyle.color || foldedInherit.color;
+    const colorTint = this.textStyle.colorTint ?? foldedInherit.colorTint;
+    const colorOverprint = this.textStyle.colorOverprint ?? foldedInherit.colorOverprint;
     const fontFamily = this.textStyle.fontFamily || foldedInherit.fontFamily;
     const fontWeight = this.textStyle.fontWeight || foldedInherit.fontWeight;
     const fontStyle = this.textStyle.fontStyle || foldedInherit.fontStyle;
@@ -437,7 +439,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         hostRule.style,
         {
           // color ''(상속)이면 color를 설정하지 않는다 — 부모의 color가 상속된다.
-          color: color ? colorRegistry.getCSSColor(color) : '',
+          color: color ? colorRegistry.getCSSColor(color, colorTint) : '',
           fontFamily: fontFamily !== undefined ? fontLoader.getFontFamily(fontFamily) : '',
           fontStyle,
           fontWeight: fontWeight ? String(fontWeight) : '',
@@ -454,6 +456,8 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
+    if (colorOverprint === true) this.setAttribute('data-overprint', 'true');
+    else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();
   }
@@ -482,7 +486,8 @@ export class LayoutTextFrameElement extends HTMLElement {
     container.replaceChildren(
       ...segments.map((seg) => {
         const line = document.createElement('div');
-        const cssColor = colorRegistry.getCSSColor(seg.color);
+        const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
+        if (seg.overprint === true) line.setAttribute('data-overprint', 'true');
         Object.assign(line.style, {
           position: 'absolute',
           left: `${seg.x}mm`,
@@ -524,7 +529,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   refreshStyleResources(): void {
     if (!this.isConnected || !this.parentModel || !this._inheritStyle) return;
     this._layoutStructure();
-    this._model?.resetIncrementalState();
+    this._model?.refreshStyleResources();
     this._applyStyle();
     this._perfStructureChanged = true;
     this.scheduleRender();

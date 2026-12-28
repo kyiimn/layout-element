@@ -123,7 +123,13 @@ export class PageEngine {
    * 문서 기본값을 오버라이드한다. `extractData`는 주입값만 반환하므로
    * 왕복 보존이 유지된다.
    */
-  docDefaults: { styleName?: string; paragraphStyle?: ParagraphStyle; textStyle?: TextStyle; styles?: NamedStyles } = {};
+  docDefaults: {
+    styleName?: string;
+    paragraphStyle?: ParagraphStyle;
+    textStyle?: TextStyle;
+    styles?: NamedStyles;
+    inkManager?: import("@/types").InkManagerConfig;
+  } = {};
 
   /** Generation counter — incremented on data/ppm change. Used by child FrameEngine for cache invalidation. */
   private _generation: number = 0;
@@ -953,12 +959,18 @@ export class PageEngine {
    * 엔진 리소스 번들을 반환한다.
    * 하위 엔진 생성 시 전달용.
    */
-  get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine } {
+  get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine; inkManager?: import("@/types").InkManagerConfig } {
     return {
       ppm: this._ppm,
       fontLoader: this._fontLoader,
       colorRegistry: this._colorRegistry,
+      ...(this.docDefaults.inkManager !== undefined ? { inkManager: this.docDefaults.inkManager } : {}),
     };
+  }
+
+  /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). */
+  get inkManager(): import("@/types").InkManagerConfig | undefined {
+    return this.docDefaults.inkManager;
   }
 
   /**

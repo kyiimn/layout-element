@@ -49,6 +49,12 @@ export type TextStyle = {
    */
   color?: string;
 
+  /** 글자 색상 Tint 농도 (0–100, 기본 100, omit-when-default). 불투명 망점이다. */
+  colorTint?: number;
+
+  /** 글자 색상 오버프린트 지정. 미지정 시 `[Black]` 100% 자동 오버프린트를 판정한다. */
+  colorOverprint?: boolean;
+
   /**
    * 폰트 패밀리명.
    *
@@ -111,6 +117,12 @@ export type TextStyle = {
    */
   underlineColor?: string;
 
+  /** 밑줄 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  underlineColorTint?: number;
+
+  /** 밑줄 색상 오버프린트 지정. */
+  underlineColorOverprint?: boolean;
+
   /**
    * 취소선 색상.
    *
@@ -119,6 +131,12 @@ export type TextStyle = {
    */
   breaklineColor?: string;
 
+  /** 취소선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  breaklineColorTint?: number;
+
+  /** 취소선 색상 오버프린트 지정. */
+  breaklineColorOverprint?: boolean;
+
   /**
    * 외곽선 색상.
    *
@@ -126,4 +144,10 @@ export type TextStyle = {
    * 가능하다. 미지정(`undefined`) 시 글자 `color`를 따른다.
    */
   outlineColor?: string;
+
+  /** 외곽선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  outlineColorTint?: number;
+
+  /** 외곽선 색상 오버프린트 지정. */
+  outlineColorOverprint?: boolean;
 };

@@ -549,7 +549,7 @@ export class NoteTextController implements EditableTextSurface {
         hasHost: () => this._hostFrame !== null,
         insertionColor: (offset) => {
           const style = this.getInsertionStyle(offset);
-          return resolveCssColorName(style.underlineColor ?? style.color ?? "");
+          return resolveCssColorName(style.underlineColor ?? style.color ?? "", style.underlineColorTint ?? style.colorTint);
         },
         pendingStyle: () => this._manager.pendingNextStyle,
       },

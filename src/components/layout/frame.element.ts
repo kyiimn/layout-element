@@ -57,9 +57,13 @@ export class LayoutFrameElement extends HTMLElement {
   private _height: number = 0;
   private _position: FramePosition = "static";
   private _backgroundColor?: string;
+  private _backgroundTint?: number;
+  private _backgroundOverprint?: boolean;
   private _backgroundOpacity?: number;
   private _opacity?: number;
   private _borderColor?: string;
+  private _borderTint?: number;
+  private _borderOverprint?: boolean;
   private _borderStyle: FrameBorderStyle = "solid";
   /**
    * 프레임 모서리 둥글기 (mm). `undefined` = 직각 (omit-when-zero —
@@ -313,6 +317,8 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: this._zIndex,
       role: this._role,
       backgroundColor: this._backgroundColor,
+      ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
+      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
       backgroundOpacity: this._backgroundOpacity,
       ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
@@ -321,6 +327,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this._borderRightWidth,
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
+      ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
+      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
@@ -710,27 +718,35 @@ export class LayoutFrameElement extends HTMLElement {
       : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
-      hostRule.style,
-      {
-        display: this._visible === false ? 'none' : 'inline-block',
-        boxSizing: 'border-box',
-        height: styleHeight,
-        left: styleLeft,
-        position: 'absolute',
-        top: styleTop,
-        width: styleWidth,
-        zIndex: `${this.renderZIndex}`,
-        transformOrigin: 'center center',
-        backgroundColor: this._shape === 'ellipse' || this._shape === 'line'
-          ? 'transparent'
-          : this._backgroundColor
-            ? colorRegistry.getCSSColor(this._backgroundColor) +
-            colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
-            : 'transparent',
-        opacity: this._opacity !== undefined && this._opacity < 1 ? String(this._opacity) : '',
-      }
-    );
+    const backgroundNone = this._backgroundColor === '[None]';
+    const backgroundCss = this._shape === 'ellipse' || this._shape === 'line'
+      ? 'transparent'
+      : this._backgroundColor && !backgroundNone
+        ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) +
+          colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
+        : 'transparent';
+    const hostStyle: Partial<CSSStyleDeclaration> = {
+      display: this._visible === false ? 'none' : 'inline-block',
+      boxSizing: 'border-box',
+      height: styleHeight,
+      left: styleLeft,
+      position: 'absolute',
+      top: styleTop,
+      width: styleWidth,
+      zIndex: `${this.renderZIndex}`,
+      transformOrigin: 'center center',
+      opacity: this._opacity !== undefined && this._opacity < 1 ? String(this._opacity) : '',
+    };
+    if (!backgroundNone) hostStyle.backgroundColor = backgroundCss;
+    Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(hostRule.style, hostStyle);
+    if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
+      hostRule.style.removeProperty('backgroundColor');
+    }
+    if (this._backgroundOverprint === true || this._borderOverprint === true || this._lineStyle?.strokeOverprint === true) {
+      this.setAttribute('data-overprint', 'true');
+    } else {
+      this.removeAttribute('data-overprint');
+    }
     if (this._opacity !== undefined && this._opacity < 0.25) {
       this.setAttribute('data-low-opacity', '');
     } else {
@@ -1018,7 +1034,7 @@ export class LayoutFrameElement extends HTMLElement {
           0,
         );
     const hasBorder = !!this.borderColor && strokeMm > 0;
-    const hasBackground = !!this._backgroundColor;
+    const hasBackground = !!this._backgroundColor && this._backgroundColor !== '[None]';
 
     // `border` 속성은 placeholder 외곽선 CSS(`:not([border])`)의 입력 계약이다 —
     // rect/rounded 경로와 동일하게 타원에서도 유지해, 타원 프레임에 직사각형
@@ -1070,7 +1086,7 @@ export class LayoutFrameElement extends HTMLElement {
       const bg = makeEllipse(cx, cy);
       bg.setAttribute(
         'fill',
-        colorRegistry.getCSSColor(this._backgroundColor!) +
+        colorRegistry.getCSSColor(this._backgroundColor!, this._backgroundTint) +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
       svg.appendChild(bg);
@@ -1084,7 +1100,7 @@ export class LayoutFrameElement extends HTMLElement {
       if (rx > 0 && ry > 0) {
         const stroke = makeEllipse(rx, ry);
         stroke.setAttribute('fill', 'none');
-        stroke.setAttribute('stroke', colorRegistry.getCSSColor(this.borderColor!));
+        stroke.setAttribute('stroke', colorRegistry.getCSSColor(this.borderColor!, this._borderTint));
         stroke.setAttribute('stroke-width', String(tpx));
         stroke.setAttribute('stroke-linecap', 'butt');
         const style = this.borderStyle || DEFAULT_BORDER_STYLE;
@@ -1144,7 +1160,7 @@ export class LayoutFrameElement extends HTMLElement {
 
     const colorRegistry = ColorRegistry.getInstance();
     const resolved = resolveLineStyle(this._lineStyle);
-    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor);
+    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor, this._lineStyle?.strokeTint);
     const cy = hMm / 2;
 
     if (this._lineOverlayEl) {
@@ -1342,7 +1358,7 @@ export class LayoutFrameElement extends HTMLElement {
         zIndex: String(Z_INDEX_FRAME_BORDER),
       };
       const borderInsideStyle: Partial<CSSStyleDeclaration> = {
-        borderColor: colorRegistry.getCSSColor(this.borderColor),
+        borderColor: colorRegistry.getCSSColor(this.borderColor, this._borderTint),
         borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
         borderWidth: '0',
       };
@@ -1560,7 +1576,7 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: String(Z_INDEX_FRAME_BORDER),
       borderRadius: toCssBorderRadiusMm(effectiveRadii),
       borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
-      borderColor: colorRegistry.getCSSColor(this.borderColor),
+      borderColor: colorRegistry.getCSSColor(this.borderColor, this._borderTint),
       borderTopWidth: `${Math.ceil(this.borderTopWidth * ppm)}px`,
       borderRightWidth: `${Math.ceil(this.borderRightWidth * ppm)}px`,
       borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
@@ -1760,6 +1776,8 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.position !== undefined) this._position = data.position;
       if (data.zIndex !== undefined && this._role !== 'ad' && this._role !== 'header') this._zIndex = data.zIndex;
       if (data.backgroundColor !== undefined) this._backgroundColor = data.backgroundColor;
+      this._backgroundTint = data.backgroundTint;
+      this._backgroundOverprint = data.backgroundOverprint;
       if (data.backgroundOpacity !== undefined) this._backgroundOpacity = data.backgroundOpacity;
       this._opacity = FrameEngine.normalizeOpacity(data.opacity);
       if (data.borderTopWidth !== undefined) this._borderTopWidth = data.borderTopWidth;
@@ -1768,6 +1786,8 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.borderRightWidth !== undefined) this._borderRightWidth = data.borderRightWidth;
       if (data.borderStyle !== undefined) this._borderStyle = data.borderStyle;
       if (data.borderColor !== undefined) this._borderColor = data.borderColor;
+      this._borderTint = data.borderTint;
+      this._borderOverprint = data.borderOverprint;
       // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
       // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
@@ -2094,6 +2114,44 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
   }
 
+  get backgroundTint(): number | undefined { return this._backgroundTint; }
+  set backgroundTint(value: number | undefined) {
+    const normalized = typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(100, value))
+      : undefined;
+    const next = normalized === 100 ? undefined : normalized;
+    if (this._backgroundTint === next) return;
+    this._backgroundTint = next;
+    if (this.isConnected) this.layout();
+  }
+
+  get backgroundOverprint(): boolean | undefined { return this._backgroundOverprint; }
+  set backgroundOverprint(value: boolean | undefined) {
+    const next = value === true ? true : undefined;
+    if (this._backgroundOverprint === next) return;
+    this._backgroundOverprint = next;
+    if (this.isConnected) this.layout();
+  }
+
+  get borderTint(): number | undefined { return this._borderTint; }
+  set borderTint(value: number | undefined) {
+    const normalized = typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(100, value))
+      : undefined;
+    const next = normalized === 100 ? undefined : normalized;
+    if (this._borderTint === next) return;
+    this._borderTint = next;
+    if (this.isConnected) this.layout();
+  }
+
+  get borderOverprint(): boolean | undefined { return this._borderOverprint; }
+  set borderOverprint(value: boolean | undefined) {
+    const next = value === true ? true : undefined;
+    if (this._borderOverprint === next) return;
+    this._borderOverprint = next;
+    if (this.isConnected) this.layout();
+  }
+
   get opacity(): number | undefined {
     return this._opacity;
   }
@@ -2344,6 +2402,8 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: this._zIndex,
       role: this._role,
       backgroundColor: this._backgroundColor,
+      ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
+      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
       backgroundOpacity: this._backgroundOpacity,
       ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
@@ -2352,6 +2412,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this._borderRightWidth,
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
+      ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
+      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
@@ -2396,6 +2458,8 @@ export class LayoutFrameElement extends HTMLElement {
       position: this.position,
       zIndex: this.zIndex,
       backgroundColor: this.backgroundColor,
+      ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
+      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
       backgroundOpacity: this.backgroundOpacity,
       borderTopWidth: this.borderTopWidth,
       borderBottomWidth: this.borderBottomWidth,
@@ -2403,6 +2467,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this.borderRightWidth,
       borderStyle: this.borderStyle,
       borderColor: this.borderColor,
+      ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
+      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),

@@ -18,14 +18,29 @@ import {
   type CMYKColorSet,
   type DocumentData,
   type FrameData,
+  type ImageData,
+  type InkManagerConfig,
   type ListDefinition,
   type MasterPageData,
+  type MixedInkGroupDef,
+  type NamedStyleDefinition,
   type NamedStyles,
+  type NoteItemData,
   type PageData,
   type PageGuide,
+  type ParagraphBlockStyle,
+  type StoryData,
+  type TableCellData,
+  type TableData,
+  type TextData,
+  type TextFrameData,
+  type TextInlineData,
+  type TextInlineStyle,
+  type TextStyle,
 } from "@/types";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
+import { sanitizeSwatchForSerialization } from "./color-resolver";
 
 const logger = createLogger("DocumentNormalize");
 
@@ -134,8 +149,14 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
  */
 const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  if (Object.keys(raw).length === 0) return undefined;
-  return raw as CMYKColorSet;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return undefined;
+  const result: CMYKColorSet = {};
+  for (const [name, entry] of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 /**
@@ -423,6 +444,567 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
   return validMasters;
 }
 
+/** 색상 Tint 기본값 (omit-when-default). */
+const COLOR_TINT_DEFAULT = 100;
+const STYLE_TINT_FIELDS = [
+  "colorTint",
+  "underlineColorTint",
+  "breaklineColorTint",
+  "outlineColorTint",
+] as const;
+const STYLE_OVERPRINT_FIELDS = [
+  "colorOverprint",
+  "underlineColorOverprint",
+  "breaklineColorOverprint",
+  "outlineColorOverprint",
+] as const;
+
+/**
+ * 스타일 객체에서 기본값 Tint(100)/Overprint(false)와 undefined 키를 제거한다.
+ *
+ * @param style - TextStyle/TextInlineStyle (부분 스타일 허용)
+ * @returns 정규화된 스타일 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanStyleColorDefaults = <T extends object>(style: T | undefined): T | undefined => {
+  if (!style) return style;
+  const record = style as Record<string, unknown>;
+  let next: Record<string, unknown> | null = null;
+  const ensure = (): Record<string, unknown> => {
+    if (!next) next = { ...record };
+    return next;
+  };
+  for (const field of STYLE_TINT_FIELDS) {
+    if (!(field in record)) continue;
+    const value = record[field];
+    if (value === undefined || value === COLOR_TINT_DEFAULT) delete ensure()[field];
+  }
+  for (const field of STYLE_OVERPRINT_FIELDS) {
+    if (!(field in record)) continue;
+    const value = record[field];
+    if (value === undefined || value === false) delete ensure()[field];
+  }
+  return next ? (next as T) : style;
+};
+
+/**
+ * 문단 블록 배열의 textStyle 기본값을 정리한다.
+ *
+ * @param blocks - 문단 블록 배열
+ * @returns 정리된 배열 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanParagraphBlocksColorDefaults = (
+  blocks: ParagraphBlockStyle[] | undefined,
+): ParagraphBlockStyle[] | undefined => {
+  if (!blocks?.length) return blocks;
+  let changed = false;
+  const next = blocks.map((block) => {
+    if (!block.textStyle) return block;
+    const cleaned = cleanStyleColorDefaults(block.textStyle);
+    if (cleaned === block.textStyle) return block;
+    changed = true;
+    if (cleaned === undefined || Object.keys(cleaned).length === 0) {
+      const { textStyle: _omitted, ...rest } = block;
+      return rest as ParagraphBlockStyle;
+    }
+    return { ...block, textStyle: cleaned };
+  });
+  return changed ? next : blocks;
+};
+
+/**
+ * 인라인 콘텐츠의 textInlineStyle 기본값을 정리한다.
+ *
+ * @param content - 문자열 또는 인라인 런 배열
+ * @returns 정리된 콘텐츠 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanInlineContentColorDefaults = (
+  content: string | (string | TextInlineData)[] | undefined,
+): string | (string | TextInlineData)[] | undefined => {
+  if (!Array.isArray(content)) return content;
+  let changed = false;
+  const next = content.map((item) => {
+    if (typeof item === "string" || item.textInlineStyle === undefined) return item;
+    const cleaned = cleanStyleColorDefaults(item.textInlineStyle) as TextInlineStyle | undefined;
+    if (cleaned === item.textInlineStyle) return item;
+    changed = true;
+    if (cleaned === undefined || Object.keys(cleaned).length === 0) {
+      const { textInlineStyle: _omitted, ...rest } = item;
+      return rest;
+    }
+    return { ...item, textInlineStyle: cleaned };
+  });
+  return changed ? next : content;
+};
+
+/**
+ * TextFrameData의 기본값 색상 필드를 정리한다.
+ *
+ * @param tf - 텍스트 프레임 데이터
+ * @returns 정리된 텍스트 프레임 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
+  const textStyle = cleanStyleColorDefaults(tf.textStyle);
+  const paragraphs = cleanParagraphBlocksColorDefaults(tf.paragraphs);
+  const content = cleanInlineContentColorDefaults(tf.content);
+  let columnRule = tf.columnRule;
+  if (columnRule) {
+    const record = columnRule as unknown as Record<string, unknown>;
+    const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
+    const changedOverprint = "overprint" in record && (record.overprint === undefined || record.overprint === false);
+    if (changedTint || changedOverprint) {
+      const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
+      if (changedTint) delete nextRule.tint;
+      if (changedOverprint) delete nextRule.overprint;
+      columnRule = nextRule as unknown as typeof columnRule;
+    }
+  }
+  if (
+    textStyle === tf.textStyle &&
+    paragraphs === tf.paragraphs &&
+    content === tf.content &&
+    columnRule === tf.columnRule
+  ) {
+    return tf;
+  }
+  return {
+    ...tf,
+    ...(textStyle !== undefined ? { textStyle } : {}),
+    ...(paragraphs !== undefined ? { paragraphs } : {}),
+    ...(content !== undefined ? { content } : {}),
+    ...(columnRule !== undefined ? { columnRule } : {}),
+  };
+};
+
+/**
+ * ImageData의 colorize 기본값/빈 placedSpotInks를 정리한다.
+ *
+ * @param image - 이미지 데이터
+ * @returns 정리된 이미지 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanImageColorDefaults = (image: ImageData): ImageData => {
+  const record = image as unknown as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = { ...record };
+  if ("colorizeTint" in out && (out.colorizeTint === undefined || out.colorizeTint === COLOR_TINT_DEFAULT)) {
+    delete out.colorizeTint;
+    changed = true;
+  }
+  if ("colorizeOverprint" in out && (out.colorizeOverprint === undefined || out.colorizeOverprint === false)) {
+    delete out.colorizeOverprint;
+    changed = true;
+  }
+  if ("placedSpotInks" in out && Array.isArray(out.placedSpotInks) && out.placedSpotInks.length === 0) {
+    delete out.placedSpotInks;
+    changed = true;
+  }
+  return changed ? (out as unknown as ImageData) : image;
+};
+
+/**
+ * TableCellData의 배경/대각선 기본값 색상 필드를 정리한다.
+ *
+ * @param cell - 셀 데이터
+ * @returns 정리된 셀 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
+  const out: Record<string, unknown> = { ...(cell as unknown as Record<string, unknown>) };
+  let changed = false;
+  for (const field of ["backgroundTint", "diagonalTint"] as const) {
+    if (field in out && (out[field] === undefined || out[field] === COLOR_TINT_DEFAULT)) {
+      delete out[field];
+      changed = true;
+    }
+  }
+  for (const field of ["backgroundOverprint", "diagonalOverprint"] as const) {
+    if (field in out && (out[field] === undefined || out[field] === false)) {
+      delete out[field];
+      changed = true;
+    }
+  }
+  if (Array.isArray(cell.children)) {
+    const children = cell.children.map(cleanFrameColorDefaults);
+    if (children.some((c, i) => c !== cell.children[i])) {
+      out.children = children;
+      changed = true;
+    }
+  }
+  return changed ? (out as unknown as TableCellData) : cell;
+};
+
+/**
+ * TableData의 보더/셀 기본값 색상 필드를 정리한다.
+ *
+ * @param table - 테이블 데이터
+ * @returns 정리된 테이블 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanTableColorDefaults = (table: TableData): TableData => {
+  let changed = false;
+  let borders = table.borders;
+  if (table.borders) {
+    const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
+      const record = face as unknown as Record<string, unknown>;
+      const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
+      const changedOverprint = "overprint" in record && (record.overprint === undefined || record.overprint === false);
+      if (!changedTint && !changedOverprint) return face;
+      const out = { ...record };
+      if (changedTint) delete out.tint;
+      if (changedOverprint) delete out.overprint;
+      return out as unknown as import("@/types").BorderFace;
+    };
+    const h = table.borders.h.map((row) => row.map(cleanFace));
+    const v = table.borders.v.map((row) => row.map(cleanFace));
+    const hChanged = h.some((row, r) => row.some((face, c) => face !== table.borders!.h[r]![c]));
+    const vChanged = v.some((row, r) => row.some((face, c) => face !== table.borders!.v[r]![c]));
+    if (hChanged || vChanged) {
+      borders = { ...table.borders, h, v };
+      changed = true;
+    }
+  }
+  let children = table.children;
+  if (table.children) {
+    let rowsChanged = false;
+    const nextChildren = table.children.map((row) => {
+      let cellsChanged = false;
+      const cells = row.children.map((cell) => {
+        const cleaned = cleanTableCellColorDefaults(cell);
+        if (cleaned !== cell) cellsChanged = true;
+        return cleaned;
+      });
+      if (!cellsChanged) return row;
+      rowsChanged = true;
+      return { ...row, children: cells };
+    });
+    if (rowsChanged) {
+      children = nextChildren;
+      changed = true;
+    }
+  }
+  if (!changed) return table;
+  return {
+    ...table,
+    ...(borders !== undefined ? { borders } : {}),
+    ...(children !== undefined ? { children } : {}),
+  };
+};
+
+/**
+ * FrameData의 배경/테두리/직선/자식 기본값 색상 필드를 정리한다.
+ *
+ * @param frame - 프레임 데이터
+ * @returns 정리된 프레임 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
+  const out: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>) };
+  let changed = false;
+  for (const field of ["backgroundTint", "borderTint"] as const) {
+    if (field in out && (out[field] === undefined || out[field] === COLOR_TINT_DEFAULT)) {
+      delete out[field];
+      changed = true;
+    }
+  }
+  for (const field of ["backgroundOverprint", "borderOverprint"] as const) {
+    if (field in out && (out[field] === undefined || out[field] === false)) {
+      delete out[field];
+      changed = true;
+    }
+  }
+  if (frame.lineStyle) {
+    const ls = frame.lineStyle as unknown as Record<string, unknown>;
+    const changedTint = "strokeTint" in ls && (ls.strokeTint === undefined || ls.strokeTint === COLOR_TINT_DEFAULT);
+    const changedOverprint = "strokeOverprint" in ls && (ls.strokeOverprint === undefined || ls.strokeOverprint === false);
+    if (changedTint || changedOverprint) {
+      const nextLs = { ...ls };
+      if (changedTint) delete nextLs.strokeTint;
+      if (changedOverprint) delete nextLs.strokeOverprint;
+      changed = true;
+      if (Object.keys(nextLs).length === 0) delete out.lineStyle;
+      else out.lineStyle = nextLs;
+    }
+  }
+  const children = frame.children;
+  if (children) {
+    if (Array.isArray(children)) {
+      const nextChildren = children.map(cleanFrameColorDefaults);
+      if (nextChildren.some((c, i) => c !== children[i])) {
+        out.children = nextChildren;
+        changed = true;
+      }
+    } else if (children.type === "text-frame") {
+      const cleaned = cleanTextFrameColorDefaults(children);
+      if (cleaned !== children) {
+        out.children = cleaned;
+        changed = true;
+      }
+    } else if (children.type === "text") {
+      const legacy = children as TextData;
+      const cleaned = cleanStyleColorDefaults(legacy.textStyle);
+      if (cleaned !== legacy.textStyle) {
+        out.children = { ...legacy, ...(cleaned !== undefined ? { textStyle: cleaned } : {}) };
+        changed = true;
+      }
+    } else if (children.type === "image") {
+      const cleaned = cleanImageColorDefaults(children);
+      if (cleaned !== children) {
+        out.children = cleaned;
+        changed = true;
+      }
+    } else if (children.type === "table") {
+      const cleaned = cleanTableColorDefaults(children);
+      if (cleaned !== children) {
+        out.children = cleaned;
+        changed = true;
+      }
+    }
+  }
+  return changed ? (out as unknown as FrameData) : frame;
+};
+
+/**
+ * StoryData의 문단/인라인 기본값 색상 필드를 정리한다.
+ *
+ * @param story - 스토리 데이터
+ * @returns 정리된 스토리 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanStoryColorDefaults = (story: StoryData): StoryData => {
+  const paragraphs = cleanParagraphBlocksColorDefaults(story.paragraphs);
+  const content = cleanInlineContentColorDefaults(story.content);
+  if (paragraphs === story.paragraphs && content === story.content) return story;
+  return {
+    ...story,
+    ...(paragraphs !== undefined ? { paragraphs } : {}),
+    ...(content !== undefined ? { content } : {}),
+  };
+};
+
+/**
+ * NoteItemData의 문단/인라인 기본값 색상 필드를 정리한다.
+ *
+ * @param note - 노트 아이템
+ * @returns 정리된 노트 아이템 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanNoteItemColorDefaults = (note: NoteItemData): NoteItemData => {
+  const paragraphs = cleanParagraphBlocksColorDefaults(note.paragraphs);
+  const content = cleanInlineContentColorDefaults(note.content);
+  if (paragraphs === note.paragraphs && content === note.content) return note;
+  return {
+    ...note,
+    ...(paragraphs !== undefined ? { paragraphs } : {}),
+    ...(content !== undefined ? { content } : {}),
+  };
+};
+
+/**
+ * 각주/미주 옵션 내 구분선의 tint/overprint 기본값을 정리한다.
+ *
+ * @param options - FootnoteOptions/EndnoteOptions
+ * @returns 정리된 옵션 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T): T => {
+  if (!options || typeof options !== "object") return options;
+  const record = options as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = { ...record };
+  for (const key of ["rule", "ruleAbove", "continuationRuleAbove"] as const) {
+    const rule = out[key];
+    if (typeof rule !== "object" || rule === null) continue;
+    const r = rule as Record<string, unknown>;
+    const changedTint = "tint" in r && (r.tint === undefined || r.tint === COLOR_TINT_DEFAULT);
+    const changedOverprint = "overprint" in r && (r.overprint === undefined || r.overprint === false);
+    if (!changedTint && !changedOverprint) continue;
+    const nextRule = { ...r };
+    if (changedTint) delete nextRule.tint;
+    if (changedOverprint) delete nextRule.overprint;
+    out[key] = nextRule;
+    changed = true;
+  }
+  return changed ? (out as T) : options;
+};
+
+/**
+ * 페이지의 스타일/프레임/스토리 기본값 색상 필드를 정리한다.
+ *
+ * @param page - 페이지 데이터
+ * @returns 정리된 페이지 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanPageColorDefaults = (page: PageData): PageData => {
+  const textStyle = cleanStyleColorDefaults(page.textStyle);
+  let children = page.children;
+  if (page.children) {
+    const nextChildren = page.children.map(cleanFrameColorDefaults);
+    if (nextChildren.some((c, i) => c !== page.children![i])) children = nextChildren;
+  }
+  let stories = page.stories;
+  if (page.stories) {
+    const nextStories = page.stories.map(cleanStoryColorDefaults);
+    if (nextStories.some((st, i) => st !== page.stories![i])) stories = nextStories;
+  }
+  if (textStyle === page.textStyle && children === page.children && stories === page.stories) return page;
+  return {
+    ...page,
+    ...(textStyle !== undefined ? { textStyle } : {}),
+    ...(children !== undefined ? { children } : {}),
+    ...(stories !== undefined ? { stories } : {}),
+  };
+};
+
+/**
+ * 명명 스타일 정의의 textStyle 기본값을 정리한다.
+ *
+ * @param def - 명명 스타일 정의
+ * @returns 정리된 정의 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefinition => {
+  const textStyle = cleanStyleColorDefaults(def.textStyle) as Partial<TextStyle> | undefined;
+  if (textStyle === def.textStyle) return def;
+  return {
+    ...def,
+    ...(textStyle !== undefined ? { textStyle } : {}),
+  };
+};
+
+/**
+ * 문서 전역 스타일/프레임/스토리/노트 기본값 색상 필드를 정리한다.
+ *
+ * @param base - 정규화 중인 문서 데이터
+ * @returns 없음 (제자리 반영)
+ * @throws 없음
+ */
+const cleanDocumentColorDefaults = (base: DocumentData): void => {
+  base.textStyle = cleanStyleColorDefaults(base.textStyle) as TextStyle;
+
+  if (base.styles) {
+    const nextStyles = base.styles.map(cleanNamedStyleColorDefaults);
+    if (nextStyles.some((st, i) => st !== base.styles![i])) base.styles = nextStyles;
+  }
+  if (base.pages) {
+    const nextPages = base.pages.map(cleanPageColorDefaults);
+    if (nextPages.some((p, i) => p !== base.pages![i])) base.pages = nextPages;
+  }
+  if (base.masters) {
+    let changed = false;
+    const nextMasters = base.masters.map((master) => {
+      const nextPages = master.pages.map(cleanPageColorDefaults);
+      if (nextPages.some((p, i) => p !== master.pages[i])) {
+        changed = true;
+        return { ...master, pages: nextPages };
+      }
+      return master;
+    });
+    if (changed) base.masters = nextMasters;
+  }
+  if (base.stories) {
+    const nextStories = base.stories.map(cleanStoryColorDefaults);
+    if (nextStories.some((st, i) => st !== base.stories![i])) base.stories = nextStories;
+  }
+  if (base.footnotes) {
+    const nextNotes = base.footnotes.map(cleanNoteItemColorDefaults);
+    if (nextNotes.some((n, i) => n !== base.footnotes![i])) base.footnotes = nextNotes;
+  }
+  if (base.endnotes) {
+    const nextNotes = base.endnotes.map(cleanNoteItemColorDefaults);
+    if (nextNotes.some((n, i) => n !== base.endnotes![i])) base.endnotes = nextNotes;
+  }
+  if (base.footnoteOptions) {
+    base.footnoteOptions = cleanNoteOptionsColorDefaults(base.footnoteOptions);
+  }
+  if (base.endnoteOptions) {
+    base.endnoteOptions = cleanNoteOptionsColorDefaults(base.endnoteOptions);
+  }
+  if (base.tableStories) {
+    let changed = false;
+    const nextTableStories = base.tableStories.map((story) => {
+      if (!story.table) return story;
+      const cleaned = cleanTableColorDefaults(story.table);
+      if (cleaned === story.table) return story;
+      changed = true;
+      return { ...story, table: cleaned };
+    });
+    if (changed) base.tableStories = nextTableStories;
+  }
+};
+
+/**
+ * mixedInkGroups를 omit-when-empty 규약으로 정규화한다.
+ *
+ * @param raw - 입력 배열
+ * @returns 유효 배열 또는 undefined
+ * @throws 없음
+ */
+const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined => {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: MixedInkGroupDef[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const candidate = entry as Partial<MixedInkGroupDef>;
+    if (typeof candidate.id !== "string" || typeof candidate.name !== "string" || !Array.isArray(candidate.inks)) {
+      continue;
+    }
+    const inks = candidate.inks.filter(
+      (ink): ink is MixedInkGroupDef["inks"][number] =>
+        typeof ink === "object" && ink !== null &&
+        typeof ink.name === "string" &&
+        (ink.type === "process" || ink.type === "spot") &&
+        typeof ink.initialPct === "number" &&
+        typeof ink.repeat === "number" &&
+        typeof ink.incrementPct === "number",
+    );
+    if (inks.length === 0) continue;
+    result.push({
+      id: candidate.id,
+      name: candidate.name,
+      inks: inks.map((ink) => ({ ...ink })),
+    });
+  }
+  return result.length > 0 ? result : undefined;
+};
+
+/**
+ * InkManagerConfig를 omit-when-undefined 규약으로 정규화한다.
+ *
+ * @param raw - 입력 설정
+ * @returns 정규화된 설정 또는 undefined
+ * @throws 없음
+ */
+const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const candidate = raw as InkManagerConfig;
+  const out: InkManagerConfig = {
+    ...(candidate.allSpotsToProcess !== undefined && { allSpotsToProcess: candidate.allSpotsToProcess }),
+    ...(candidate.useStandardLabValues !== undefined && { useStandardLabValues: candidate.useStandardLabValues }),
+    ...(candidate.overprintBlack100 !== undefined && { overprintBlack100: candidate.overprintBlack100 }),
+    ...(candidate.defaultOverprintMode !== undefined && { defaultOverprintMode: candidate.defaultOverprintMode }),
+  };
+  if (candidate.inks !== undefined) {
+    const inks: NonNullable<InkManagerConfig["inks"]> = {};
+    for (const [key, value] of Object.entries(candidate.inks)) {
+      if (typeof value !== "object" || value === null) continue;
+      const override: import("@/types").SpotInkOverride = {
+        ...(value.convertToProcess !== undefined && { convertToProcess: value.convertToProcess }),
+        ...(value.aliasTo !== undefined && { aliasTo: value.aliasTo }),
+        ...(value.printingOrder !== undefined && { printingOrder: value.printingOrder }),
+        ...(value.inkType !== undefined && { inkType: value.inkType }),
+        ...(value.solidity !== undefined && { solidity: value.solidity }),
+      };
+      if (Object.keys(override).length > 0) inks[key] = override;
+    }
+    if (Object.keys(inks).length > 0) out.inks = inks;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
 /**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
  *
@@ -496,6 +1078,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
+  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups);
+  const normalizedInkManager = normalizeInkManager(raw.inkManager);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
     base.styleName = base.styleName.trim();
@@ -506,6 +1090,10 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   else delete base.styles;
   if (normalizedColors !== undefined) base.colors = normalizedColors;
   else delete base.colors;
+  if (normalizedMixedInkGroups !== undefined) base.mixedInkGroups = normalizedMixedInkGroups;
+  else delete base.mixedInkGroups;
+  if (normalizedInkManager !== undefined) base.inkManager = normalizedInkManager;
+  else delete base.inkManager;
   if (normalizedLists !== undefined) base.lists = normalizedLists;
   else delete base.lists;
 
@@ -628,6 +1216,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     };
     return normalizePageMasterFields(withBleed, validMasterIds);
   });
+
+  cleanDocumentColorDefaults(base);
 
   if ('tableStories' in base) {
     if (!Array.isArray(base.tableStories)) {

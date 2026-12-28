@@ -18,6 +18,13 @@ import type {
   Font,
   CMYKColorSet,
   CMYKColor,
+  BaseColorSwatch,
+  TintColorSwatch,
+  MixedInkColorSwatch,
+  PrintColorSpec,
+  PrintColorSpecOptions,
+  InkManagerConfig,
+  PlacedSpotInkInfo,
   ParagraphStyle,
   TextStyle,
   TextLineData,
@@ -386,6 +393,7 @@ export type ColorRegistryEngine = {
   /**
    * 색상 데이터로 초기화한다 (동기).
    * @param colorSet - CMYK 색상 정의
+   * @returns 없음
    */
   init(colorSet: CMYKColorSet): void;
   /**
@@ -397,9 +405,29 @@ export type ColorRegistryEngine = {
   /**
    * 색상 이름으로 #RRGGBB hex 문자열을 반환한다.
    * @param name - CMYKColorSet에 등록된 키
-   * @returns #RRGGBB hex. 미등록 이름은 기본 색상 hex.
+   * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
+   * @returns #RRGGBB hex 또는 'transparent'. 미등록 이름은 기본 색상 hex.
    */
-  getCSSColor(name: string): string;
+  getCSSColor(name: string, tint?: number): string;
+  /**
+   * 색상 이름을 출력용 PrintColorSpec으로 해석한다.
+   * @param name - CMYKColorSet에 등록된 키
+   * @param options - Tint/Overprint/텍스트·선 여부/Ink Manager 옵션
+   * @returns PrintColorSpec
+   */
+  getPrintColorSpec(name: string, options?: PrintColorSpecOptions): PrintColorSpec;
+  /**
+   * 색상 이름이 별색(Spot) 계열인지 판정한다.
+   * @param name - CMYKColorSet에 등록된 키
+   * @returns 별색이면 true
+   */
+  isSpot(name: string): boolean;
+  /**
+   * 색상 이름의 원본 스와치 엔트리를 반환한다.
+   * @param name - CMYKColorSet에 등록된 키
+   * @returns 정규화된 스와치 또는 미등록 시 undefined
+   */
+  getSwatch(name: string): BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch | undefined;
   /**
    * 투명도 값을 2자리 hex alpha로 변환한다.
    * @param opacity - 0~1 투명도
@@ -419,6 +447,8 @@ export type EngineResources = {
   fontLoader: FontLoaderEngine;
   /** Node 호환 색상 레지스트리 */
   colorRegistry: ColorRegistryEngine;
+  /** 문서 레벨 Ink Manager 설정 (선택). */
+  inkManager?: InkManagerConfig;
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -543,6 +573,14 @@ export type ImageEngineData = {
   flipY?: boolean;
   /** 이미지 콘텐츠 개별 회전 각도 (도) */
   rotation?: number;
+  /** 그레이스케일/1비트 이미지 별색 착색 스와치 키 (omit-when-undefined) */
+  colorizeColor?: string;
+  /** 별색 착색 Tint 농도 (0–100, 기본 100) */
+  colorizeTint?: number;
+  /** 별색 착색 오버프린트 지정 (기본 false) */
+  colorizeOverprint?: boolean;
+  /** 배치 이미지 내장 별색 목록 (omit-when-empty) */
+  placedSpotInks?: PlacedSpotInkInfo[];
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -695,6 +733,13 @@ export type {
   Font,
   CMYKColorSet,
   CMYKColor,
+  BaseColorSwatch,
+  TintColorSwatch,
+  MixedInkColorSwatch,
+  PrintColorSpec,
+  PrintColorSpecOptions,
+  InkManagerConfig,
+  PlacedSpotInkInfo,
   ParagraphStyle,
   TextStyle,
   InheritStyle,

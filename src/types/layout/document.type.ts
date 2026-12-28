@@ -1,4 +1,11 @@
-import { CMYKColorSet, NamedStyles, ParagraphStyle, TextStyle } from "../style";
+import {
+  CMYKColorSet,
+  InkManagerConfig,
+  MixedInkGroupDef,
+  NamedStyles,
+  ParagraphStyle,
+  TextStyle,
+} from "../style";
 import { FrameData } from "./frame.type";
 import type { MasterPageData, PageVariableContext } from "./master-page.type";
 import { PageData } from "./page.type";
@@ -250,6 +257,12 @@ export type DocumentData = {
    * "해석 엔진"이 아니라 "스냅샷 데이터"다.
    */
   colors?: CMYKColorSet;
+
+  /** Mixed Ink Group 정의 목록. omit-when-empty. */
+  mixedInkGroups?: MixedInkGroupDef[];
+
+  /** 문서 레벨 Ink Manager 설정. omit-when-undefined. */
+  inkManager?: InkManagerConfig;
 
   /** 마스터 페이지 레지스트리. omit-when-empty */
   masters?: MasterPageData[];

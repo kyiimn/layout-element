@@ -1,0 +1,503 @@
+import { describe, expect, it } from "vitest";
+import type {
+  CMYKColorSet,
+  DocumentData,
+  EndnoteOptions,
+  FrameData,
+  PageData,
+  StoryData,
+  TableData,
+} from "@/types";
+import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
+import {
+  countSwatchReferences,
+  findUnusedSwatches,
+  mergeColorsInDocumentData,
+  renameColorInDocumentData,
+  replaceColorInDocumentData,
+} from "./color-references";
+
+const COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
+
+const makePage = (id: string, children: FrameData[]): PageData => ({
+  id,
+  width: 210,
+  height: 297,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: {},
+  textStyle: {
+    color: "SpotA",
+    underlineColor: "SpotA",
+    breaklineColor: "SpotA",
+    outlineColor: "SpotA",
+  },
+  children,
+});
+
+const makeColorSet = (): CMYKColorSet => ({
+  SpotA: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 255, y: 255, k: 0 },
+    spotName: "PANTONE SpotA",
+  },
+  ProcessRed: { c: 255, m: 0, y: 0, k: 0 },
+  TintA: { kind: "tint", parentName: "SpotA", tint: 50 },
+  MixA: {
+    kind: "mixed-ink",
+    components: [
+      { name: "SpotA", type: "spot", tint: 40 },
+      { name: "Cyan", type: "process", tint: 20 },
+    ],
+  },
+  Unused: { c: 0, m: 0, y: 0, k: 100 },
+  LinkedSpot: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "cmyk",
+    cmyk: { c: 0, m: 180, y: 90, k: 0 },
+    spotName: "PANTONE Linked",
+    linkedExternal: true,
+  },
+});
+
+const makeTable = (): TableData => ({
+  type: "table",
+  id: "table-1",
+  colWidths: [40],
+  borders: {
+    h: [[{ width: 0.1, color: "SpotA", style: "solid" }]],
+    v: [[{ width: 0.1, color: "SpotA", style: "solid" }]],
+  },
+  children: [
+    {
+      type: "tr",
+      id: "tr-1",
+      height: 10,
+      children: [
+        {
+          type: "td",
+          id: "cell-1",
+          backgroundColor: "SpotA",
+          diagonalColor: "SpotA",
+          diagonalWidth: 0.1,
+          children: [
+            {
+              type: "frame",
+              id: "cell-nested-frame",
+              left: 0,
+              top: 0,
+              width: 1,
+              height: 1,
+              backgroundColor: "SpotA",
+            },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+const makeDoc = (): DocumentData => {
+  const textFrameFrame: FrameData = {
+    type: "frame",
+    id: "tf-host",
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    children: {
+      type: "text-frame",
+      id: "tf-1",
+      textStyle: {
+        color: "SpotA",
+        underlineColor: "SpotA",
+        breaklineColor: "SpotA",
+        outlineColor: "SpotA",
+      },
+      paragraphs: [
+        {
+          textStyle: {
+            color: "SpotA",
+            underlineColor: "SpotA",
+            breaklineColor: "SpotA",
+            outlineColor: "SpotA",
+          },
+        },
+      ],
+      content: [
+        {
+          content: "text",
+          textInlineStyle: {
+            color: "SpotA",
+            underlineColor: "SpotA",
+            breaklineColor: "SpotA",
+            outlineColor: "SpotA",
+          },
+        },
+      ],
+      column: [40, 40],
+      gap: [4],
+      columnRule: { width: 0.5, color: "SpotA" },
+    },
+  };
+  const imageFrame: FrameData = {
+    type: "frame",
+    id: "img-host",
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    children: {
+      type: "image",
+      id: "img-1",
+      dpi: 300,
+      url: "img.png",
+      colorizeColor: "SpotA",
+      placedSpotInks: [
+        {
+          spotName: "PANTONE Linked",
+          alternate: { model: "cmyk", cmyk: { c: 0, m: 180, y: 90, k: 0 } },
+          sourceFormat: "pdf",
+        },
+      ],
+    },
+  };
+  const tableFrame: FrameData = {
+    type: "frame",
+    id: "table-host",
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    children: makeTable(),
+  };
+  const mainFrame: FrameData = {
+    type: "frame",
+    id: "frame-1",
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    backgroundColor: "SpotA",
+    borderColor: "SpotA",
+    shape: "line",
+    lineStyle: { strokeColor: "SpotA" },
+    children: [textFrameFrame, imageFrame, tableFrame],
+  };
+  const masterFrame: FrameData = {
+    type: "frame",
+    id: "master-frame-1",
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    borderColor: "SpotA",
+  };
+  const story: StoryData = {
+    id: "story-1",
+    paragraphs: [
+      {
+        textStyle: {
+          color: "SpotA",
+          underlineColor: "SpotA",
+          breaklineColor: "SpotA",
+          outlineColor: "SpotA",
+        },
+      },
+    ],
+    content: [
+      {
+        content: "story text",
+        textInlineStyle: {
+          color: "SpotA",
+          underlineColor: "SpotA",
+          breaklineColor: "SpotA",
+          outlineColor: "SpotA",
+        },
+      },
+    ],
+  };
+  return {
+    id: "doc-1",
+    width: 210,
+    height: 297,
+    columns: 1,
+    gap: 0,
+    paragraphStyle: {},
+    textStyle: {
+      color: "SpotA",
+      underlineColor: "SpotA",
+      breaklineColor: "SpotA",
+      outlineColor: "SpotA",
+    },
+    pages: [makePage("page-1", [mainFrame])],
+    masters: [
+      {
+        id: "master-1",
+        prefix: "M",
+        name: "Master",
+        pages: [makePage("master-page-1", [masterFrame])],
+      },
+    ],
+    styles: [
+      {
+        name: "Style1",
+        textStyle: {
+          color: "SpotA",
+          underlineColor: "SpotA",
+          breaklineColor: "SpotA",
+          outlineColor: "SpotA",
+        },
+      },
+    ],
+    stories: [story],
+    colors: makeColorSet(),
+    mixedInkGroups: [
+      {
+        id: "group-1",
+        name: "Group1",
+        inks: [
+          { name: "SpotA", type: "spot", initialPct: 10, repeat: 2, incrementPct: 5 },
+        ],
+      },
+    ],
+    inkManager: {
+      inks: {
+        SpotA: { aliasTo: "SpotA", printingOrder: 1 },
+      },
+    },
+    footnoteOptions: {
+      ...DEFAULT_FOOTNOTE_OPTIONS,
+      ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, color: "SpotA" },
+      continuationRuleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.continuationRuleAbove, color: "SpotA" },
+    },
+    endnoteOptions: {
+      ...DEFAULT_ENDNOTE_OPTIONS,
+      rule: { enabled: true, weightMm: 0.25, style: "solid", color: "SpotA", offsetMm: 1 },
+    } as unknown as EndnoteOptions,
+  };
+};
+
+const expectStyleName = (style: Record<string, unknown> | undefined, name: string): void => {
+  for (const field of COLOR_FIELDS) {
+    expect(style?.[field]).toBe(name);
+  }
+};
+
+const expectAllReferences = (doc: DocumentData, name: string, expectSwatchDag = true): void => {
+  expectStyleName(doc.textStyle as Record<string, unknown>, name);
+  expectStyleName(doc.pages?.[0]?.textStyle as Record<string, unknown>, name);
+  expectStyleName(doc.masters?.[0]?.pages?.[0]?.textStyle as Record<string, unknown>, name);
+  expectStyleName(doc.styles?.[0]?.textStyle as Record<string, unknown>, name);
+  expectStyleName(doc.stories?.[0]?.paragraphs?.[0]?.textStyle as Record<string, unknown>, name);
+  const storyRun = doc.stories?.[0]?.content?.[0];
+  if (typeof storyRun === "object") {
+    expectStyleName(storyRun.textInlineStyle as Record<string, unknown>, name);
+  } else {
+    throw new Error("expected story inline run");
+  }
+
+  const mainFrame = doc.pages?.[0]?.children?.[0];
+  expect(mainFrame?.backgroundColor).toBe(name);
+  expect(mainFrame?.borderColor).toBe(name);
+  expect(mainFrame?.lineStyle?.strokeColor).toBe(name);
+
+  const childFrames = mainFrame?.children;
+  if (!Array.isArray(childFrames)) throw new Error("expected frame children array");
+  const tfFrame = childFrames[0];
+  const tf = tfFrame?.children;
+  if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
+  expectStyleName(tf.textStyle as Record<string, unknown>, name);
+  expectStyleName(tf.paragraphs?.[0]?.textStyle as Record<string, unknown>, name);
+  const inline = tf.content?.[0];
+  if (typeof inline !== "object") throw new Error("expected inline run");
+  expectStyleName(inline.textInlineStyle as Record<string, unknown>, name);
+  expect(tf.columnRule?.color).toBe(name);
+
+  const imgFrame = childFrames[1];
+  const img = imgFrame?.children;
+  if (!img || Array.isArray(img) || img.type !== "image") throw new Error("expected image");
+  expect(img.colorizeColor).toBe(name);
+
+  const tableFrame = childFrames[2];
+  const table = tableFrame?.children;
+  if (!table || Array.isArray(table) || table.type !== "table") throw new Error("expected table");
+  expect(table.borders?.h?.[0]?.[0]?.color).toBe(name);
+  expect(table.borders?.v?.[0]?.[0]?.color).toBe(name);
+  const cell = table.children?.[0]?.children?.[0];
+  expect(cell?.backgroundColor).toBe(name);
+  expect(cell?.diagonalColor).toBe(name);
+  expect(cell?.children?.[0]?.backgroundColor).toBe(name);
+
+  const masterFrame = doc.masters?.[0]?.pages?.[0]?.children?.[0];
+  expect(masterFrame?.borderColor).toBe(name);
+
+  expect(doc.footnoteOptions?.ruleAbove.color).toBe(name);
+  expect(doc.footnoteOptions?.continuationRuleAbove.color).toBe(name);
+  expect((doc.endnoteOptions as unknown as { rule?: { color?: string } })?.rule?.color).toBe(name);
+
+  if (expectSwatchDag) {
+    const tint = doc.colors?.["TintA"];
+    expect(tint && "kind" in tint && tint.kind === "tint" ? tint.parentName : undefined).toBe(name);
+    const mix = doc.colors?.["MixA"];
+    expect(
+      mix && "kind" in mix && mix.kind === "mixed-ink"
+        ? mix.components.find((c) => c.type === "spot")?.name
+        : undefined,
+    ).toBe(name);
+  }
+  expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe(name);
+  expect(Object.keys(doc.inkManager?.inks ?? {})).toContain(name);
+  expect(doc.inkManager?.inks?.[name]?.aliasTo).toBe(name);
+};
+
+describe("color-references — 15-path atomic rewriting", () => {
+  it("renames a swatch across every reference path and chains A → B → C", () => {
+    const src = makeDoc();
+    const snapshot = structuredClone(src);
+    const baseCount = countSwatchReferences(src, "SpotA");
+    expect(baseCount).toBeGreaterThan(20);
+
+    const renamed = renameColorInDocumentData(src, "SpotA", "SpotB");
+    expect(src).toEqual(snapshot);
+    expect(renamed.colors?.["SpotA"]).toBeUndefined();
+    expect(renamed.colors?.["SpotB"]).toBeDefined();
+    expectAllReferences(renamed, "SpotB");
+    expect(countSwatchReferences(renamed, "SpotA")).toBe(0);
+    expect(countSwatchReferences(renamed, "SpotB")).toBe(baseCount);
+
+    const chained = renameColorInDocumentData(renamed, "SpotB", "SpotC");
+    expect(chained.colors?.["SpotB"]).toBeUndefined();
+    expect(chained.colors?.["SpotC"]).toBeDefined();
+    expectAllReferences(chained, "SpotC");
+    expect(countSwatchReferences(chained, "SpotC")).toBe(baseCount);
+  });
+
+  it("replaces a deleted swatch reference with a process swatch and cleans mixed inks", () => {
+    const src = makeDoc();
+    const result = replaceColorInDocumentData(src, "SpotA", "ProcessRed");
+    expect(result.colors?.["SpotA"]).toBeUndefined();
+    expect(result.colors?.["ProcessRed"]).toBeDefined();
+    expect(countSwatchReferences(result, "SpotA")).toBe(0);
+    expect(result.colors?.["TintA"] && "parentName" in result.colors["TintA"] ? result.colors["TintA"].parentName : undefined).toBe("ProcessRed");
+    expect(result.colors?.["MixA"]).toBeUndefined();
+    expectAllReferences(result, "ProcessRed", false);
+  });
+
+  it("merges duplicate process channels and keeps valid mixed inks after replacement", () => {
+    const src = makeDoc();
+    src.colors = {
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      SpotB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 255, k: 0 },
+      },
+      ProcessCyan: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      },
+      MixKeep: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotA", type: "spot", tint: 50 },
+          { name: "SpotB", type: "spot", tint: 10 },
+          { name: "Cyan", type: "process", tint: 20 },
+        ],
+      },
+    };
+    const result = replaceColorInDocumentData(src, "SpotA", "ProcessCyan");
+    const mix = result.colors?.["MixKeep"];
+    expect(mix && "kind" in mix && mix.kind === "mixed-ink").toBe(true);
+    if (mix && "kind" in mix && mix.kind === "mixed-ink") {
+      expect(mix.components).toEqual([
+        expect.objectContaining({ name: "Cyan", type: "process", tint: 70 }),
+        expect.objectContaining({ name: "SpotB", type: "spot", tint: 10 }),
+      ]);
+      expect(mix.components.filter((c) => c.name === "Cyan")).toHaveLength(1);
+    }
+  });
+
+  it("merges multiple swatches into a target and rewrites every reference", () => {
+    const src = makeDoc();
+    const merged = mergeColorsInDocumentData(src, ["SpotA", "TintA"], "ProcessRed");
+    expect(merged.colors?.["SpotA"]).toBeUndefined();
+    expect(merged.colors?.["TintA"]).toBeUndefined();
+    expect(merged.colors?.["ProcessRed"]).toBeDefined();
+    expect(countSwatchReferences(merged, "SpotA")).toBe(0);
+    expect(countSwatchReferences(merged, "TintA")).toBe(0);
+    expect(merged.textStyle.color).toBe("ProcessRed");
+    expect(merged.pages?.[0]?.children?.[0]?.backgroundColor).toBe("ProcessRed");
+    expect(merged.mixedInkGroups?.[0]?.inks[0]?.name).toBe("ProcessRed");
+    expect(merged.inkManager?.inks?.["ProcessRed"]?.aliasTo).toBe("ProcessRed");
+  });
+
+  it("keeps a target swatch when it is also included in sourceNames", () => {
+    const src = makeDoc();
+    const merged = mergeColorsInDocumentData(src, ["SpotA", "TintA"], "SpotA");
+    expect(merged.colors?.["SpotA"]).toBeDefined();
+    expect(merged.colors?.["TintA"]).toBeUndefined();
+    expectAllReferences(merged, "SpotA", false);
+  });
+
+  it("finds unused swatches but keeps parents referenced by tint/mixed inks, linked external spots, and system swatches", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...makeColorSet(),
+      ParentOnly: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 255, k: 0 },
+      },
+      TintChild: { kind: "tint", parentName: "ParentOnly", tint: 30 },
+      MixParent: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      },
+      MixChild: {
+        kind: "mixed-ink",
+        components: [
+          { name: "MixParent", type: "spot", tint: 30 },
+          { name: "Cyan", type: "process", tint: 10 },
+        ],
+      },
+      "[None]": {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        systemRole: "none",
+      },
+    };
+    const unused = findUnusedSwatches(doc);
+    expect(unused).toEqual(["ProcessRed", "TintA", "MixA", "Unused", "TintChild", "MixChild"]);
+    expect(unused).not.toContain("SpotA");
+    expect(unused).not.toContain("ParentOnly");
+    expect(unused).not.toContain("MixParent");
+    expect(unused).not.toContain("LinkedSpot");
+    expect(unused).not.toContain("[None]");
+  });
+
+  it("counts references across all path classes", () => {
+    const doc = makeDoc();
+    // 9개 스타일 묶음(doc/page/master/style/story-paragraph/story-run/tf/tf-paragraph/tf-run) × 4필드
+    // + 프레임 4 + 이미지 1 + columnRule 1 + 표 5 + 각주/미주 구분선 3
+    // + 스와치 DAG 2 + mixedInkGroups 1 + inkManager key/aliasTo 2
+    expect(countSwatchReferences(doc, "SpotA")).toBe(9 * 4 + 4 + 1 + 1 + 5 + 3 + 2 + 1 + 2);
+    expect(countSwatchReferences(doc, "not-present")).toBe(0);
+  });
+});

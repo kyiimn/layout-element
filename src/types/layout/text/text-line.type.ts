@@ -92,6 +92,12 @@ export type TextDecorationRect = {
    * hex 역변환 없이 이 이름으로 `colorRegistry.get()`을 수행한다.
    */
   colorName: string;
+
+  /** 선 색상 Tint 농도 (0–100, 기본 100). */
+  colorTint?: number;
+
+  /** 선 색상 오버프린트 지정. */
+  colorOverprint?: boolean;
 };
 
 /**

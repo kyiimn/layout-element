@@ -242,10 +242,12 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    const normalized = this._normalizeOpacityField(
-      this._normalizeLineStyleField(
-        this._normalizeShapeField(
-          this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+    const normalized = this._normalizeColorEffectFields(
+      this._normalizeOpacityField(
+        this._normalizeLineStyleField(
+          this._normalizeShapeField(
+            this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+          ),
         ),
       ),
     );
@@ -336,6 +338,7 @@ export class FrameEngine {
     normalized = this._normalizeShapeField(normalized);
     normalized = this._normalizeLineStyleField(normalized);
     normalized = this._normalizeOpacityField(normalized);
+    normalized = this._normalizeColorEffectFields(normalized);
     if (normalized.autoHeight !== true && 'autoHeight' in normalized) {
       const { autoHeight: _omitted, ...rest } = normalized;
       normalized = rest;
@@ -419,6 +422,40 @@ export class FrameEngine {
       return rest;
     }
     return { ...d, lineStyle: normalized };
+  }
+
+  /**
+   * 배경/테두리 Tint·Overprint 필드를 omit-when-default 규약으로 정규화한다.
+   * (`tint === 100`, `overprint === false`/무효값은 키를 소거한다.)
+   */
+  private _normalizeColorEffectFields(d: FrameData): FrameData {
+    let changed = false;
+    const out: Record<string, unknown> = { ...d };
+    for (const key of ["backgroundTint", "borderTint"] as const) {
+      if (!(key in out)) continue;
+      const value = out[key];
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        delete out[key];
+        changed = true;
+        continue;
+      }
+      const clamped = Math.max(0, Math.min(100, value));
+      if (clamped === 100) {
+        delete out[key];
+        changed = true;
+      } else if (clamped !== value) {
+        out[key] = clamped;
+        changed = true;
+      }
+    }
+    for (const key of ["backgroundOverprint", "borderOverprint"] as const) {
+      if (!(key in out)) continue;
+      const value = out[key];
+      if (value === true) continue;
+      delete out[key];
+      changed = true;
+    }
+    return changed ? (out as FrameData) : d;
   }
 
   /**
@@ -1727,6 +1764,7 @@ export class FrameEngine {
 
     const doc = this._findPageEngine();
     const colorRegistry = doc?._colorRegistry;
+    const inkManager = doc?.inkManager;
 
     const selfOpacity = this._data.opacity ?? 1;
     const effectiveOpacity = Math.max(0, Math.min(1, inheritedOpacity * selfOpacity));
@@ -1745,8 +1783,16 @@ export class FrameEngine {
     const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
     if (this.isLine) {
       const resolved = this.resolvedLineStyle;
+      const lineStyle = this._data.lineStyle;
+      const colorSpec = colorRegistry?.getPrintColorSpec(resolved.strokeColor, {
+        ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
+        ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
+        isTextOrLine: true,
+        ...(inkManager !== undefined ? { inkManager } : {}),
+      });
       data.push({
         color: colorRegistry ? colorRegistry.get(resolved.strokeColor) : undefined,
+        ...(colorSpec !== undefined ? { colorSpec } : {}),
         ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
         data: this.extractData,
         rect: {
@@ -1762,13 +1808,31 @@ export class FrameEngine {
       return data;
     }
 
+    const borderColorSpec = this._data.borderColor && colorRegistry
+      ? colorRegistry.getPrintColorSpec(this._data.borderColor, {
+          ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
+          ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        })
+      : undefined;
+    const backgroundSpec = this._data.backgroundColor && colorRegistry
+      ? colorRegistry.getPrintColorSpec(this._data.backgroundColor, {
+          ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
+          ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
+          isTextOrLine: false,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        })
+      : undefined;
     data.push({
       color: this._data.borderColor && colorRegistry
         ? colorRegistry.get(this._data.borderColor)
         : undefined,
+      ...(borderColorSpec !== undefined ? { colorSpec: borderColorSpec } : {}),
       backgroundColor: this._data.backgroundColor && colorRegistry
         ? colorRegistry.get(this._data.backgroundColor)
         : undefined,
+      ...(backgroundSpec !== undefined ? { backgroundColorSpec: backgroundSpec } : {}),
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
       data: this.extractData,
@@ -1814,7 +1878,10 @@ export class FrameEngine {
       if (child instanceof FrameEngine) data.push(...child._buildPrintPostData(effectiveOpacity));
       else if (child instanceof TextFrameEngine) appendWithOpacity(child.printPostData);
       else if (child instanceof ImageEngine) {
-        appendWithOpacity(child.buildPrintPostData(this.contentAbsRect, clipBorderRadius, clipShape));
+        appendWithOpacity(child.buildPrintPostData(this.contentAbsRect, clipBorderRadius, clipShape, {
+          ...(colorRegistry !== undefined ? { colorRegistry } : {}),
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        }));
       }
       else if (child instanceof TableEngine) {
         appendWithOpacity(child.printPostData);
@@ -1826,11 +1893,18 @@ export class FrameEngine {
 
   private _findPageEngine(): PageEngine | null {
     let p: FrameEngineParent = this._parent;
-    while (p instanceof FrameEngine) {
-      p = p.parent;
+    while (!(p instanceof PageEngine)) {
+      if (p instanceof FrameEngine) {
+        p = p.parent;
+      } else if (p instanceof TableCellEngine) {
+        const owner = p.parentFrame;
+        if (!owner) return null;
+        p = owner.parent;
+      } else {
+        return null;
+      }
     }
-    if (p instanceof PageEngine) return p;
-    return null;
+    return p;
   }
 
   /**
@@ -2782,6 +2856,10 @@ export class FrameEngine {
         ...(imgData.flipX ? { flipX: true } : {}),
         ...(imgData.flipY ? { flipY: true } : {}),
         ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
+        ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
+        ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
+        ...(imgData.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+        ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
       };
       imgEngine.id = imgData.id;
       imgEngine.zIndex = imgData.zIndex;
@@ -2813,6 +2891,10 @@ export class FrameEngine {
       ...(imgData.flipX ? { flipX: true } : {}),
       ...(imgData.flipY ? { flipY: true } : {}),
       ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
+      ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
+      ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
+      ...(imgData.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
     });
     newEngine.id = imgData.id;
     newEngine.zIndex = imgData.zIndex;

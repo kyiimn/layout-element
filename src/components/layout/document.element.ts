@@ -1,6 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
-import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
+import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition, MixedInkGroupDef, InkManagerConfig } from "@/types";
 import { normalizeDocumentData } from "@/engine";
 import type { BookDocumentRuntimeContext, MasterPageData, PageVariableContext } from "@/types";
 import type { DataRecord } from "@/types/layout/data-merge.type";
@@ -129,8 +129,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 명명 스타일 레지스트리 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _styles?: NamedStyles;
 
-  /** CMYK 색상 스냅샷 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
+  /** CMYK/별색 색상 스냅샷 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _colors?: CMYKColorSet;
+
+  /** Mixed Ink Group 정의 목록 (omit-when-empty). */
+  private _mixedInkGroups?: MixedInkGroupDef[];
+
+  /** 문서 레벨 Ink Manager 설정 (omit-when-undefined). */
+  private _inkManager?: InkManagerConfig;
 
   /** 명명된 목록 정의 레지스트리 (InDesign Define Lists 대응). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _lists?: ListDefinition[];
@@ -417,6 +423,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       textStyle: this._textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
       ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
+      ...(this._mixedInkGroups !== undefined && this._mixedInkGroups.length > 0 && { mixedInkGroups: this._mixedInkGroups }),
+      ...(this._inkManager !== undefined && { inkManager: this._inkManager }),
       ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
       width: this._width,
       height: this._height,
@@ -539,11 +547,16 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    *    re-fold + `:host` 재적용 + 재렌더(포커스 편집 프레임 포함).
    *
    * @param styles - 새 명명 스타일 정의 목록 (`undefined`면 기존 유지)
-   * @param colors - 새 CMYK 색상셋 (`undefined`면 기존 유지)
+   * @param colors - 새 CMYK/별색 색상셋 (`undefined`면 기존 유지)
+   * @param options - Mixed Ink Group/Ink Manager 선택 갱신 옵션
    * @returns 없음
    * @throws 없음 — 문서가 연결되지 않았으면 무동작
    */
-  updateStyleResources(styles: NamedStyles | undefined, colors: CMYKColorSet | undefined): void {
+  updateStyleResources(
+    styles: NamedStyles | undefined,
+    colors: CMYKColorSet | undefined,
+    options?: { mixedInkGroups?: MixedInkGroupDef[]; inkManager?: InkManagerConfig },
+  ): void {
     if (!this.isConnected) return;
     if (styles !== undefined) {
       this._styles = styles.length > 0 ? styles : undefined;
@@ -551,6 +564,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     if (colors !== undefined) {
       this._colors = Object.keys(colors).length > 0 ? colors : undefined;
       void ColorRegistry.getInstance().init(colors);
+    }
+    if (options !== undefined && 'mixedInkGroups' in options) {
+      this._mixedInkGroups = options.mixedInkGroups !== undefined && options.mixedInkGroups.length > 0
+        ? options.mixedInkGroups
+        : undefined;
+    }
+    if (options !== undefined && 'inkManager' in options) {
+      this._inkManager = options.inkManager;
     }
 
     if (this._engine) {
@@ -563,6 +584,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         if (Object.keys(colors).length > 0) nextEngineData.colors = colors;
         else delete nextEngineData.colors;
       }
+      if (options !== undefined && 'mixedInkGroups' in options) {
+        if (this._mixedInkGroups !== undefined) nextEngineData.mixedInkGroups = this._mixedInkGroups;
+        else delete nextEngineData.mixedInkGroups;
+      }
+      if (options !== undefined && 'inkManager' in options) {
+        if (this._inkManager !== undefined) nextEngineData.inkManager = this._inkManager;
+        else delete nextEngineData.inkManager;
+      }
       this._engine.data = nextEngineData;
     }
 
@@ -574,6 +603,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
     for (const el of this.querySelectorAll('x-layout-text-frame')) {
       (el as LayoutTextFrameElement).refreshStyleResources();
+    }
+    for (const el of this.querySelectorAll('x-layout-frame, x-layout-table, x-layout-td')) {
+      (el as unknown as { layout?: () => void }).layout?.();
+    }
+    for (const el of this.querySelectorAll('x-layout-image')) {
+      void (el as unknown as { render?: () => Promise<void> }).render?.();
     }
     if (this._engine?.data.stories?.length) {
       this._engine.relayoutThreads(undefined, undefined, true);
@@ -1927,6 +1962,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const prevColors = this._colors;
       this._styles = data.styles && data.styles.length > 0 ? data.styles : undefined;
       this._colors = data.colors && Object.keys(data.colors).length > 0 ? data.colors : undefined;
+      this._mixedInkGroups = data.mixedInkGroups && data.mixedInkGroups.length > 0 ? data.mixedInkGroups : undefined;
+      this._inkManager = data.inkManager;
       this._lists = data.lists && data.lists.length > 0 ? data.lists : undefined;
       if (data.colors !== undefined) {
         void ColorRegistry.getInstance().init(data.colors);
@@ -2145,6 +2182,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._styleName !== undefined && { styleName: this._styleName }),
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
       ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
+      ...(this._mixedInkGroups !== undefined && this._mixedInkGroups.length > 0 && { mixedInkGroups: this._mixedInkGroups }),
+      ...(this._inkManager !== undefined && { inkManager: this._inkManager }),
       ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),

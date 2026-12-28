@@ -399,9 +399,12 @@ export const DECORATION_MIN_THICKNESS_MM = 0.12;
  */
 export const TEXT_INLINE_STYLE_FIELDS = [
   "fontFamily", "fontSize", "fontWeight", "fontStyle", "color",
+  "colorTint", "colorOverprint",
   "letterSpacing", "widthRatio", "spaceRatio",
   "underline", "breakline", "outline",
-  "underlineColor", "breaklineColor", "outlineColor",
+  "underlineColor", "underlineColorTint", "underlineColorOverprint",
+  "breaklineColor", "breaklineColorTint", "breaklineColorOverprint",
+  "outlineColor", "outlineColorTint", "outlineColorOverprint",
 ] as const;
 
 /**

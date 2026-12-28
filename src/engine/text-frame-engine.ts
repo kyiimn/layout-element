@@ -220,6 +220,14 @@ const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
   underlineColor: DEFAULT_UNDERLINE_COLOR,
   breaklineColor: DEFAULT_BREAKLINE_COLOR,
   outlineColor: DEFAULT_OUTLINE_COLOR,
+  colorTint: 100,
+  colorOverprint: undefined as unknown as boolean,
+  underlineColorTint: undefined as unknown as number,
+  underlineColorOverprint: undefined as unknown as boolean,
+  breaklineColorTint: undefined as unknown as number,
+  breaklineColorOverprint: undefined as unknown as boolean,
+  outlineColorTint: undefined as unknown as number,
+  outlineColorOverprint: undefined as unknown as boolean,
 };
 
 export type ColumnRuleLocalSegment = {
@@ -229,6 +237,8 @@ export type ColumnRuleLocalSegment = {
   width: number;
   color: string;
   style: FrameBorderStyle;
+  tint?: number;
+  overprint?: boolean;
 };
 
 export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): TextFrameColumnRule | undefined => {
@@ -239,12 +249,18 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
   const insetBottom = rule.insetBottom !== undefined && Number.isFinite(rule.insetBottom) && rule.insetBottom > 0
     ? rule.insetBottom
     : undefined;
+  const tint =
+    typeof rule.tint === "number" && Number.isFinite(rule.tint)
+      ? Math.max(0, Math.min(100, rule.tint))
+      : undefined;
   return {
     width: rule.width,
     color: rule.color,
     ...(rule.style !== undefined && rule.style !== 'solid' ? { style: rule.style } : {}),
     ...(insetTop !== undefined ? { insetTop } : {}),
     ...(insetBottom !== undefined ? { insetBottom } : {}),
+    ...(tint !== undefined && tint !== 100 ? { tint } : {}),
+    ...(rule.overprint === true ? { overprint: true } : {}),
   };
 };
 
@@ -261,7 +277,9 @@ export const columnRulesEqual = (
     na.color === nb.color &&
     na.style === nb.style &&
     na.insetTop === nb.insetTop &&
-    na.insetBottom === nb.insetBottom
+    na.insetBottom === nb.insetBottom &&
+    na.tint === nb.tint &&
+    na.overprint === nb.overprint
   );
 };
 
@@ -3166,10 +3184,10 @@ export class TextFrameEngine {
           const rects: TextDecorationRect[] = [];
           // 밑줄/취소선 트랙을 독립 유지 — 한 글자에 둘 다 활성이면 두 rect가 모두 산출된다.
           const runs: Record<'underline' | 'breakline', {
-            active: boolean; color: string; colorName: string; thickness: number; startMm: number; endMm: number;
+            active: boolean; color: string; colorName: string; colorTint: number; colorOverprint: boolean | undefined; thickness: number; startMm: number; endMm: number;
           }> = {
-            underline: { active: false, color: '', colorName: '', thickness: 0, startMm: 0, endMm: 0 },
-            breakline: { active: false, color: '', colorName: '', thickness: 0, startMm: 0, endMm: 0 },
+            underline: { active: false, color: '', colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
+            breakline: { active: false, color: '', colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
           };
           type Track = typeof runs['underline'];
 
@@ -3190,6 +3208,8 @@ export class TextFrameEngine {
               height: track.thickness,
               color: track.color,
               colorName: track.colorName,
+              colorTint: track.colorTint,
+              ...(track.colorOverprint !== undefined ? { colorOverprint: track.colorOverprint } : {}),
             });
             track.active = false;
           };
@@ -3220,6 +3240,10 @@ export class TextFrameEngine {
               inlineStyle?.color,
               eff.color,
             );
+            const ulTint = inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
+            const blTint = inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
+            const ulOverprint = inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
+            const blOverprint = inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
             const ulOn = (inlineStyle?.underline ?? eff.underline!) === true;
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
 
@@ -3230,18 +3254,22 @@ export class TextFrameEngine {
               const track = runs[kind];
               const on = kind === 'underline' ? ulOn : blOn;
               const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
+              const tintForKind = kind === 'underline' ? ulTint : blTint;
+              const overprintForKind = kind === 'underline' ? ulOverprint : blOverprint;
               if (!on) {
                 flushTrack(track, kind);
                 continue;
               }
-              if (track.active && colorNameForKind === track.colorName) {
+              if (track.active && colorNameForKind === track.colorName && tintForKind === track.colorTint && overprintForKind === track.colorOverprint) {
                 track.endMm = charEndMm;
                 track.thickness = Math.max(track.thickness, thickness);
               } else {
                 flushTrack(track, kind);
                 track.active = true;
-                track.color = colorNameForKind !== '' ? colorRegistry.getCSSColor(colorNameForKind) : '';
+                track.color = colorNameForKind !== '' ? colorRegistry.getCSSColor(colorNameForKind, tintForKind) : '';
                 track.colorName = colorNameForKind;
+                track.colorTint = tintForKind;
+                track.colorOverprint = overprintForKind;
                 track.thickness = thickness;
                 track.startMm = charStartMm;
                 track.endMm = charEndMm;
@@ -5375,6 +5403,23 @@ export class TextFrameEngine {
   }
 
   /**
+   * 색상 리소스(같은 이름의 Lab/Tint/Overprint 변경 포함) 반영 후
+   * 증분 캐시를 무효화하고 장식선 색상을 재해석한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  public refreshStyleResources(): void {
+    this.resetIncrementalState();
+    this._charOuterStyleCache = new _LRU(5000);
+    this._charFlatStyleTextCache = new _LRU(5000);
+    this._charFlatStyleTopCache = new _LRU(5000);
+    if (this._columnContents.length > 0) {
+      this._computeDecorations();
+    }
+  }
+
+  /**
    * 다음 `data` setter의 `resetIncrementalState()`가 라인 수/오버플로우
    * 센티널을 보존하도록 현재 렌더 형태를 예약한다.
    *
@@ -5558,7 +5603,8 @@ export class TextFrameEngine {
     const outlineColorName = ol > 0
       ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
       : '';
-    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}`;
+    const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}`;
   }
 
   /**
@@ -5600,7 +5646,8 @@ export class TextFrameEngine {
 
     if (ol > 0) {
       const colorRegistry = this._resources.colorRegistry;
-      const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName) : '';
+      const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+      const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
 
@@ -5766,7 +5813,8 @@ export class TextFrameEngine {
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
     if (ol > 0) {
       const outlineColorName = inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!;
-      const outlineCssColor = outlineColorName !== '' ? this._resources.colorRegistry.getCSSColor(outlineColorName) : '';
+      const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+      const outlineCssColor = outlineColorName !== '' ? this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
 
@@ -6261,10 +6309,10 @@ export class TextFrameEngine {
           const { stripStart, stripEnd } = this._computeStripRange(part, line, p);
           const lineMaxFs = line.maxFontSize ?? baseFontSizeMm;
           const charBottomMm = lineMaxFs;
-          type Track = { active: boolean; colorName: string; thickness: number; startMm: number; endMm: number };
+          type Track = { active: boolean; colorName: string; colorTint: number; colorOverprint: boolean | undefined; thickness: number; startMm: number; endMm: number };
           const tracks: Record<'underline' | 'breakline', Track> = {
-            underline: { active: false, colorName: '', thickness: 0, startMm: 0, endMm: 0 },
-            breakline: { active: false, colorName: '', thickness: 0, startMm: 0, endMm: 0 },
+            underline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
+            breakline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
           };
           const flushTrack = (kind: 'underline' | 'breakline'): void => {
             const track = tracks[kind];
@@ -6278,8 +6326,10 @@ export class TextFrameEngine {
               y: lineTopMm + yForKind,
               width: track.endMm - track.startMm,
               height: track.thickness,
-              color: track.colorName !== '' ? this._resources.colorRegistry.getCSSColor(track.colorName) : '',
+              color: track.colorName !== '' ? this._resources.colorRegistry.getCSSColor(track.colorName, track.colorTint) : '',
               colorName: track.colorName,
+              colorTint: track.colorTint,
+              ...(track.colorOverprint !== undefined ? { colorOverprint: track.colorOverprint } : {}),
             });
             track.active = false;
           };
@@ -6296,6 +6346,10 @@ export class TextFrameEngine {
             const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
             const ulColorName = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color);
             const blColorName = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color);
+            const ulTint = inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
+            const blTint = inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
+            const ulOverprint = inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
+            const blOverprint = inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
             // underline은 조합 마커로 강제 활성 — breakline만 런 설정 폴백.
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
             const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
@@ -6305,17 +6359,21 @@ export class TextFrameEngine {
               const track = tracks[kind];
               const on = kind === 'underline' ? true : blOn;
               const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
+              const tintForKind = kind === 'underline' ? ulTint : blTint;
+              const overprintForKind = kind === 'underline' ? ulOverprint : blOverprint;
               if (!on) {
                 flushTrack(kind);
                 continue;
               }
-              if (track.active && colorNameForKind === track.colorName) {
+              if (track.active && colorNameForKind === track.colorName && tintForKind === track.colorTint && overprintForKind === track.colorOverprint) {
                 track.endMm = charEndMm;
                 track.thickness = Math.max(track.thickness, thickness);
               } else {
                 flushTrack(kind);
                 track.active = true;
                 track.colorName = colorNameForKind;
+                track.colorTint = tintForKind;
+                track.colorOverprint = overprintForKind;
                 track.thickness = thickness;
                 track.startMm = charStartMm;
                 track.endMm = charEndMm;
@@ -8041,6 +8099,11 @@ export class TextFrameEngine {
     return this._cursorLineWalkCache;
   }
 
+  /** 이 문단 엔진의 리소스 번들 (inkManager 포함) */
+  public get resources(): EngineResources {
+    return this._resources;
+  }
+
   /** 장평 비율 */
   public get widthRatio(): number {
     return this.effectiveTextStyle.widthRatio!;
@@ -8175,6 +8238,8 @@ export class TextFrameEngine {
         width: rule.width,
         color: rule.color,
         style: rule.style ?? 'solid',
+        ...(rule.tint !== undefined ? { tint: rule.tint } : {}),
+        ...(rule.overprint !== undefined ? { overprint: rule.overprint } : {}),
       });
     }
     return segments;
@@ -8488,9 +8553,17 @@ export class TextFrameEngine {
       ...(inline.underline !== undefined && { underline: inline.underline }),
       ...(inline.breakline !== undefined && { breakline: inline.breakline }),
       ...(inline.outline !== undefined && { outline: inline.outline }),
+      ...(inline.colorTint !== undefined && { colorTint: inline.colorTint }),
+      ...(inline.colorOverprint !== undefined && { colorOverprint: inline.colorOverprint }),
       ...(inline.underlineColor !== undefined && { underlineColor: inline.underlineColor }),
+      ...(inline.underlineColorTint !== undefined && { underlineColorTint: inline.underlineColorTint }),
+      ...(inline.underlineColorOverprint !== undefined && { underlineColorOverprint: inline.underlineColorOverprint }),
       ...(inline.breaklineColor !== undefined && { breaklineColor: inline.breaklineColor }),
+      ...(inline.breaklineColorTint !== undefined && { breaklineColorTint: inline.breaklineColorTint }),
+      ...(inline.breaklineColorOverprint !== undefined && { breaklineColorOverprint: inline.breaklineColorOverprint }),
       ...(inline.outlineColor !== undefined && { outlineColor: inline.outlineColor }),
+      ...(inline.outlineColorTint !== undefined && { outlineColorTint: inline.outlineColorTint }),
+      ...(inline.outlineColorOverprint !== undefined && { outlineColorOverprint: inline.outlineColorOverprint }),
     };
   }
 

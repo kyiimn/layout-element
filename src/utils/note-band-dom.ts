@@ -83,7 +83,8 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
       ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
       ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-      ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName)}`;
+      ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName, gArea.rule.tint)}`;
+      if (gArea.rule.overprint === true) ruleEl.setAttribute("data-overprint", "true");
       ruleEl.style.pointerEvents = "none";
       host.appendChild(ruleEl);
     }
@@ -113,12 +114,13 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
 
       for (const deco of gBlock.decos) {
         const decoEl = document.createElement("div");
+        if (deco.colorOverprint === true) decoEl.setAttribute("data-overprint", "true");
         decoEl.style.position = "absolute";
         decoEl.style.left = `${glyphTopRelativeToBlock ? deco.xMm - gArea.colLeftMm : deco.xMm}mm`;
         decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
         decoEl.style.width = `${deco.widthMm}mm`;
         decoEl.style.height = `${deco.heightMm}mm`;
-        decoEl.style.backgroundColor = resolveCssColorName(deco.colorName);
+        decoEl.style.backgroundColor = resolveCssColorName(deco.colorName, deco.colorTint);
         decoEl.style.pointerEvents = "none";
         blkEl.appendChild(decoEl);
       }
@@ -133,7 +135,10 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         span.style.fontSize = `${fs}mm`;
         span.style.lineHeight = UNIT_LINE_HEIGHT;
         const colName = ist?.color ?? defaultColor;
-        span.style.color = resolveCssColorName(colName);
+        const colTint = ist?.colorTint ?? fnEffText.colorTint;
+        span.style.color = resolveCssColorName(colName, colTint);
+        const colOverprint = ist?.colorOverprint ?? fnEffText.colorOverprint;
+        if (colOverprint === true) span.setAttribute("data-overprint", "true");
         const familyName = ist?.fontFamily ?? defaultFamilyName;
         const family = familyName !== "" ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
         if (family !== "") span.style.fontFamily = family;

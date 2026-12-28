@@ -1,6 +1,6 @@
 import { FrameData, ImageData, TextFrameData, TableData, TableRowData, TableCellData } from "../layout";
 import type { FrameBorderStyle, ResolvedCornerRadii } from "../layout/frame.type";
-import { CMYKColor } from "../style";
+import { CMYKColor, PlacedSpotInkInfo, PrintColorSpec } from "../style";
 
 /**
  * 렌더링된 요소의 위치와 크기 정보.
@@ -62,6 +62,9 @@ export type PrintPostDataChar = {
    */
   color: CMYKColor;
 
+  /** 글자 색상의 출력용 해석 사양 (Process/Spot/DeviceN + Tint/Overprint). */
+  colorSpec?: PrintColorSpec;
+
   /**
    * 글자 외곽선(outline) 두께 (mm).
    * 화면은 em 단위이지만 인쇄에서는 mm로 정규화된다. `0`이면 외곽선 없음.
@@ -73,6 +76,9 @@ export type PrintPostDataChar = {
    * `underlineColor`/`outlineColor` 미지정 시 글자 색상을 따른다.
    */
   outlineColor: CMYKColor;
+
+  /** 외곽선 색상의 출력용 해석 사양. */
+  outlineColorSpec?: PrintColorSpec;
 };
 
 /**
@@ -99,6 +105,9 @@ export type PrintPostDecoration = {
 
   /** 선 색상 (CMYK) */
   color: CMYKColor;
+
+  /** 선 색상의 출력용 해석 사양. */
+  colorSpec?: PrintColorSpec;
 };
 
 /**
@@ -135,13 +144,18 @@ export type PrintPostColumnRule = {
   width: number;
   /** 선 색상 (CMYK) */
   color: CMYKColor;
+  /** 선 색상의 출력용 해석 사양. */
+  colorSpec?: PrintColorSpec;
   /** 선 스타일 */
   style: FrameBorderStyle;
 };
 
 export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData | TableRowData | TableCellData> = {
-  /** 이 요소에 사용된 CMYK 색상 (인쇄용). frame의 경우 테두리 색상 */
+  /** 이 요소에 사용된 CMYK 색상 (인쇄용). frame의 경우 테두리 색상 또는 직선 색상 */
   color?: CMYKColor;
+
+  /** 이 요소의 색상(테두리/직선/글자 등) 출력용 해석 사양. */
+  colorSpec?: PrintColorSpec;
 
   /**
    * 배경색의 CMYK 값 (인쇄용). `data.type === 'frame'` 또는 `data.type === 'td'`인 경우에만 사용.
@@ -149,6 +163,9 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * `ColorRegistry.get()`으로 변환한 CMYK 값. 미설정 시 `undefined`.
    */
   backgroundColor?: CMYKColor;
+
+  /** 배경색의 출력용 해석 사양. */
+  backgroundColorSpec?: PrintColorSpec;
 
   /**
    * 배경색 투명도 (0~1). `data.type === 'frame'` 또는 `data.type === 'td'`인 경우에만 사용.
@@ -268,6 +285,12 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * (shape 우선).
    */
   clipShape?: 'ellipse';
+
+  /** 그레이스케일/1비트 이미지 별색 착색 스와치의 출력용 해석 사양 (omit-when-undefined). */
+  colorizeColorSpec?: PrintColorSpec;
+
+  /** 배치 이미지에서 감지된 내장 별색 목록 (omit-when-empty). */
+  placedSpotInks?: PlacedSpotInkInfo[];
 };
 
 /**
@@ -296,6 +319,9 @@ export type PrintPostBorderEdge = {
 
   /** 보더 색상 (CMYK) */
   color: CMYKColor;
+
+  /** 보더 색상의 출력용 해석 사양. */
+  colorSpec?: PrintColorSpec;
 
   /** 보더 스타일 */
   style: 'solid' | 'dotted' | 'dashed';
@@ -333,4 +359,7 @@ export type PrintPostDiagonal = {
 
   /** 선 색상 (CMYK) */
   color: CMYKColor;
+
+  /** 선 색상의 출력용 해석 사양. */
+  colorSpec?: PrintColorSpec;
 };

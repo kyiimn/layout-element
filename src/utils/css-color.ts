@@ -10,12 +10,13 @@ import { ColorRegistry } from "@/resource";
  * 표면이 깨지지 않는다.
  *
  * @param name - 색상 이름. 데이터에 색상 지정이 없으면 빈 문자열.
+ * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
  * @returns CSS hex 문자열. 빈 입력은 검정(`#000000`) 폴백.
  */
-export const resolveCssColorName = (name: string): string => {
+export const resolveCssColorName = (name: string, tint?: number): string => {
   if (name === "") return "#000000";
   try {
-    return ColorRegistry.getInstance().getCSSColor(name);
+    return ColorRegistry.getInstance().getCSSColor(name, tint);
   } catch {
     return name;
   }

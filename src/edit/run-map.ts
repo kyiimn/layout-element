@@ -406,6 +406,8 @@ const inlineStyleEqual = (a: TextInlineStyle | undefined, b: TextInlineStyle | u
     a.fontWeight === b.fontWeight &&
     a.fontStyle === b.fontStyle &&
     a.color === b.color &&
+    a.colorTint === b.colorTint &&
+    a.colorOverprint === b.colorOverprint &&
     a.letterSpacing === b.letterSpacing &&
     a.widthRatio === b.widthRatio &&
     a.spaceRatio === b.spaceRatio &&
@@ -413,8 +415,14 @@ const inlineStyleEqual = (a: TextInlineStyle | undefined, b: TextInlineStyle | u
     a.breakline === b.breakline &&
     a.outline === b.outline &&
     a.underlineColor === b.underlineColor &&
+    a.underlineColorTint === b.underlineColorTint &&
+    a.underlineColorOverprint === b.underlineColorOverprint &&
     a.breaklineColor === b.breaklineColor &&
-    a.outlineColor === b.outlineColor
+    a.breaklineColorTint === b.breaklineColorTint &&
+    a.breaklineColorOverprint === b.breaklineColorOverprint &&
+    a.outlineColor === b.outlineColor &&
+    a.outlineColorTint === b.outlineColorTint &&
+    a.outlineColorOverprint === b.outlineColorOverprint
   );
 };
 
@@ -485,6 +493,8 @@ const inlineStyleMatchesTextFrame = (
   if (style.fontWeight !== undefined && style.fontWeight !== paragraphTextStyle.fontWeight) return false;
   if (style.fontStyle !== undefined && style.fontStyle !== paragraphTextStyle.fontStyle) return false;
   if (style.color !== undefined && style.color !== paragraphTextStyle.color) return false;
+  if (style.colorTint !== undefined && style.colorTint !== paragraphTextStyle.colorTint) return false;
+  if (style.colorOverprint !== undefined && style.colorOverprint !== paragraphTextStyle.colorOverprint) return false;
   if (style.letterSpacing !== undefined && style.letterSpacing !== paragraphTextStyle.letterSpacing) return false;
   if (style.widthRatio !== undefined && style.widthRatio !== paragraphTextStyle.widthRatio) return false;
   if (style.spaceRatio !== undefined && style.spaceRatio !== paragraphTextStyle.spaceRatio) return false;
@@ -492,8 +502,14 @@ const inlineStyleMatchesTextFrame = (
   if (style.breakline !== undefined && style.breakline !== paragraphTextStyle.breakline) return false;
   if (style.outline !== undefined && style.outline !== paragraphTextStyle.outline) return false;
   if (style.underlineColor !== undefined && style.underlineColor !== paragraphTextStyle.underlineColor) return false;
+  if (style.underlineColorTint !== undefined && style.underlineColorTint !== paragraphTextStyle.underlineColorTint) return false;
+  if (style.underlineColorOverprint !== undefined && style.underlineColorOverprint !== paragraphTextStyle.underlineColorOverprint) return false;
   if (style.breaklineColor !== undefined && style.breaklineColor !== paragraphTextStyle.breaklineColor) return false;
+  if (style.breaklineColorTint !== undefined && style.breaklineColorTint !== paragraphTextStyle.breaklineColorTint) return false;
+  if (style.breaklineColorOverprint !== undefined && style.breaklineColorOverprint !== paragraphTextStyle.breaklineColorOverprint) return false;
   if (style.outlineColor !== undefined && style.outlineColor !== paragraphTextStyle.outlineColor) return false;
+  if (style.outlineColorTint !== undefined && style.outlineColorTint !== paragraphTextStyle.outlineColorTint) return false;
+  if (style.outlineColorOverprint !== undefined && style.outlineColorOverprint !== paragraphTextStyle.outlineColorOverprint) return false;
   return true;
 };
 

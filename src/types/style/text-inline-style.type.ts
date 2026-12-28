@@ -50,6 +50,12 @@ export type TextInlineStyle = {
    */
   color?: string;
 
+  /** 글자 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  colorTint?: number;
+
+  /** 글자 색상 오버프린트 지정. */
+  colorOverprint?: boolean;
+
   /**
    * 자간 (em 단위). 글자 사이 추가 간격.
    *
@@ -107,15 +113,33 @@ export type TextInlineStyle = {
    */
   underlineColor?: string;
 
+  /** 밑줄 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  underlineColorTint?: number;
+
+  /** 밑줄 색상 오버프린트 지정. */
+  underlineColorOverprint?: boolean;
+
   /**
    * 취소선 색상. `ColorRegistry` 등록 CMYK 색상 이름.
    * 미지정 시 글자 `color`를 따른다.
    */
   breaklineColor?: string;
 
+  /** 취소선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  breaklineColorTint?: number;
+
+  /** 취소선 색상 오버프린트 지정. */
+  breaklineColorOverprint?: boolean;
+
   /**
    * 외곽선 색상. `ColorRegistry` 등록 CMYK 색상 이름.
    * 미지정 시 글자 `color`를 따른다.
    */
   outlineColor?: string;
+
+  /** 외곽선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  outlineColorTint?: number;
+
+  /** 외곽선 색상 오버프린트 지정. */
+  outlineColorOverprint?: boolean;
 }

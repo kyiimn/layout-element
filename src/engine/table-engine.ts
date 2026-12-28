@@ -637,12 +637,40 @@ export class TableEngine {
    * @returns ColorRegistryEngine 또는 null (문서 엔진 미연결 시)
    */
   private _getColorRegistry(): ColorRegistryEngine | null {
-    let p = this._parentFrame.parent;
-    while (p instanceof FrameEngine) {
-      p = p.parent;
+    const page = this._findPageEngine();
+    return page ? page._colorRegistry : null;
+  }
+
+  /**
+   * 부모 프레임/셀 체인을 따라 소유 PageEngine을 찾는다.
+   *
+   * @returns PageEngine 또는 null
+   * @throws 없음
+   */
+  private _findPageEngine(): PageEngine | null {
+    let p: import("./types").FrameEngineParent = this._parentFrame;
+    while (!(p instanceof PageEngine)) {
+      if (p instanceof FrameEngine) {
+        p = p.parent;
+      } else if (p instanceof TableCellEngine) {
+        const owner = p.parentFrame;
+        if (!owner) return null;
+        p = owner.parent;
+      } else {
+        return null;
+      }
     }
-    if (p instanceof PageEngine) return p._colorRegistry;
-    return null;
+    return p;
+  }
+
+  /**
+   * 문서 엔진에서 Ink Manager 설정을 조회한다.
+   *
+   * @returns InkManagerConfig 또는 undefined
+   * @throws 없음
+   */
+  private _getInkManager(): import("@/types").InkManagerConfig | undefined {
+    return this._findPageEngine()?.inkManager;
   }
 
   /**
@@ -960,6 +988,7 @@ export class TableEngine {
     if (this._dirty) throw createDirtyError('TableEngine');
     const data: PrintPostData[] = [];
     const colorRegistry = this._getColorRegistry();
+    const inkManager = this._getInkManager();
     const parentAbsRect = this._parentFrame.absRect;
     // 계약 (docs/ENGINE.md § 13.3): 소유 프레임 회전 시 모든 지면 절대
     // 좌표(borderEdges/td rect/diagonals)에 T 적용. 소비 좌표는 지면 절대이므로
@@ -981,6 +1010,14 @@ export class TableEngine {
       );
       for (const seg of segments) {
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
+        const edgeColorSpec = colorRegistry
+          ? colorRegistry.getPrintColorSpec(seg.color, {
+              ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
+              ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
+              isTextOrLine: true,
+              ...(inkManager !== undefined ? { inkManager } : {}),
+            })
+          : undefined;
         borderEdges.push({
           direction: seg.direction,
           x: segOrigin.x,
@@ -988,6 +1025,7 @@ export class TableEngine {
           length: seg.length,
           width: seg.width,
           color: colorRegistry ? colorRegistry.get(seg.color) : { c: 0, m: 0, y: 0, k: 255 },
+          ...(edgeColorSpec !== undefined ? { colorSpec: edgeColorSpec } : {}),
           style: seg.style,
           lineIndex: seg.lineIndex,
         });
@@ -1022,6 +1060,14 @@ export class TableEngine {
           const diagColor = colorRegistry
             ? colorRegistry.get(cellData.diagonalColor)
             : { c: 0, m: 0, y: 0, k: 255 };
+          const diagColorSpec = colorRegistry
+            ? colorRegistry.getPrintColorSpec(cellData.diagonalColor, {
+                ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
+                ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
+                isTextOrLine: true,
+                ...(inkManager !== undefined ? { inkManager } : {}),
+              })
+            : undefined;
           const diagWidth = cellData.diagonalWidth ?? 0.1;
 
           // 대각선 끝점을 보더 안쪽 가장자리로 보정한다 (EDITING_TABLE.md 9.4 정렬 규칙).
@@ -1083,9 +1129,15 @@ export class TableEngine {
           const y2 = p2.y;
           for (const dir of cellData.diagonals) {
             if (dir === 'tl-br') {
-              diagonals.push({ direction: 'tl-br', x1, y1, x2, y2, width: diagWidth, color: diagColor });
+              diagonals.push({
+                direction: 'tl-br', x1, y1, x2, y2, width: diagWidth, color: diagColor,
+                ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
+              });
             } else {
-              diagonals.push({ direction: 'tr-bl', x1: x2, y1, x2: x1, y2, width: diagWidth, color: diagColor });
+              diagonals.push({
+                direction: 'tr-bl', x1: x2, y1, x2: x1, y2, width: diagWidth, color: diagColor,
+                ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
+              });
             }
           }
         }
@@ -1094,8 +1146,17 @@ export class TableEngine {
         const resolvedBg = cellData?.backgroundColor && colorRegistry
           ? colorRegistry.get(cellData.backgroundColor)
           : undefined;
+        const resolvedBgSpec = cellData?.backgroundColor && colorRegistry
+          ? colorRegistry.getPrintColorSpec(cellData.backgroundColor, {
+              ...(cellData.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
+              ...(cellData.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
+              isTextOrLine: false,
+              ...(inkManager !== undefined ? { inkManager } : {}),
+            })
+          : undefined;
         data.push({
           ...(resolvedBg !== undefined && { backgroundColor: resolvedBg }),
+          ...(resolvedBgSpec !== undefined && { backgroundColorSpec: resolvedBgSpec }),
           ...(cellData?.backgroundOpacity !== undefined && { backgroundOpacity: cellData.backgroundOpacity }),
           data: cellData ?? { type: 'td', children: [] },
           rect: {
@@ -1178,6 +1239,7 @@ export class TableEngine {
         absTransform: tableTransform,
         colorRegistry: footnoteArea.resources.colorRegistry,
         fontLoader: footnoteArea.resources.fontLoader,
+        ...(footnoteArea.resources.inkManager !== undefined ? { inkManager: footnoteArea.resources.inkManager } : {}),
         fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
         frameEffectiveText: footnoteArea.metricsEngine.effectiveTextStyle,
         widthRatio: footnoteArea.metricsEngine.widthRatio,

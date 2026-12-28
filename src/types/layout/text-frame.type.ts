@@ -16,6 +16,10 @@ export type TextFrameColumnRule = {
   insetTop?: number;
   /** 하단 인셋 오프셋 (mm, 양수면 아래에서 안쪽으로 축소). 기본값 0 */
   insetBottom?: number;
+  /** 구분선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  tint?: number;
+  /** 구분선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  overprint?: boolean;
 };
 
 /**

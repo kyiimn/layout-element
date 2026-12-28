@@ -77,6 +77,10 @@ export type DrawCommand =
       heightMm: number;
       /** 색상 이름 (페인트 시점에 ColorRegistry가 hex로 해석 — bake 금지) */
       colorName: string;
+      /** 색상 Tint 농도 (0–100, 기본 100) */
+      colorTint?: number;
+      /** 색상 오버프린트 지정 */
+      colorOverprint?: boolean;
     }
   | {
       kind: 'variable';
@@ -115,6 +119,8 @@ export type DrawCommand =
       weightMm: number;
       style: 'solid' | 'dashed' | 'dotted';
       colorName: string;
+      tint?: number;
+      overprint?: boolean;
     };
 
 /**
@@ -204,6 +210,8 @@ const inlineStyleEquals = (
     sa.fontWeight === sb.fontWeight &&
     sa.fontStyle === sb.fontStyle &&
     sa.color === sb.color &&
+    sa.colorTint === sb.colorTint &&
+    sa.colorOverprint === sb.colorOverprint &&
     sa.letterSpacing === sb.letterSpacing &&
     sa.widthRatio === sb.widthRatio &&
     sa.spaceRatio === sb.spaceRatio &&
@@ -211,7 +219,15 @@ const inlineStyleEquals = (
     sa.breakline === sb.breakline &&
     sa.outline === sb.outline &&
     sa.fontFamily === sb.fontFamily &&
-    sa.outlineColor === sb.outlineColor
+    sa.outlineColor === sb.outlineColor &&
+    sa.outlineColorTint === sb.outlineColorTint &&
+    sa.outlineColorOverprint === sb.outlineColorOverprint &&
+    sa.underlineColor === sb.underlineColor &&
+    sa.underlineColorTint === sb.underlineColorTint &&
+    sa.underlineColorOverprint === sb.underlineColorOverprint &&
+    sa.breaklineColor === sb.breaklineColor &&
+    sa.breaklineColorTint === sb.breaklineColorTint &&
+    sa.breaklineColorOverprint === sb.breaklineColorOverprint
   );
 };
 
@@ -287,7 +303,9 @@ const lineEquals = (
           if (da === db) continue;
           if (da?.kind !== db?.kind || da?.x !== db?.x || da?.y !== db?.y
             || da?.width !== db?.width || da?.height !== db?.height
-            || da?.colorName !== db?.colorName) return false;
+            || da?.colorName !== db?.colorName
+            || da?.colorTint !== db?.colorTint
+            || da?.colorOverprint !== db?.colorOverprint) return false;
         }
       }
     }
@@ -559,6 +577,8 @@ export function buildTextFrameDrawList(
             widthMm: deco.width,
             heightMm: deco.height,
             colorName: firstNonEmpty(deco.colorName, ''),
+            ...(deco.colorTint !== undefined && { colorTint: deco.colorTint }),
+            ...(deco.colorOverprint !== undefined && { colorOverprint: deco.colorOverprint }),
           });
         }
         for (const varRect of part.variableRects ?? []) {
@@ -616,6 +636,8 @@ export function buildTextFrameDrawList(
         weightMm: gArea.rule.weightMm,
         style: gArea.rule.style,
         colorName: gArea.rule.colorName,
+        ...(gArea.rule.tint !== undefined && { tint: gArea.rule.tint }),
+        ...(gArea.rule.overprint !== undefined && { overprint: gArea.rule.overprint }),
       });
     }
     for (const gBlock of gArea.blocks) {
@@ -644,6 +666,8 @@ export function buildTextFrameDrawList(
           widthMm: deco.widthMm,
           heightMm: deco.heightMm,
           colorName: firstNonEmpty(deco.colorName, ''),
+          ...(deco.colorTint !== undefined && { colorTint: deco.colorTint }),
+          ...(deco.colorOverprint !== undefined && { colorOverprint: deco.colorOverprint }),
         });
       }
     }

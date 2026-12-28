@@ -52,6 +52,9 @@ const stubColorRegistry: ColorRegistryEngine = {
   init: () => {},
   get: () => ({ c: 0, m: 0, y: 0, k: 100 }),
   getCSSColor: (name) => name,
+  getPrintColorSpec: () => ({ kind: 'none' }),
+  isSpot: () => false,
+  getSwatch: () => undefined,
   getOpacityHex: () => '',
 };
 

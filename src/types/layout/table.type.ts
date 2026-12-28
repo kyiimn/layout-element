@@ -17,7 +17,14 @@ export type BorderFace = {
   readonly color: string;
   /** 스타일 */
   readonly style: FrameBorderStyle;
+  /** 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  readonly tint?: number;
+  /** 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  readonly overprint?: boolean;
 };
+
+/** `BorderFace`의 별칭 (Phase 0/2 계획 용어와의 타입 동등성 유지). */
+export type TableBorderFace = BorderFace;
 
 /**
  * 테이블 전체 보더 면 집합.
@@ -229,6 +236,12 @@ export type TableCellData = {
    */
   backgroundColor?: string;
 
+  /** 배경색 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  backgroundTint?: number;
+
+  /** 배경색 오버프린트 지정 (기본 false, omit-when-default). */
+  backgroundOverprint?: boolean;
+
   /** 배경색 투명도 (0~1). 생략 시 1(불투명) */
   backgroundOpacity?: number;
 
@@ -245,6 +258,12 @@ export type TableCellData = {
 
   /** 대각선 색상. ColorRegistry CMYK 색상 이름. `undefined`면 대각선을 그리지 않음 */
   diagonalColor?: string;
+
+  /** 대각선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
+  diagonalTint?: number;
+
+  /** 대각선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  diagonalOverprint?: boolean;
 
   /** 셀 내부 상단 여백 (mm) */
   paddingTop?: number;
