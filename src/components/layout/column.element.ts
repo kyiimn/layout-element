@@ -10,8 +10,34 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
+import type { TextStyle } from "@/types/style/text-style.type";
 
 const HOST_STYLE_ID = '__layout_host_style__';
+
+/**
+ * 유효 외곽선 오버프린트 활성 여부를 판정한다.
+ *
+ * 외곽선이 실제로 존재(> 0)할 때만 오버프린트를 적용하며, 인라인 오버라이드가
+ * effective 스타일보다 우선한다.
+ *
+ * @param effective - 문단 effective 텍스트 스타일
+ * @param inlineStyle - 인라인 런 스타일 오버라이드
+ * @returns 외곽선 오버프린트가 활성화되면 true
+ * @throws 없음
+ */
+const resolveOutlineOverprintActive = (
+  effective: TextStyle | undefined,
+  inlineStyle: TextInlineStyle | undefined,
+): boolean => {
+  const outlineEm = inlineStyle?.outline ?? effective?.outline ?? 0;
+  if (outlineEm <= 0) return false;
+  const outlineOverprint =
+    inlineStyle?.outlineColorOverprint ??
+    effective?.outlineColorOverprint ??
+    inlineStyle?.colorOverprint ??
+    effective?.colorOverprint;
+  return outlineOverprint === true;
+};
 
 /**
  * 인라인 스타일의 변경 감지용 키. 정의된 필드만 `key=value`로 직렬화한다.
@@ -758,13 +784,17 @@ export class LayoutColumnElement extends HTMLElement {
    * ```
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
+    const effective = this.model?.effectiveTextStyle;
     if (!inlineStyle) {
-      const fillOverprintActive = this.model?.effectiveTextStyle?.colorOverprint === true;
-      if (fillOverprintActive) charEl.setAttribute('data-overprint', 'true');
-      else charEl.removeAttribute('data-overprint');
+      const fillOverprintActive = effective?.colorOverprint === true;
+      const outlineOverprintActive = resolveOutlineOverprintActive(effective, undefined);
+      if (fillOverprintActive || outlineOverprintActive) {
+        charEl.setAttribute('data-overprint', 'true');
+      } else {
+        charEl.removeAttribute('data-overprint');
+      }
       return;
     }
-    const effective = this.model?.effectiveTextStyle;
 
     if (inlineStyle.fontFamily) {
       charEl.style.fontFamily = inlineStyle.fontFamily;
@@ -803,7 +833,6 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.outlineColor !== undefined ||
       inlineStyle.outlineColorTint !== undefined ||
       inlineStyle.outlineColorOverprint !== undefined;
-    let outlineOverprintActive = false;
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
       const outlineEm = inlineStyle.outline ?? effective?.outline ?? 0;
@@ -814,12 +843,11 @@ export class LayoutColumnElement extends HTMLElement {
           ? ColorRegistry.getInstance().getCSSColor(outlineColorName, outlineTint)
           : '';
         charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
-        const outlineOverprint = inlineStyle.outlineColorOverprint ?? effective?.outlineColorOverprint ?? inlineStyle.colorOverprint ?? effective?.colorOverprint;
-        outlineOverprintActive = outlineOverprint === true;
       } else {
         charEl.style.webkitTextStroke = '';
       }
     }
+    const outlineOverprintActive = resolveOutlineOverprintActive(effective, inlineStyle);
     if (fillOverprintActive || outlineOverprintActive) {
       charEl.setAttribute('data-overprint', 'true');
     } else {

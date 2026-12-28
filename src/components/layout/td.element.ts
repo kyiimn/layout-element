@@ -300,6 +300,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._diagonalOverprint === next) return;
     this._diagonalOverprint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
 
@@ -671,6 +672,10 @@ export class LayoutTableCellElement extends HTMLElement {
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
       hostRule.style.removeProperty('background-color');
     }
+    this._syncHostOverprintAttribute();
+  }
+
+  private _syncHostOverprintAttribute(): void {
     if (this._backgroundOverprint === true || this._diagonalOverprint === true) {
       this.setAttribute('data-overprint', 'true');
     } else {

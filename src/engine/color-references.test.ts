@@ -810,4 +810,56 @@ describe("color-references — 15-path atomic rewriting", () => {
       solidity: 0.7,
     });
   });
+
+  it("removes inkManager aliasTo targeting non-ink system swatches on replace and merge", () => {
+    for (const target of ["[None]", "[Paper]", "[Registration]"]) {
+      for (const operation of ["replace", "merge"] as const) {
+        const doc = makeDoc();
+        doc.inkManager = {
+          inks: {
+            SpotB: { aliasTo: "SpotA" },
+          },
+        };
+        const result = operation === "replace"
+          ? replaceColorInDocumentData(doc, "SpotA", target)
+          : mergeColorsInDocumentData(doc, ["SpotA"], target);
+        expect(result.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
+      }
+    }
+
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: {
+        SpotB: { aliasTo: "SpotA" },
+      },
+    };
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "[Black]");
+    expect(replaced.inkManager?.inks?.SpotB?.aliasTo).toBe("[Black]");
+  });
+
+  it("does not migrate inkManager keys onto tint or mixed-ink swatches", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      TintB: { kind: "tint", parentName: "SpotB", tint: 50 },
+      MixB: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotB", type: "spot", tint: 50 },
+          { name: "Cyan", type: "process", tint: 20 },
+        ],
+      },
+    };
+    doc.inkManager = {
+      inks: {
+        SpotA: { printingOrder: 1, inkType: "opaque", solidity: 0.7 },
+      },
+    };
+    for (const target of ["TintB", "MixB"]) {
+      const replaced = replaceColorInDocumentData(doc, "SpotA", target);
+      expect(
+        Object.prototype.hasOwnProperty.call(replaced.inkManager?.inks ?? {}, target),
+      ).toBe(false);
+    }
+  });
 });

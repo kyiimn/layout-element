@@ -268,4 +268,70 @@ describe("spot color DOM component regressions", () => {
     });
     expect(fillSpan.getAttribute("data-overprint")).toBe("true");
   });
+
+  it("evaluates effective outline overprint consistently with and without inline overrides", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column element missing");
+    const modelOverride = {
+      fontSize: 4,
+      effectiveTextStyle: {
+        outline: 0.05,
+        outlineColor: "SpotA",
+        outlineColorOverprint: true,
+      },
+    };
+    const originalModelDescriptor = Object.getOwnPropertyDescriptor(column, "model");
+    Object.defineProperty(column, "model", {
+      configurable: true,
+      value: modelOverride,
+    });
+    try {
+      const effectiveOnly = document.createElement("span");
+      column._applyInlineOverrides(effectiveOnly, undefined);
+      expect(effectiveOnly.getAttribute("data-overprint")).toBe("true");
+
+      const fontWeightOnly = document.createElement("span");
+      column._applyInlineOverrides(fontWeightOnly, { fontWeight: 700 });
+      expect(fontWeightOnly.getAttribute("data-overprint")).toBe("true");
+
+      const zeroOutline = document.createElement("span");
+      zeroOutline.setAttribute("data-overprint", "true");
+      column._applyInlineOverrides(zeroOutline, { outline: 0 });
+      expect(zeroOutline.hasAttribute("data-overprint")).toBe(false);
+
+      const falseOutlineOverprint = document.createElement("span");
+      falseOutlineOverprint.setAttribute("data-overprint", "true");
+      column._applyInlineOverrides(falseOutlineOverprint, { outlineColorOverprint: false });
+      expect(falseOutlineOverprint.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      if (originalModelDescriptor) {
+        Object.defineProperty(column, "model", originalModelDescriptor);
+      } else {
+        delete (column as unknown as { model?: unknown }).model;
+      }
+    }
+  });
+
+  it("syncs host data-overprint when diagonalOverprint setter toggles", async () => {
+    const docEl = await mountDocument();
+    const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
+    if (!td) throw new Error("td element missing");
+    td.backgroundOverprint = undefined;
+
+    td.diagonalOverprint = true;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+
+    td.diagonalOverprint = false;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+  });
 });

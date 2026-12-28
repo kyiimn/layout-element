@@ -80,9 +80,28 @@ export type BookSyncDriftResult = {
 
 import { areStructuredValuesEqual } from "./style-resolver";
 import { normalizeSwatchEntry } from "./color-resolver";
-import { breakInkAliasCycles } from "./ink-alias";
+import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 const clone = <T>(value: T): T => structuredClone(value);
+
+const omitUndefinedFields = (entry: SpotInkOverride): SpotInkOverride => {
+  const cleaned: SpotInkOverride = {};
+  for (const [field, val] of Object.entries(entry)) {
+    if (val !== undefined) {
+      (cleaned as Record<string, unknown>)[field] = clone(val);
+    }
+  }
+  return cleaned;
+};
+
+const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
+  if (cfg.inks !== undefined && Object.keys(cfg.inks).length === 0) {
+    const rest: InkManagerConfig = { ...cfg };
+    delete rest.inks;
+    return rest;
+  }
+  return cfg;
+};
 
 const allocateUniqueId = (preferredId: string, usedIds: Set<string>, prefix: string): string => {
   if (!usedIds.has(preferredId)) {
@@ -318,7 +337,7 @@ const planMixedInkGroups = (
 
 const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
   new Set<string>([
-    ...SYSTEM_SWATCH_NAMES,
+    ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
     ...Object.entries(colors ?? {})
       .filter(([, value]) => value !== undefined)
@@ -340,12 +359,16 @@ const planInkManager = (
   for (const [inkName, rawValue] of Object.entries(target?.inks ?? {})) {
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
-    mergedInks[inkName] = clone(value);
+    const cleaned = omitUndefinedFields(value);
+    if (Object.keys(cleaned).length > 0) mergedInks[inkName] = cleaned;
   }
   for (const [inkName, rawValue] of Object.entries(source.inks ?? {})) {
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
-    mergedInks[inkName] = clone(value);
+    const cleaned = omitUndefinedFields(value);
+    if (Object.keys(cleaned).length === 0) continue;
+    const previous = mergedInks[inkName];
+    mergedInks[inkName] = previous !== undefined ? { ...previous, ...cleaned } : cleaned;
   }
   if (validColorNames !== undefined) {
     for (const entry of Object.values(mergedInks)) {
@@ -388,7 +411,7 @@ const planInkManager = (
   if (isAdded) {
     return { events: [{ category: "colors", kind: "added", key }], next: merged };
   }
-  if (areStructuredValuesEqual(target, merged)) {
+  if (areStructuredValuesEqual(target === undefined ? undefined : normalizeEmptyInks(target), merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
   }
   return { events: [{ category: "colors", kind: "updated", key }], next: merged };

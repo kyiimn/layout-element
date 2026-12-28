@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveBookStyleSourceId, synchronizeBook, synchronizeBookDocument } from './book-sync';
+import {
+  detectBookSyncDrift,
+  resolveBookStyleSourceId,
+  synchronizeBook,
+  synchronizeBookDocument,
+} from './book-sync';
 import type {
   BookData,
   BookSyncOptions,
@@ -576,5 +581,113 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(threeNodeDoc.inkManager?.inks?.SpotA).toEqual({ aliasTo: 'SpotB' });
     expect(threeNodeDoc.inkManager?.inks?.SpotB).toEqual({ aliasTo: 'SpotC' });
     expect(threeNodeDoc.inkManager?.inks?.SpotC?.aliasTo).toBeUndefined();
+  });
+
+  it('merges per-ink overrides field-by-field instead of replacing the whole target entry', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { solidity: 0.7 },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      colors: {
+        ...targetDoc().colors,
+        SpotB: { c: 0, m: 0, y: 0, k: 255 },
+      },
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'SpotB', solidity: 0.9 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager?.inks?.SpotA).toEqual({ aliasTo: 'SpotB', solidity: 0.7 });
+  });
+
+  it('ignores explicit undefined source ink fields and preserves target fields', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: undefined, solidity: 0.7 } as unknown as {
+            aliasTo?: string;
+            solidity: number;
+          },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      colors: {
+        ...targetDoc().colors,
+        SpotB: { c: 0, m: 0, y: 0, k: 255 },
+      },
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'SpotB', solidity: 0.9 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager?.inks?.SpotA).toEqual({ aliasTo: 'SpotB', solidity: 0.7 });
+  });
+
+  it('treats empty ink maps as unchanged without reporting drift', () => {
+    const base: DocumentData = {
+      id: 'd',
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+    };
+    const source: DocumentData = { ...base, id: 'source', inkManager: { inks: {} } };
+    const target: DocumentData = { ...base, id: 'target', inkManager: { inks: {} } };
+    const book: BookData = {
+      id: 'book-empty-inks',
+      name: 'Book',
+      documents: [
+        { id: 'source', title: 'Source', sourceRef: 's.pubx' },
+        { id: 'target', title: 'Target', sourceRef: 't.pubx' },
+      ],
+      styleSourceDocumentId: 'source',
+    };
+    const docsById = new Map([
+      ['source', source],
+      ['target', target],
+    ]);
+
+    const drift = detectBookSyncDrift(book, docsById, {});
+    expect(drift.driftedDocumentIds).toEqual([]);
+    expect(drift.documents[0]?.items).toEqual([]);
+
+    const { document: synced, report } = synchronizeBookDocument(source, target, {});
+    expect(report.unchanged).toContain('color:inkManager');
+    expect(report.updated).not.toContain('color:inkManager');
+    expect(synced.inkManager).toEqual({ inks: {} });
+  });
+
+  it('cleans non-ink system swatch aliasTo targets during sync', () => {
+    for (const invalidTarget of ['[None]', '[Paper]', '[Registration]']) {
+      const source: DocumentData = {
+        ...sourceDoc(),
+        inkManager: { inks: {} },
+      };
+      const target: DocumentData = {
+        ...targetDoc(),
+        inkManager: {
+          inks: {
+            SpotB: { aliasTo: invalidTarget },
+          },
+        },
+      };
+      const { document: synced } = synchronizeBookDocument(source, target, {});
+      expect(synced.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
+    }
   });
 });

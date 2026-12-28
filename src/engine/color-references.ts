@@ -34,7 +34,7 @@ import {
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
-import { breakInkAliasCycles } from "./ink-alias";
+import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
@@ -58,7 +58,7 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
   const entry = doc.colors?.[name];
   if (entry === undefined) return false;
   const normalized = normalizeSwatchEntry(entry);
-  return normalized.kind === "base" && normalized.colorType === "process";
+  return normalized.kind !== "base" || normalized.colorType === "process";
 };
 
 /**
@@ -380,6 +380,9 @@ const visitDocumentColorSlots = (
       const nextValue = { ...value };
       if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
         nextValue.aliasTo = mapper(nextValue.aliasTo);
+        if (INVALID_ALIAS_TARGETS.has(nextValue.aliasTo)) {
+          delete nextValue.aliasTo;
+        }
       }
       return nextValue;
     };
