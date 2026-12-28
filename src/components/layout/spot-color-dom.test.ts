@@ -178,6 +178,13 @@ describe("spot color DOM component regressions", () => {
     expect(image.colorizeTint).toBe(0);
     image.data = { ...base, colorizeTint: 45 };
     expect(image.colorizeTint).toBe(45);
+
+    image.colorizeTint = 150;
+    expect(image.colorizeTint).toBeUndefined();
+    image.colorizeTint = -5;
+    expect(image.colorizeTint).toBe(0);
+    image.colorizeTint = 100;
+    expect(image.colorizeTint).toBeUndefined();
   });
 
   it("normalizes image colorizeTint=100 / colorizeOverprint=false in set data", () => {

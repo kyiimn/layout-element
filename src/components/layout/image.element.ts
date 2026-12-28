@@ -945,10 +945,7 @@ export class LayoutImageElement extends HTMLElement {
 
   get colorizeTint(): number | undefined { return this._colorizeTint; }
   set colorizeTint(value: number | undefined) {
-    const normalized = typeof value === "number" && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value))
-      : undefined;
-    const next = normalized === 100 ? undefined : normalized;
+    const next = normalizeTint(value);
     if (this._colorizeTint === next) return;
     this._colorizeTint = next;
     this._updateEngine();
