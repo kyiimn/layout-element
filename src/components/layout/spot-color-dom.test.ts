@@ -161,6 +161,25 @@ describe("spot color DOM component regressions", () => {
     expect(td._rawData().diagonalOverprint).toBe(false);
   });
 
+  it("normalizes image set data colorizeTint through shared normalizeTint boundaries", () => {
+    const image = document.createElement("x-layout-image") as LayoutImageElement;
+    const base = {
+      type: "image" as const,
+      id: "img-tint-boundaries",
+      dpi: 300,
+      url: "a.png",
+      colorizeColor: "SpotA",
+    };
+    image.data = { ...base, colorizeTint: 150 };
+    expect(image.colorizeTint).toBeUndefined();
+    image.data = { ...base, colorizeTint: Number.POSITIVE_INFINITY };
+    expect(image.colorizeTint).toBeUndefined();
+    image.data = { ...base, colorizeTint: -5 };
+    expect(image.colorizeTint).toBe(0);
+    image.data = { ...base, colorizeTint: 45 };
+    expect(image.colorizeTint).toBe(45);
+  });
+
   it("normalizes image colorizeTint=100 / colorizeOverprint=false in set data", () => {
     const image = document.createElement("x-layout-image") as LayoutImageElement;
     image.data = {

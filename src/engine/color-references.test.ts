@@ -812,7 +812,7 @@ describe("color-references — 15-path atomic rewriting", () => {
   });
 
   it("removes inkManager aliasTo targeting non-ink system swatches on replace and merge", () => {
-    for (const target of ["[None]", "[Paper]", "[Registration]"]) {
+    for (const target of ["[None]", "[Paper]", "[Registration]", "[Black]", "All", "None"]) {
       for (const operation of ["replace", "merge"] as const) {
         const doc = makeDoc();
         doc.inkManager = {
@@ -826,15 +826,27 @@ describe("color-references — 15-path atomic rewriting", () => {
         expect(result.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
       }
     }
+  });
 
+  it("prunes empty ink entries and deletes inks after aliasTo cleanup", () => {
     const doc = makeDoc();
-    doc.inkManager = {
-      inks: {
-        SpotB: { aliasTo: "SpotA" },
-      },
+    doc.inkManager = { inks: { SpotA: { aliasTo: "SpotB" } } };
+    const replaced = replaceColorInDocumentData(doc, "SpotB", "[Black]");
+    expect(replaced.inkManager?.inks).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(replaced.inkManager ?? {}, "inks")).toBe(false);
+
+    const keepDoc = makeDoc();
+    keepDoc.inkManager = { inks: { SpotA: { aliasTo: "SpotB", solidity: 0.8 } } };
+    const kept = replaceColorInDocumentData(keepDoc, "SpotB", "[None]");
+    expect(kept.inkManager?.inks).toEqual({ SpotA: { solidity: 0.8 } });
+
+    const cycleDoc = makeDoc();
+    cycleDoc.inkManager = {
+      inks: { SpotA: { aliasTo: "SpotB" }, SpotB: { aliasTo: "SpotA" } },
     };
-    const replaced = replaceColorInDocumentData(doc, "SpotA", "[Black]");
-    expect(replaced.inkManager?.inks?.SpotB?.aliasTo).toBe("[Black]");
+    const cycled = replaceColorInDocumentData(cycleDoc, "SpotA", "SpotC");
+    expect(cycled.inkManager?.inks).toEqual({ SpotB: { aliasTo: "SpotC" } });
+    expect(Object.prototype.hasOwnProperty.call(cycled.inkManager?.inks ?? {}, "SpotC")).toBe(false);
   });
 
   it("does not migrate inkManager keys onto tint or mixed-ink swatches", () => {

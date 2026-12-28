@@ -1,7 +1,7 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
@@ -651,12 +651,7 @@ export class LayoutImageElement extends HTMLElement {
     this._flipY = normalizeImageFlip(data.flipY);
     this._rotation = normalizeImageRotation(data.rotation);
     this._colorizeColor = data.colorizeColor;
-    const rawColorizeTint = data.colorizeTint;
-    const clampedColorizeTint =
-      typeof rawColorizeTint === "number" && Number.isFinite(rawColorizeTint)
-        ? Math.max(0, Math.min(100, rawColorizeTint))
-        : undefined;
-    this._colorizeTint = clampedColorizeTint === 100 ? undefined : clampedColorizeTint;
+    this._colorizeTint = normalizeTint(data.colorizeTint);
     this._colorizeOverprint = typeof data.colorizeOverprint === "boolean" ? data.colorizeOverprint : undefined;
     this._placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
       ? data.placedSpotInks

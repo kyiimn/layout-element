@@ -411,7 +411,16 @@ const visitDocumentColorSlots = (
       }
     }
     breakInkAliasCycles(mappedInks);
-    doc.inkManager.inks = mappedInks;
+    for (const [inkKey, override] of Object.entries(mappedInks)) {
+      if (Object.keys(override).length === 0) {
+        delete mappedInks[inkKey];
+      }
+    }
+    if (Object.keys(mappedInks).length === 0) {
+      delete doc.inkManager.inks;
+    } else {
+      doc.inkManager.inks = mappedInks;
+    }
   }
 
   if (doc.colors) {

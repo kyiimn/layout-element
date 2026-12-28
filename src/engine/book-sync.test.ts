@@ -673,7 +673,7 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
   });
 
   it('cleans non-ink system swatch aliasTo targets during sync', () => {
-    for (const invalidTarget of ['[None]', '[Paper]', '[Registration]']) {
+    for (const invalidTarget of ['[None]', '[Paper]', '[Registration]', '[Black]', 'All', 'None']) {
       const source: DocumentData = {
         ...sourceDoc(),
         inkManager: { inks: {} },

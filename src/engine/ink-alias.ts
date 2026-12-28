@@ -5,17 +5,24 @@
  */
 
 import {
+  PDF_RESERVED_SPOT_NAMES,
+  SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
   type SpotInkOverride,
 } from "../types";
 
-/** Ink Manager `aliasTo` 대상으로 허용할 수 없는 비-잉크 시스템 스와치. */
+/**
+ * Ink Manager `aliasTo` 대상으로 허용할 수 없는 시스템 스와치 및 PDF 예약 별색명.
+ * `@publix/core`의 `FORBIDDEN_ALIAS_TARGETS`와 1:1 일치해야 한다.
+ */
 export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = new Set<string>([
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
+  SYSTEM_SWATCH_BLACK,
+  ...Array.from(PDF_RESERVED_SPOT_NAMES),
 ]);
 
 /**
