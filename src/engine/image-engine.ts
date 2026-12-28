@@ -717,7 +717,7 @@ export class ImageEngine {
       ...(this._data.rotation !== undefined && this._data.rotation !== 0 ? { rotation: this._data.rotation } : {}),
       ...(this._data.colorizeColor !== undefined ? { colorizeColor: this._data.colorizeColor } : {}),
       ...(this._data.colorizeTint !== undefined && this._data.colorizeTint !== 100 ? { colorizeTint: this._data.colorizeTint } : {}),
-      ...(this._data.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(typeof this._data.colorizeOverprint === 'boolean' ? { colorizeOverprint: this._data.colorizeOverprint } : {}),
       ...(this._data.placedSpotInks !== undefined && this._data.placedSpotInks.length > 0
         ? { placedSpotInks: this._data.placedSpotInks }
         : {}),
@@ -840,7 +840,7 @@ const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
     ...(fy !== undefined ? { flipY: fy } : {}),
     ...(rot !== undefined ? { rotation: rot } : {}),
     ...(colorizeTint !== undefined && colorizeTint !== 100 ? { colorizeTint } : {}),
-    ...(rawColorizeOverprint === true ? { colorizeOverprint: true } : {}),
+    ...(typeof rawColorizeOverprint === "boolean" ? { colorizeOverprint: rawColorizeOverprint } : {}),
     ...(rawPlacedSpotInks !== undefined && rawPlacedSpotInks.length > 0
       ? { placedSpotInks: rawPlacedSpotInks }
       : {}),

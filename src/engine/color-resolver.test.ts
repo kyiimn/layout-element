@@ -401,3 +401,36 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
     expect(() => uninitialized.get("any")).toThrow();
   });
 });
+
+describe("ColorResolver.isSpot recursive tint chains", () => {
+  it("classifies nested tint chains, guards cycles, and excludes registration tints", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      SpotBase: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      Tint1: { kind: "tint", parentName: "SpotBase", tint: 50 },
+      Tint2: { kind: "tint", parentName: "Tint1", tint: 50 },
+      ProcessBase: { c: 255, m: 0, y: 0, k: 0 },
+      ProcessTint1: { kind: "tint", parentName: "ProcessBase", tint: 50 },
+      ProcessTint2: { kind: "tint", parentName: "ProcessTint1", tint: 50 },
+      RegistrationTint: { kind: "tint", parentName: "[Registration]", tint: 50 },
+      CycleA: { kind: "tint", parentName: "CycleB", tint: 50 },
+      CycleB: { kind: "tint", parentName: "CycleA", tint: 50 },
+      MixedNestedTint: {
+        kind: "mixed-ink",
+        components: [{ name: "Tint2", type: "spot", tint: 50 }],
+      },
+    });
+
+    expect(engine.isSpot("Tint1")).toBe(true);
+    expect(engine.isSpot("Tint2")).toBe(true);
+    expect(engine.isSpot("MixedNestedTint")).toBe(true);
+    expect(engine.isSpot("ProcessTint2")).toBe(false);
+    expect(engine.isSpot("RegistrationTint")).toBe(false);
+    expect(engine.isSpot("CycleA")).toBe(false);
+  });
+});

@@ -153,7 +153,7 @@ export type CMYKColorSet = Record<string, ColorSwatchEntry>;
 /** 별색 잉크의 대체 색공간 정의. */
 export type SpotAlternateSpec =
   | { model: 'cmyk'; cmyk: CMYKColor }
-  | { model: 'lab'; lab: LabColor; fallbackCmyk: CMYKColor };
+  | { model: 'lab'; lab: LabColor; fallbackCmyk?: CMYKColor };
 
 /** 출력용 해석 색상 사양 (SC-D14 — 그라디언트 스톱 값으로 재사용 가능한 불변 구조). */
 export type PrintColorSpec =

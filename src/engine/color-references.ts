@@ -38,6 +38,16 @@ import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
 
+/**
+ * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
+ *
+ * @param name - 스와치 이름
+ * @returns 보호 대상 이름이면 true
+ * @throws 없음
+ */
+const isProtectedSwatchName = (name: string): boolean =>
+  SYSTEM_SWATCH_NAMES.has(name) || PDF_PROCESS_COLORANT_NAMES.has(name);
+
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
 type NameMapper = (name: string) => string;
 
@@ -342,7 +352,7 @@ const visitDocumentColorSlots = (
       if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
         nextValue.aliasTo = mapper(nextValue.aliasTo);
       }
-      if (!(nextKey in mappedInks)) mappedInks[nextKey] = nextValue;
+      if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) mappedInks[nextKey] = nextValue;
     }
     doc.inkManager.inks = mappedInks;
   }
@@ -372,29 +382,26 @@ const visitDocumentColorSlots = (
  * @param from - 기존 키
  * @param to - 새 키
  * @returns 키가 교체된 새 색상 셋
- * @throws 없음
+ * @throws {Error} 대상 키가 이미 존재할 때
  */
 const renameColorSetKey = (
   colors: CMYKColorSet | undefined,
   from: string,
   to: string,
 ): CMYKColorSet | undefined => {
-  if (!colors || !(from in colors) || from === to) return colors;
+  if (!colors || !Object.prototype.hasOwnProperty.call(colors, from) || from === to) return colors;
+  if (Object.prototype.hasOwnProperty.call(colors, to)) {
+    throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
+  }
   const next: CMYKColorSet = {};
   const sourceEntry = colors[from];
-  let written = false;
   for (const [key, value] of Object.entries(colors)) {
     if (key === from) {
-      if (!(to in next)) {
-        next[to] = sourceEntry as ColorSwatchEntry;
-        written = true;
-      }
+      next[to] = sourceEntry as ColorSwatchEntry;
       continue;
     }
-    if (key === to) continue;
     next[key] = value;
   }
-  if (!written && sourceEntry !== undefined && !(to in next)) next[to] = sourceEntry;
   return next;
 };
 
@@ -482,7 +489,9 @@ const cleanupMixedInksAfterReplacement = (
 ): void => {
   const colors = doc.colors;
   if (!colors) return;
-  const targetEntry = colors[targetName];
+  const targetEntry = Object.prototype.hasOwnProperty.call(colors, targetName)
+    ? colors[targetName]
+    : undefined;
   const targetNormalized = targetEntry !== undefined ? normalizeSwatchEntry(targetEntry) : undefined;
   const targetIsProcess =
     targetNormalized !== undefined
@@ -516,8 +525,12 @@ const cleanupMixedInksAfterReplacement = (
     }
 
     components = mergeMixedComponents(components);
-    const hasSpot =
-      components.some((comp) => comp.type === "spot" && colors[comp.name] !== undefined);
+    const hasSpot = components.some(
+      (comp) =>
+        comp.type === "spot" &&
+        Object.prototype.hasOwnProperty.call(colors, comp.name) &&
+        colors[comp.name] !== undefined,
+    );
 
     if (components.length === 0 || !hasSpot) {
       degenerateKeys.add(mixedKey);
@@ -531,9 +544,7 @@ const cleanupMixedInksAfterReplacement = (
   if (degenerateKeys.size > 0) {
     const degenerateMapper: NameMapper = (name) =>
       degenerateKeys.has(name) ? targetName : name;
-    const clone = structuredClone(doc);
-    visitDocumentColorSlots(clone, degenerateMapper);
-    Object.assign(doc, clone);
+    visitDocumentColorSlots(doc, degenerateMapper);
   }
 };
 
@@ -568,13 +579,19 @@ const collectAffectedMixedInkKeys = (
  * @param from - 기존 스와치 이름
  * @param to - 새 스와치 이름
  * @returns 이름 변경된 새 문서
- * @throws 없음
+ * @throws {Error} 보호된 스와치를 조작하거나 대상 이름이 이미 존재할 때
  */
 export const renameColorInDocumentData = (
   doc: DocumentData,
   from: string,
   to: string,
 ): DocumentData => {
+  if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
+    throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
+  }
+  if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, to)) {
+    throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
+  }
   if (from === to) return structuredClone(doc);
   const clone = structuredClone(doc);
   if (clone.colors) {
@@ -596,13 +613,16 @@ export const renameColorInDocumentData = (
  * @param from - 삭제할 스와치 이름
  * @param to - 치환 대상 스와치 이름
  * @returns 치환된 새 문서
- * @throws 없음
+ * @throws {Error} 보호된 스와치를 삭제·치환하려고 할 때
  */
 export const replaceColorInDocumentData = (
   doc: DocumentData,
   from: string,
   to: string,
 ): DocumentData => {
+  if (isProtectedSwatchName(from)) {
+    throw new Error(`Cannot delete or replace protected swatch "${from}"`);
+  }
   if (from === to) return structuredClone(doc);
   const clone = structuredClone(doc);
   const affectedMixed = collectAffectedMixedInkKeys(clone, new Set([from]));
@@ -621,13 +641,18 @@ export const replaceColorInDocumentData = (
  * @param sourceNames - 병합할 소스 스와치 이름 목록
  * @param targetName - 병합 대상 스와치 이름
  * @returns 병합된 새 문서
- * @throws 없음
+ * @throws {Error} 보호된 스와치를 병합 소스로 지정했을 때
  */
 export const mergeColorsInDocumentData = (
   doc: DocumentData,
   sourceNames: string[],
   targetName: string,
 ): DocumentData => {
+  for (const name of sourceNames) {
+    if (isProtectedSwatchName(name)) {
+      throw new Error(`Cannot merge protected swatch "${name}" as a source`);
+    }
+  }
   const clone = structuredClone(doc);
   const sourceSet = new Set(sourceNames.filter((name) => name !== targetName));
   if (sourceSet.size === 0) return clone;
@@ -637,11 +662,13 @@ export const mergeColorsInDocumentData = (
 
   if (clone.colors) {
     const original = clone.colors;
-    let targetEntry: ColorSwatchEntry | undefined = original[targetName];
+    const targetIsProtected = isProtectedSwatchName(targetName);
+    let targetEntry: ColorSwatchEntry | undefined =
+      Object.prototype.hasOwnProperty.call(original, targetName) ? original[targetName] : undefined;
     let targetInserted = targetEntry !== undefined;
-    if (targetEntry === undefined) {
+    if (targetEntry === undefined && !targetIsProtected) {
       for (const name of sourceSet) {
-        if (name in original) {
+        if (Object.prototype.hasOwnProperty.call(original, name)) {
           targetEntry = original[name];
           break;
         }

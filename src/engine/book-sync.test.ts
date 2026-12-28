@@ -380,3 +380,61 @@ describe('resolveBookStyleSourceId — 단일 소스 규칙', () => {
     expect(resolveBookStyleSourceId({ ...baseBook, documents: [] })).toBeNull();
   });
 });
+
+describe('synchronizeBookDocument — InkManager per-ink merge and color DAG safety', () => {
+  it('merges inkManager scalars from source and preserves target-only per-ink overrides', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        allSpotsToProcess: false,
+        overprintBlack100: true,
+        defaultOverprintMode: 1,
+        inks: {
+          BrandGold: { convertToProcess: true, printingOrder: 1 },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: {
+        allSpotsToProcess: true,
+        useStandardLabValues: false,
+        inks: {
+          PlacedSpot: { aliasTo: 'BrandGold', solidity: 0.8 },
+          BrandGold: { printingOrder: 9, aliasTo: 'OldName' },
+        },
+      },
+    };
+
+    const { document: synced, report } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager).toEqual({
+      allSpotsToProcess: false,
+      useStandardLabValues: false,
+      overprintBlack100: true,
+      defaultOverprintMode: 1,
+      inks: {
+        PlacedSpot: { aliasTo: 'BrandGold', solidity: 0.8 },
+        BrandGold: { convertToProcess: true, printingOrder: 1 },
+      },
+    });
+    expect(report.updated).toContain('color:inkManager');
+  });
+
+  it('throws when merged colors introduce a tint/mixed-ink cycle', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      colors: {
+        A: { kind: 'tint', parentName: 'B', tint: 50 },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      colors: {
+        B: { kind: 'tint', parentName: 'A', tint: 50 },
+      },
+    };
+    expect(() => synchronizeBookDocument(source, target, {})).toThrow(
+      'Book sync color cycle detected involving swatch',
+    );
+  });
+});

@@ -613,7 +613,7 @@ const cleanImageColorDefaults = (image: ImageData): ImageData => {
     delete out.colorizeTint;
     changed = true;
   }
-  if ("colorizeOverprint" in out && (out.colorizeOverprint === undefined || out.colorizeOverprint === false)) {
+  if ("colorizeOverprint" in out && typeof out.colorizeOverprint !== "boolean") {
     delete out.colorizeOverprint;
     changed = true;
   }
@@ -640,11 +640,11 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
       changed = true;
     }
   }
-  if ("backgroundOverprint" in out && (out.backgroundOverprint === undefined || out.backgroundOverprint === false)) {
+  if ("backgroundOverprint" in out && typeof out.backgroundOverprint !== "boolean") {
     delete out.backgroundOverprint;
     changed = true;
   }
-  if ("diagonalOverprint" in out && out.diagonalOverprint === undefined) {
+  if ("diagonalOverprint" in out && typeof out.diagonalOverprint !== "boolean") {
     delete out.diagonalOverprint;
     changed = true;
   }
@@ -731,13 +731,11 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
       changed = true;
     }
   }
-  if ("backgroundOverprint" in out && (out.backgroundOverprint === undefined || out.backgroundOverprint === false)) {
-    delete out.backgroundOverprint;
-    changed = true;
-  }
-  if ("borderOverprint" in out && out.borderOverprint === undefined) {
-    delete out.borderOverprint;
-    changed = true;
+  for (const field of ["backgroundOverprint", "borderOverprint"] as const) {
+    if (field in out && typeof out[field] !== "boolean") {
+      delete out[field];
+      changed = true;
+    }
   }
   if (frame.lineStyle) {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;

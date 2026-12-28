@@ -505,7 +505,7 @@ describe("color-references — 15-path atomic rewriting", () => {
     const doc = makeDoc();
     doc.colors = {
       ...doc.colors,
-      Yellow: {
+      UserYellow: {
         kind: "base",
         colorType: "spot",
         colorModel: "cmyk",
@@ -529,11 +529,11 @@ describe("color-references — 15-path atomic rewriting", () => {
       ],
     }];
 
-    expect(countSwatchReferences(doc, "Yellow")).toBe(0);
-    expect(findUnusedSwatches(doc)).toContain("Yellow");
+    expect(countSwatchReferences(doc, "UserYellow")).toBe(0);
+    expect(findUnusedSwatches(doc)).toContain("UserYellow");
 
-    const renamed = renameColorInDocumentData(doc, "Yellow", "BrandYellow");
-    expect(renamed.colors?.["Yellow"]).toBeUndefined();
+    const renamed = renameColorInDocumentData(doc, "UserYellow", "BrandYellow");
+    expect(renamed.colors?.["UserYellow"]).toBeUndefined();
     expect(renamed.colors?.["BrandYellow"]).toBeDefined();
     const renamedMix = renamed.colors?.["MixYellowProcess"];
     if (!renamedMix || !("kind" in renamedMix) || renamedMix.kind !== "mixed-ink") {
@@ -547,11 +547,11 @@ describe("color-references — 15-path atomic rewriting", () => {
       { name: "Yellow", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
       { name: "SpotA", type: "spot", initialPct: 20, repeat: 1, incrementPct: 0 },
     ]);
-    expect(countSwatchReferences(renamed, "Yellow")).toBe(0);
+    expect(countSwatchReferences(renamed, "UserYellow")).toBe(0);
     expect(findUnusedSwatches(renamed)).toContain("BrandYellow");
 
-    const replaced = replaceColorInDocumentData(doc, "Yellow", "SpotA");
-    expect(replaced.colors?.["Yellow"]).toBeUndefined();
+    const replaced = replaceColorInDocumentData(doc, "UserYellow", "SpotA");
+    expect(replaced.colors?.["UserYellow"]).toBeUndefined();
     expect(replaced.colors?.["SpotA"]).toBeDefined();
     const replacedMix = replaced.colors?.["MixYellowProcess"];
     if (!replacedMix || !("kind" in replacedMix) || replacedMix.kind !== "mixed-ink") {
@@ -620,5 +620,42 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(twoSpot.components.some((c) => c.name === "ProcessWhite")).toBe(false);
     expect(result.colors?.["SingleSpotMix"]).toBeUndefined();
     expect(result.textStyle.color).toBe("ProcessWhite");
+  });
+
+  it("rejects renaming, replacing, or merging protected system/process swatches", () => {
+    const doc = makeDoc();
+    for (const name of ["[None]", "[Paper]", "[Black]", "[Registration]", "Cyan", "Magenta", "Yellow", "Black"]) {
+      expect(() => renameColorInDocumentData(doc, name, "Renamed")).toThrow(/protected/);
+      expect(() => renameColorInDocumentData(doc, "SpotA", name)).toThrow(/protected/);
+      expect(() => replaceColorInDocumentData(doc, name, "SpotA")).toThrow(/protected/);
+      expect(() => mergeColorsInDocumentData(doc, [name], "SpotA")).toThrow(/protected/);
+    }
+  });
+
+  it("rejects renaming onto an existing swatch and allows replacing to a system swatch", () => {
+    const doc = makeDoc();
+    expect(() => renameColorInDocumentData(doc, "SpotA", "ProcessRed")).toThrow(/existing swatch/);
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "[Black]");
+    expect(replaced.colors?.["SpotA"]).toBeUndefined();
+    expect(replaced.textStyle.color).toBe("[Black]");
+  });
+
+  it("treats prototype-named mixed ink components as absent own properties", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      MixProto: {
+        kind: "mixed-ink",
+        components: [{ name: "SpotA", type: "spot", tint: 50 }],
+      },
+    };
+    const result = replaceColorInDocumentData(doc, "SpotA", "toString");
+    expect(result.colors?.["MixProto"]).toBeUndefined();
+    expect(result.textStyle.color).toBe("toString");
   });
 });

@@ -173,7 +173,7 @@ describe("spot color DOM component regressions", () => {
       colorizeOverprint: false,
     };
     expect(image.colorizeTint).toBeUndefined();
-    expect(image.colorizeOverprint).toBeUndefined();
+    expect(image.colorizeOverprint).toBe(false);
 
     image.data = {
       type: "image",

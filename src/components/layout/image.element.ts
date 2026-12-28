@@ -657,7 +657,7 @@ export class LayoutImageElement extends HTMLElement {
         ? Math.max(0, Math.min(100, rawColorizeTint))
         : undefined;
     this._colorizeTint = clampedColorizeTint === 100 ? undefined : clampedColorizeTint;
-    this._colorizeOverprint = data.colorizeOverprint === true ? true : undefined;
+    this._colorizeOverprint = typeof data.colorizeOverprint === "boolean" ? data.colorizeOverprint : undefined;
     this._placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
       ? data.placedSpotInks
       : undefined;
@@ -708,7 +708,7 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
-      ...(this._colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
       ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
     };
     if (!this._engine) {
@@ -962,7 +962,7 @@ export class LayoutImageElement extends HTMLElement {
 
   get colorizeOverprint(): boolean | undefined { return this._colorizeOverprint; }
   set colorizeOverprint(value: boolean | undefined) {
-    const next = value === true ? true : undefined;
+    const next = typeof value === "boolean" ? value : undefined;
     if (this._colorizeOverprint === next) return;
     this._colorizeOverprint = next;
     this._layoutStructure();
@@ -1063,7 +1063,7 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
-      ...(this._colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
       ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
       type: this.type,
     };

@@ -692,7 +692,7 @@ describe("spot color engine wiring", () => {
     expect(frame?.borderTint).toBe(50);
     expect(frame?.borderOverprint).toBe(true);
     expect(frame?.backgroundTint).toBeUndefined();
-    expect(frame?.backgroundOverprint).toBeUndefined();
+    expect(frame?.backgroundOverprint).toBe(false);
     const tf = frame?.children;
     if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
     expect(tf.textStyle?.colorTint).toBe(100);
@@ -711,7 +711,7 @@ describe("spot color engine wiring", () => {
     const image = imageFrame?.children;
     if (!image || Array.isArray(image) || image.type !== "image") throw new Error("expected image");
     expect(image.colorizeTint).toBeUndefined();
-    expect(image.colorizeOverprint).toBeUndefined();
+    expect(image.colorizeOverprint).toBe(false);
     expect(image.placedSpotInks).toBeUndefined();
     expect(normalized.inkManager).toEqual({ overprintBlack100: true });
 
@@ -983,9 +983,106 @@ describe("spot color engine wiring", () => {
     const fDefaults = docEngine.pageEngines[0]?.findFrameEngineById("f-defaults") as FrameEngine | undefined;
     const fKeep = docEngine.pageEngines[0]?.findFrameEngineById("f-keep") as FrameEngine | undefined;
     expect("backgroundTint" in (fDefaults?.extractData ?? {})).toBe(false);
-    expect("backgroundOverprint" in (fDefaults?.extractData ?? {})).toBe(false);
+    expect(fDefaults?.extractData.backgroundOverprint).toBe(false);
     expect(fKeep?.extractData.backgroundTint).toBe(30);
     expect(fKeep?.extractData.backgroundOverprint).toBe(true);
+  });
+
+  it("preserves explicit boolean fill overprints and drops undefined or non-boolean values", () => {
+    const doc = makeDoc([
+      {
+        type: "frame",
+        id: "f-overprint-false",
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width: 50,
+        height: 20,
+        backgroundColor: "SpotA",
+        backgroundOverprint: false,
+        borderOverprint: false,
+        children: {
+          type: "image",
+          id: "img-overprint-false",
+          dpi: 300,
+          url: "a.png",
+          colorizeColor: "SpotA",
+          colorizeOverprint: false,
+        },
+      },
+      {
+        type: "frame",
+        id: "f-overprint-nonboolean",
+        position: "absolute",
+        left: 0,
+        top: 30,
+        width: 50,
+        height: 20,
+        backgroundOverprint: "false" as unknown as boolean,
+        borderOverprint: 0 as unknown as boolean,
+        children: {
+          type: "image",
+          id: "img-overprint-nonboolean",
+          dpi: 300,
+          url: "b.png",
+          colorizeColor: "SpotA",
+          colorizeOverprint: 1 as unknown as boolean,
+        },
+      },
+      {
+        type: "frame",
+        id: "f-table-overprint-false",
+        position: "absolute",
+        left: 0,
+        top: 60,
+        width: 50,
+        height: 20,
+        children: {
+          type: "table",
+          id: "t-overprint-false",
+          colWidths: [50],
+          children: [{
+            type: "tr",
+            id: "tr-overprint-false",
+            height: 20,
+            children: [{
+              type: "td",
+              id: "td-overprint-false",
+              backgroundColor: "SpotA",
+              backgroundOverprint: false,
+              diagonalColor: "SpotA",
+              diagonalOverprint: false,
+              children: [],
+            }],
+          }],
+        },
+      },
+    ]);
+    const normalized = normalizeDocumentData(doc);
+    const [falseFrame, nonBooleanFrame, tableFrame] = normalized.pages?.[0]?.children ?? [];
+    expect(falseFrame?.backgroundOverprint).toBe(false);
+    expect(falseFrame?.borderOverprint).toBe(false);
+    const falseImage = falseFrame?.children;
+    if (!falseImage || Array.isArray(falseImage) || falseImage.type !== "image") {
+      throw new Error("expected image child");
+    }
+    expect(falseImage.colorizeOverprint).toBe(false);
+
+    expect("backgroundOverprint" in (nonBooleanFrame ?? {})).toBe(false);
+    expect("borderOverprint" in (nonBooleanFrame ?? {})).toBe(false);
+    const nonBooleanImage = nonBooleanFrame?.children;
+    if (!nonBooleanImage || Array.isArray(nonBooleanImage) || nonBooleanImage.type !== "image") {
+      throw new Error("expected non-boolean image child");
+    }
+    expect("colorizeOverprint" in nonBooleanImage).toBe(false);
+
+    const table = tableFrame?.children;
+    if (!table || Array.isArray(table) || table.type !== "table") {
+      throw new Error("expected table child");
+    }
+    const cell = table.children?.[0]?.children?.[0];
+    expect(cell?.backgroundOverprint).toBe(false);
+    expect(cell?.diagonalOverprint).toBe(false);
   });
 });
 

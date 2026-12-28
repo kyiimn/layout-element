@@ -426,9 +426,8 @@ export class FrameEngine {
 
   /**
    * 배경/테두리 Tint·Overprint 필드를 omit-when-default 규약으로 정규화한다.
-   * (`tint === 100`과 채우기 `backgroundOverprint === false`는 소거하지만,
-   * 테두리 `borderOverprint === false`는 `[Black]` 자동 오버프린트 차단
-   * 녹아웃이므로 boolean 값을 그대로 보존한다.)
+   * `tint === 100` 또는 비숫자는 소거하지만, `backgroundOverprint`와
+   * `borderOverprint`의 명시적 boolean(녹아웃 `false` 포함)은 그대로 보존한다.
    */
   private _normalizeColorEffectFields(d: FrameData): FrameData {
     let changed = false;
@@ -450,13 +449,11 @@ export class FrameEngine {
         changed = true;
       }
     }
-    if ("backgroundOverprint" in out && out.backgroundOverprint !== true) {
-      delete out.backgroundOverprint;
-      changed = true;
-    }
-    if ("borderOverprint" in out && typeof out.borderOverprint !== "boolean") {
-      delete out.borderOverprint;
-      changed = true;
+    for (const key of ["backgroundOverprint", "borderOverprint"] as const) {
+      if (key in out && typeof out[key] !== "boolean") {
+        delete out[key];
+        changed = true;
+      }
     }
     return changed ? (out as FrameData) : d;
   }
@@ -2861,7 +2858,7 @@ export class FrameEngine {
         ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
         ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
         ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
-        ...(imgData.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+        ...(typeof imgData.colorizeOverprint === 'boolean' ? { colorizeOverprint: imgData.colorizeOverprint } : {}),
         ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
       };
       imgEngine.id = imgData.id;
@@ -2896,7 +2893,7 @@ export class FrameEngine {
       ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
       ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
       ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
-      ...(imgData.colorizeOverprint === true ? { colorizeOverprint: true } : {}),
+      ...(typeof imgData.colorizeOverprint === 'boolean' ? { colorizeOverprint: imgData.colorizeOverprint } : {}),
       ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
     });
     newEngine.id = imgData.id;

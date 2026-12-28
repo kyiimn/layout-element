@@ -110,6 +110,8 @@ export type TextInlineStyle = {
   /**
    * 밑줄 색상. `ColorRegistry` 등록 CMYK 색상 이름.
    * 미지정 시 글자 `color`를 따른다.
+   * `overline`은 현재 텍스트 장식 모델 범위 외다(추후 `PrintPostTextDecoration` 및
+   * `draw-text-decoration.ts`와 함께 일괄 추가).
    */
   underlineColor?: string;
 
@@ -122,6 +124,8 @@ export type TextInlineStyle = {
   /**
    * 취소선 색상. `ColorRegistry` 등록 CMYK 색상 이름.
    * 미지정 시 글자 `color`를 따른다.
+   * `overline`은 현재 텍스트 장식 모델 범위 외다(추후 `PrintPostTextDecoration` 및
+   * `draw-text-decoration.ts`와 함께 일괄 추가).
    */
   breaklineColor?: string;
 

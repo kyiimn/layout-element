@@ -692,8 +692,9 @@ export class ColorResolver {
   /**
    * 색상 이름이 별색(Spot) 계열인지 판정한다.
    *
-   * Tint는 부모가 별색 Base일 때, Mixed Ink는 spot 성분을 포함할 때 별색으로
-   * 판정한다. 시스템 예약 스와치(`[Registration]` 포함)는 별색으로 보지 않는다.
+   * Tint는 부모 체인(다단계 틴트 포함)이 별색 Base일 때, Mixed Ink는 spot 성분을
+   * 포함할 때 별색으로 판정한다. 시스템 예약 스와치(`[Registration]` 포함)는
+   * 별색으로 보지 않는다.
    *
    * @param name - 스와치 이름
    * @returns 별색이면 true
@@ -701,34 +702,31 @@ export class ColorResolver {
    */
   isSpot(name: string): boolean {
     this._assertReadyName(name, "isSpot");
-    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    return this._isSpotInternal(name, new Set());
+  }
+
+  /**
+   * 사이클 가드를 포함해 별색 여부를 재귀 판정한다.
+   *
+   * @param name - 스와치 이름
+   * @param visited - 현재 탐색 경로의 스와치 이름 집합
+   * @returns 별색이면 true
+   * @throws 없음
+   */
+  private _isSpotInternal(name: string, visited: Set<string>): boolean {
+    if (visited.has(name) || SYSTEM_SWATCH_NAMES.has(name)) return false;
+    visited.add(name);
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
       return entry.colorType === "spot" && entry.systemRole !== "registration";
     }
     if (entry.kind === "tint") {
-      const parent = this._resolveBase(entry.parentName);
-      if (!parent) return false;
-      if (SYSTEM_SWATCH_NAMES.has(entry.parentName)) return false;
-      return parent.colorType === "spot" && parent.systemRole !== "registration";
+      return this._isSpotInternal(entry.parentName, visited);
     }
     return entry.components.some(
-      (comp) => comp.type === "spot" && this.isSpotComponentTarget(comp.name),
+      (comp) => comp.type === "spot" && this._isSpotInternal(comp.name, new Set(visited)),
     );
-  }
-
-  /**
-   * Mixed Ink spot 성분의 대상이 별색 Base인지 판정한다.
-   *
-   * @param name - 성분 이름
-   * @returns 별색 Base이면 true
-   * @throws 없음
-   */
-  private isSpotComponentTarget(name: string): boolean {
-    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
-    const base = this._resolveBase(name);
-    return base !== undefined && base.colorType === "spot" && base.systemRole !== "registration";
   }
 
   /**

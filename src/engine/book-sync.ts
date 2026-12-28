@@ -77,6 +77,7 @@ export type BookSyncDriftResult = {
 };
 
 import { areStructuredValuesEqual } from "./style-resolver";
+import { normalizeSwatchEntry } from "./color-resolver";
 
 const clone = <T>(value: T): T => structuredClone(value);
 
@@ -213,6 +214,45 @@ const planNamedStyles = (
   return { events, next: next.length > 0 ? next : undefined };
 };
 
+/**
+ * Tint/Mixed Ink 스와치 DAG에 순환 참조가 있으면 즉시 실패한다.
+ *
+ * @param colors - 동기화 후 스와치 셋
+ * @returns 없음
+ * @throws {Error} Tint 부모 체인 또는 Mixed Ink 성분 참조에 사이클이 있을 때
+ * @example
+ * ```ts
+ * assertNoColorSwatchCycle({ TintA: { kind: 'tint', parentName: 'TintB', tint: 50 }, TintB: { kind: 'tint', parentName: 'TintA', tint: 50 } });
+ * // Error: Book sync color cycle detected involving swatch "TintA"
+ * ```
+ */
+const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
+  const state = new Map<string, 1 | 2>();
+  const visit = (name: string): void => {
+    const mark = state.get(name);
+    if (mark === 2) return;
+    if (mark === 1) {
+      throw new Error(`Book sync color cycle detected involving swatch "${name}"`);
+    }
+    const entry = colors[name];
+    if (entry === undefined) return;
+    const normalized = normalizeSwatchEntry(entry);
+    const parents: string[] =
+      normalized.kind === "tint"
+        ? [normalized.parentName]
+        : normalized.kind === "mixed-ink"
+          ? normalized.components.filter((comp) => comp.type === "spot").map((comp) => comp.name)
+          : [];
+    state.set(name, 1);
+    for (const parent of parents) {
+      if (parent === "" || !Object.prototype.hasOwnProperty.call(colors, parent)) continue;
+      visit(parent);
+    }
+    state.set(name, 2);
+  };
+  for (const name of Object.keys(colors)) visit(name);
+};
+
 const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
@@ -238,7 +278,9 @@ const planColors = (
       events.push({ category: "colors", kind: "updated", key: name });
     }
   }
-  return { events, next: Object.keys(next).length > 0 ? next : undefined };
+  const nextColors = Object.keys(next).length > 0 ? next : undefined;
+  if (nextColors !== undefined) assertNoColorSwatchCycle(nextColors);
+  return { events, next: nextColors };
 };
 
 const planMixedInkGroups = (
@@ -283,10 +325,40 @@ const planInkManager = (
   if (target === undefined) {
     return { events: [{ category: "colors", kind: "added", key }], next: clone(source) };
   }
-  if (areStructuredValuesEqual(target, source)) {
+  const merged: InkManagerConfig = {
+    ...(source.allSpotsToProcess !== undefined
+      ? { allSpotsToProcess: source.allSpotsToProcess }
+      : target.allSpotsToProcess !== undefined
+        ? { allSpotsToProcess: target.allSpotsToProcess }
+        : {}),
+    ...(source.useStandardLabValues !== undefined
+      ? { useStandardLabValues: source.useStandardLabValues }
+      : target.useStandardLabValues !== undefined
+        ? { useStandardLabValues: target.useStandardLabValues }
+        : {}),
+    ...(source.overprintBlack100 !== undefined
+      ? { overprintBlack100: source.overprintBlack100 }
+      : target.overprintBlack100 !== undefined
+        ? { overprintBlack100: target.overprintBlack100 }
+        : {}),
+    ...(source.defaultOverprintMode !== undefined
+      ? { defaultOverprintMode: source.defaultOverprintMode }
+      : target.defaultOverprintMode !== undefined
+        ? { defaultOverprintMode: target.defaultOverprintMode }
+        : {}),
+    ...(source.inks !== undefined || target.inks !== undefined
+      ? {
+          inks: {
+            ...(target.inks !== undefined ? clone(target.inks) : {}),
+            ...(source.inks !== undefined ? clone(source.inks) : {}),
+          },
+        }
+      : {}),
+  };
+  if (areStructuredValuesEqual(target, merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
   }
-  return { events: [{ category: "colors", kind: "updated", key }], next: clone(source) };
+  return { events: [{ category: "colors", kind: "updated", key }], next: merged };
 };
 
 const masterMatchKey = (master: MasterPageData): string =>

@@ -127,7 +127,7 @@ export class LayoutTableCellElement extends HTMLElement {
     if (this.id) result.id = this.id;
     if (this._backgroundColor) result.backgroundColor = this._backgroundColor;
     if (this._backgroundTint !== undefined && this._backgroundTint !== 100) result.backgroundTint = this._backgroundTint;
-    if (this._backgroundOverprint === true) result.backgroundOverprint = true;
+    if (typeof this._backgroundOverprint === 'boolean') result.backgroundOverprint = this._backgroundOverprint;
     if (this._backgroundOpacity !== undefined) result.backgroundOpacity = this._backgroundOpacity;
     if (this._diagonals) result.diagonals = this._diagonals;
     if (this._diagonalWidth !== 0.1) result.diagonalWidth = this._diagonalWidth;
@@ -263,7 +263,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get backgroundOverprint(): boolean | undefined { return this._backgroundOverprint; }
   set backgroundOverprint(value: boolean | undefined) {
-    const next = value === true ? true : undefined;
+    const next = typeof value === 'boolean' ? value : undefined;
     if (this._backgroundOverprint === next) return;
     this._backgroundOverprint = next;
     if (this.isConnected) this.layout();

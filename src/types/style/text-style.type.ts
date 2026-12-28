@@ -114,6 +114,8 @@ export type TextStyle = {
    *
    * `color`와 동일하게 `ColorRegistry`에 등록된 CMYK 색상 이름만 사용
    * 가능하다. 미지정(`undefined`) 시 글자 `color`를 따른다.
+   * `overline`은 현재 텍스트 장식 모델 범위 외다(추후 `PrintPostTextDecoration` 및
+   * `draw-text-decoration.ts`와 함께 일괄 추가).
    */
   underlineColor?: string;
 
@@ -128,6 +130,8 @@ export type TextStyle = {
    *
    * `color`와 동일하게 `ColorRegistry`에 등록된 CMYK 색상 이름만 사용
    * 가능하다. 미지정(`undefined`) 시 글자 `color`를 따른다.
+   * `overline`은 현재 텍스트 장식 모델 범위 외다(추후 `PrintPostTextDecoration` 및
+   * `draw-text-decoration.ts`와 함께 일괄 추가).
    */
   breaklineColor?: string;
 

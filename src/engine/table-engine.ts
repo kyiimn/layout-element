@@ -1121,21 +1121,31 @@ export class TableEngine {
           const sy1 = cellAbsRect.absTop + topInset;
           const sx2 = cellAbsRect.absLeft + cellAbsRect.absWidth - rightInset;
           const sy2 = cellAbsRect.absTop + cellAbsRect.absHeight - bottomInset;
-          const p1 = tPoint(sx1, sy1);
-          const p2 = tPoint(sx2, sy2);
-          const x1 = p1.x;
-          const y1 = p1.y;
-          const x2 = p2.x;
-          const y2 = p2.y;
+          const topLeft = tPoint(sx1, sy1);
+          const topRight = tPoint(sx2, sy1);
+          const dxLocal = sx2 - sx1;
+          const dyLocal = sy2 - sy1;
           for (const dir of cellData.diagonals) {
             if (dir === 'tl-br') {
               diagonals.push({
-                direction: 'tl-br', x1, y1, x2, y2, width: diagWidth, color: diagColor,
+                direction: 'tl-br',
+                x1: topLeft.x,
+                y1: topLeft.y,
+                x2: topLeft.x + dxLocal,
+                y2: topLeft.y + dyLocal,
+                width: diagWidth,
+                color: diagColor,
                 ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
               });
             } else {
               diagonals.push({
-                direction: 'tr-bl', x1: x2, y1, x2: x1, y2, width: diagWidth, color: diagColor,
+                direction: 'tr-bl',
+                x1: topRight.x,
+                y1: topRight.y,
+                x2: topRight.x - dxLocal,
+                y2: topRight.y + dyLocal,
+                width: diagWidth,
+                color: diagColor,
                 ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
               });
             }

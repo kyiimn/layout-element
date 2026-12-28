@@ -318,7 +318,7 @@ export class LayoutFrameElement extends HTMLElement {
       role: this._role,
       backgroundColor: this._backgroundColor,
       ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
-      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
+      ...(typeof this._backgroundOverprint === 'boolean' ? { backgroundOverprint: this._backgroundOverprint } : {}),
       backgroundOpacity: this._backgroundOpacity,
       ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
@@ -2127,7 +2127,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   get backgroundOverprint(): boolean | undefined { return this._backgroundOverprint; }
   set backgroundOverprint(value: boolean | undefined) {
-    const next = value === true ? true : undefined;
+    const next = typeof value === 'boolean' ? value : undefined;
     if (this._backgroundOverprint === next) return;
     this._backgroundOverprint = next;
     if (this.isConnected) this.layout();
@@ -2403,7 +2403,7 @@ export class LayoutFrameElement extends HTMLElement {
       role: this._role,
       backgroundColor: this._backgroundColor,
       ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
-      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
+      ...(typeof this._backgroundOverprint === 'boolean' ? { backgroundOverprint: this._backgroundOverprint } : {}),
       backgroundOpacity: this._backgroundOpacity,
       ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
@@ -2459,7 +2459,7 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: this.zIndex,
       backgroundColor: this.backgroundColor,
       ...(this._backgroundTint !== undefined && this._backgroundTint !== 100 ? { backgroundTint: this._backgroundTint } : {}),
-      ...(this._backgroundOverprint === true ? { backgroundOverprint: true } : {}),
+      ...(typeof this._backgroundOverprint === 'boolean' ? { backgroundOverprint: this._backgroundOverprint } : {}),
       backgroundOpacity: this.backgroundOpacity,
       borderTopWidth: this.borderTopWidth,
       borderBottomWidth: this.borderBottomWidth,
