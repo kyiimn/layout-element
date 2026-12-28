@@ -667,8 +667,9 @@ export class ColorResolver {
       solidity?: number;
     }> = swatch.components.map((comp) => {
       const base = comp.type === "spot" ? this._resolveBase(comp.name) : undefined;
+      const resolvedName = comp.type === "spot" ? (base?.spotName ?? comp.name) : comp.name;
       return {
-        name: comp.name,
+        name: resolvedName,
         type: comp.type,
         tint: normalizeTint(comp.tint) * tintFactor,
         ...(base !== undefined ? { alternate: buildAlternateSpec(base) } : {}),

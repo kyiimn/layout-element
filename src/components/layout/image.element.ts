@@ -652,11 +652,12 @@ export class LayoutImageElement extends HTMLElement {
     this._rotation = normalizeImageRotation(data.rotation);
     this._colorizeColor = data.colorizeColor;
     const rawColorizeTint = data.colorizeTint;
-    this._colorizeTint =
+    const clampedColorizeTint =
       typeof rawColorizeTint === "number" && Number.isFinite(rawColorizeTint)
         ? Math.max(0, Math.min(100, rawColorizeTint))
         : undefined;
-    this._colorizeOverprint = data.colorizeOverprint === true;
+    this._colorizeTint = clampedColorizeTint === 100 ? undefined : clampedColorizeTint;
+    this._colorizeOverprint = data.colorizeOverprint === true ? true : undefined;
     this._placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
       ? data.placedSpotInks
       : undefined;

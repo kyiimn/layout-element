@@ -460,13 +460,28 @@ const STYLE_OVERPRINT_FIELDS = [
 ] as const;
 
 /**
- * 스타일 객체에서 기본값 Tint(100)/Overprint(false)와 undefined 키를 제거한다.
+ * 스타일 객체에서 undefined 키와 (옵션 시) 기본 Tint(100)를 제거한다.
+ *
+ * `overprint: false`는 `[Black]` 100% 자동 오버프린트 차단 및 상위 `true`
+ * 상속 해제(녹아웃)를 표현하는 독립 값이므로 보존한다. `stripDefaultTint`는
+ * 상속 레이어가 없는 최상위 루트 `DocumentData.textStyle`에만 적용한다.
  *
  * @param style - TextStyle/TextInlineStyle (부분 스타일 허용)
+ * @param options - 정규화 옵션 (`stripDefaultTint: true`면 tint 100도 제거)
  * @returns 정규화된 스타일 (변경 없으면 원본 참조)
  * @throws 없음
+ * @example
+ * ```ts
+ * cleanStyleColorDefaults({ colorTint: 100, colorOverprint: false });
+ * // → { colorTint: 100, colorOverprint: false } (하위 레이어 오버라이드 보존)
+ * cleanStyleColorDefaults({ colorTint: 100, colorOverprint: false }, { stripDefaultTint: true });
+ * // → { colorOverprint: false } (루트 레이어 기본 Tint만 제거)
+ * ```
  */
-const cleanStyleColorDefaults = <T extends object>(style: T | undefined): T | undefined => {
+const cleanStyleColorDefaults = <T extends object>(
+  style: T | undefined,
+  options?: { stripDefaultTint?: boolean },
+): T | undefined => {
   if (!style) return style;
   const record = style as Record<string, unknown>;
   let next: Record<string, unknown> | null = null;
@@ -474,15 +489,19 @@ const cleanStyleColorDefaults = <T extends object>(style: T | undefined): T | un
     if (!next) next = { ...record };
     return next;
   };
+  const stripDefaultTint = options?.stripDefaultTint === true;
   for (const field of STYLE_TINT_FIELDS) {
     if (!(field in record)) continue;
     const value = record[field];
-    if (value === undefined || value === COLOR_TINT_DEFAULT) delete ensure()[field];
+    if (value === undefined || (stripDefaultTint && value === COLOR_TINT_DEFAULT)) {
+      delete ensure()[field];
+    }
   }
   for (const field of STYLE_OVERPRINT_FIELDS) {
     if (!(field in record)) continue;
     const value = record[field];
-    if (value === undefined || value === false) delete ensure()[field];
+    // overprint: false는 [Black] 100% 자동 오버프린트 차단 및 상위 true 상속 해제(녹아웃)이므로 보존한다.
+    if (value === undefined) delete ensure()[field];
   }
   return next ? (next as T) : style;
 };
@@ -554,7 +573,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   if (columnRule) {
     const record = columnRule as unknown as Record<string, unknown>;
     const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "overprint" in record && (record.overprint === undefined || record.overprint === false);
+    const changedOverprint = "overprint" in record && record.overprint === undefined;
     if (changedTint || changedOverprint) {
       const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
       if (changedTint) delete nextRule.tint;
@@ -621,11 +640,13 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
       changed = true;
     }
   }
-  for (const field of ["backgroundOverprint", "diagonalOverprint"] as const) {
-    if (field in out && (out[field] === undefined || out[field] === false)) {
-      delete out[field];
-      changed = true;
-    }
+  if ("backgroundOverprint" in out && (out.backgroundOverprint === undefined || out.backgroundOverprint === false)) {
+    delete out.backgroundOverprint;
+    changed = true;
+  }
+  if ("diagonalOverprint" in out && out.diagonalOverprint === undefined) {
+    delete out.diagonalOverprint;
+    changed = true;
   }
   if (Array.isArray(cell.children)) {
     const children = cell.children.map(cleanFrameColorDefaults);
@@ -651,7 +672,7 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
     const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
       const record = face as unknown as Record<string, unknown>;
       const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
-      const changedOverprint = "overprint" in record && (record.overprint === undefined || record.overprint === false);
+      const changedOverprint = "overprint" in record && record.overprint === undefined;
       if (!changedTint && !changedOverprint) return face;
       const out = { ...record };
       if (changedTint) delete out.tint;
@@ -710,16 +731,18 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
       changed = true;
     }
   }
-  for (const field of ["backgroundOverprint", "borderOverprint"] as const) {
-    if (field in out && (out[field] === undefined || out[field] === false)) {
-      delete out[field];
-      changed = true;
-    }
+  if ("backgroundOverprint" in out && (out.backgroundOverprint === undefined || out.backgroundOverprint === false)) {
+    delete out.backgroundOverprint;
+    changed = true;
+  }
+  if ("borderOverprint" in out && out.borderOverprint === undefined) {
+    delete out.borderOverprint;
+    changed = true;
   }
   if (frame.lineStyle) {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
     const changedTint = "strokeTint" in ls && (ls.strokeTint === undefined || ls.strokeTint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "strokeOverprint" in ls && (ls.strokeOverprint === undefined || ls.strokeOverprint === false);
+    const changedOverprint = "strokeOverprint" in ls && ls.strokeOverprint === undefined;
     if (changedTint || changedOverprint) {
       const nextLs = { ...ls };
       if (changedTint) delete nextLs.strokeTint;
@@ -820,7 +843,7 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
     const changedTint = "tint" in r && (r.tint === undefined || r.tint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "overprint" in r && (r.overprint === undefined || r.overprint === false);
+    const changedOverprint = "overprint" in r && r.overprint === undefined;
     if (!changedTint && !changedOverprint) continue;
     const nextRule = { ...r };
     if (changedTint) delete nextRule.tint;
@@ -883,7 +906,7 @@ const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefi
  * @throws 없음
  */
 const cleanDocumentColorDefaults = (base: DocumentData): void => {
-  base.textStyle = cleanStyleColorDefaults(base.textStyle) as TextStyle;
+  base.textStyle = cleanStyleColorDefaults(base.textStyle, { stripDefaultTint: true }) as TextStyle;
 
   if (base.styles) {
     const nextStyles = base.styles.map(cleanNamedStyleColorDefaults);

@@ -328,7 +328,9 @@ const visitDocumentColorSlots = (
 
   for (const group of doc.mixedInkGroups ?? []) {
     for (const ink of group.inks) {
-      if (typeof ink.name === "string" && ink.name !== "") ink.name = mapper(ink.name);
+      if (ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
+        ink.name = mapper(ink.name);
+      }
     }
   }
 
@@ -354,7 +356,7 @@ const visitDocumentColorSlots = (
         }
       } else if (entry.kind === "mixed-ink") {
         for (const comp of entry.components) {
-          if (typeof comp.name === "string" && comp.name !== "") {
+          if (comp.type === "spot" && typeof comp.name === "string" && comp.name !== "") {
             comp.name = mapper(comp.name);
           }
         }
@@ -499,7 +501,7 @@ const cleanupMixedInksAfterReplacement = (
     if (targetIsProcess) {
       const processed: MixedInkComponent[] = [];
       for (const comp of components) {
-        if (comp.name !== targetName) {
+        if (comp.type !== "spot" || comp.name !== targetName) {
           processed.push(comp);
           continue;
         }
@@ -507,10 +509,7 @@ const cleanupMixedInksAfterReplacement = (
           processed.push({ ...comp, type: "process" });
         } else if (targetNormalized !== undefined && targetNormalized.kind === "base") {
           const decomposed = decomposeProcessSwatch(targetNormalized, comp.tint);
-          if (decomposed.length > 0) processed.push(...decomposed);
-          else processed.push({ ...comp, type: "process" });
-        } else {
-          processed.push({ ...comp, type: "process" });
+          processed.push(...decomposed);
         }
       }
       components = processed;
@@ -555,7 +554,7 @@ const collectAffectedMixedInkKeys = (
   for (const [key, entry] of Object.entries(doc.colors)) {
     const normalized = normalizeSwatchEntry(entry);
     if (normalized.kind !== "mixed-ink") continue;
-    if (normalized.components.some((comp) => sourceNames.has(comp.name))) {
+    if (normalized.components.some((comp) => comp.type === "spot" && sourceNames.has(comp.name))) {
       affected.add(key);
     }
   }

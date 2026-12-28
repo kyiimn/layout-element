@@ -260,7 +260,7 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
     ...(insetTop !== undefined ? { insetTop } : {}),
     ...(insetBottom !== undefined ? { insetBottom } : {}),
     ...(tint !== undefined && tint !== 100 ? { tint } : {}),
-    ...(rule.overprint === true ? { overprint: true } : {}),
+    ...(typeof rule.overprint === 'boolean' ? { overprint: rule.overprint } : {}),
   };
 };
 

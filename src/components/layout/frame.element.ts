@@ -328,7 +328,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
-      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
+      ...(typeof this._borderOverprint === 'boolean' ? { borderOverprint: this._borderOverprint } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
@@ -740,7 +740,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (!backgroundNone) hostStyle.backgroundColor = backgroundCss;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(hostRule.style, hostStyle);
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
-      hostRule.style.removeProperty('backgroundColor');
+      hostRule.style.removeProperty('background-color');
     }
     if (this._backgroundOverprint === true || this._borderOverprint === true || this._lineStyle?.strokeOverprint === true) {
       this.setAttribute('data-overprint', 'true');
@@ -2146,7 +2146,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   get borderOverprint(): boolean | undefined { return this._borderOverprint; }
   set borderOverprint(value: boolean | undefined) {
-    const next = value === true ? true : undefined;
+    const next = typeof value === 'boolean' ? value : undefined;
     if (this._borderOverprint === next) return;
     this._borderOverprint = next;
     if (this.isConnected) this.layout();
@@ -2413,7 +2413,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
-      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
+      ...(typeof this._borderOverprint === 'boolean' ? { borderOverprint: this._borderOverprint } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
@@ -2468,7 +2468,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this.borderStyle,
       borderColor: this.borderColor,
       ...(this._borderTint !== undefined && this._borderTint !== 100 ? { borderTint: this._borderTint } : {}),
-      ...(this._borderOverprint === true ? { borderOverprint: true } : {}),
+      ...(typeof this._borderOverprint === 'boolean' ? { borderOverprint: this._borderOverprint } : {}),
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       ...(this._shape !== undefined && { shape: this._shape }),
       ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),

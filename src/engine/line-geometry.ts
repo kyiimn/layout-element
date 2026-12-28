@@ -183,7 +183,7 @@ export const normalizeLineStyle = (
     }),
     ...(arrowScale !== DEFAULT_LINE_ARROW_SCALE && { arrowScale }),
     ...(strokeTint !== undefined && strokeTint !== 100 && { strokeTint }),
-    ...(style.strokeOverprint === true && { strokeOverprint: true }),
+    ...(typeof style.strokeOverprint === "boolean" && { strokeOverprint: style.strokeOverprint }),
   };
 
   return Object.keys(out).length === 0 ? undefined : out;

@@ -500,4 +500,125 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(countSwatchReferences(doc, "SpotA")).toBe(9 * 4 + 4 + 1 + 1 + 5 + 3 + 2 + 1 + 2);
     expect(countSwatchReferences(doc, "not-present")).toBe(0);
   });
+
+  it("protects process colorant names in mixed inks and mixedInkGroups from swatch rewriting", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      Yellow: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 255, k: 0 },
+        spotName: "User Yellow",
+      },
+      MixYellowProcess: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Yellow", type: "process", tint: 40 },
+          { name: "SpotA", type: "spot", tint: 80 },
+        ],
+      },
+    };
+    doc.mixedInkGroups = [{
+      id: "group-yellow",
+      name: "Yellow Group",
+      inks: [
+        { name: "Yellow", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+        { name: "SpotA", type: "spot", initialPct: 20, repeat: 1, incrementPct: 0 },
+      ],
+    }];
+
+    expect(countSwatchReferences(doc, "Yellow")).toBe(0);
+    expect(findUnusedSwatches(doc)).toContain("Yellow");
+
+    const renamed = renameColorInDocumentData(doc, "Yellow", "BrandYellow");
+    expect(renamed.colors?.["Yellow"]).toBeUndefined();
+    expect(renamed.colors?.["BrandYellow"]).toBeDefined();
+    const renamedMix = renamed.colors?.["MixYellowProcess"];
+    if (!renamedMix || !("kind" in renamedMix) || renamedMix.kind !== "mixed-ink") {
+      throw new Error("expected renamed mixed ink");
+    }
+    expect(renamedMix.components).toEqual([
+      { name: "Yellow", type: "process", tint: 40 },
+      { name: "SpotA", type: "spot", tint: 80 },
+    ]);
+    expect(renamed.mixedInkGroups?.[0]?.inks).toEqual([
+      { name: "Yellow", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+      { name: "SpotA", type: "spot", initialPct: 20, repeat: 1, incrementPct: 0 },
+    ]);
+    expect(countSwatchReferences(renamed, "Yellow")).toBe(0);
+    expect(findUnusedSwatches(renamed)).toContain("BrandYellow");
+
+    const replaced = replaceColorInDocumentData(doc, "Yellow", "SpotA");
+    expect(replaced.colors?.["Yellow"]).toBeUndefined();
+    expect(replaced.colors?.["SpotA"]).toBeDefined();
+    const replacedMix = replaced.colors?.["MixYellowProcess"];
+    if (!replacedMix || !("kind" in replacedMix) || replacedMix.kind !== "mixed-ink") {
+      throw new Error("expected replaced mixed ink");
+    }
+    expect(replacedMix.components).toEqual([
+      { name: "Yellow", type: "process", tint: 40 },
+      { name: "SpotA", type: "spot", tint: 80 },
+    ]);
+    expect(replaced.mixedInkGroups?.[0]?.inks[0]).toEqual({
+      name: "Yellow",
+      type: "process",
+      initialPct: 10,
+      repeat: 2,
+      incrementPct: 5,
+    });
+  });
+
+  it("removes invalid zero-ink process components and cleans degenerate mixed inks", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "PANTONE SpotA",
+      },
+      SpotB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 255, k: 0 },
+        spotName: "PANTONE SpotB",
+      },
+      ProcessWhite: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+      },
+      TwoSpotMix: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotA", type: "spot", tint: 50 },
+          { name: "SpotB", type: "spot", tint: 60 },
+        ],
+      },
+      SingleSpotMix: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotA", type: "spot", tint: 50 },
+          { name: "Cyan", type: "process", tint: 20 },
+        ],
+      },
+    };
+    doc.textStyle = { ...doc.textStyle, color: "SingleSpotMix" };
+
+    const result = replaceColorInDocumentData(doc, "SpotA", "ProcessWhite");
+    expect(result.colors?.["ProcessWhite"]).toBeDefined();
+    const twoSpot = result.colors?.["TwoSpotMix"];
+    if (!twoSpot || !("kind" in twoSpot) || twoSpot.kind !== "mixed-ink") {
+      throw new Error("expected valid mixed ink");
+    }
+    expect(twoSpot.components).toEqual([{ name: "SpotB", type: "spot", tint: 60 }]);
+    expect(twoSpot.components.some((c) => c.name === "ProcessWhite")).toBe(false);
+    expect(result.colors?.["SingleSpotMix"]).toBeUndefined();
+    expect(result.textStyle.color).toBe("ProcessWhite");
+  });
 });

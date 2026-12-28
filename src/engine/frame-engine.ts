@@ -426,7 +426,9 @@ export class FrameEngine {
 
   /**
    * 배경/테두리 Tint·Overprint 필드를 omit-when-default 규약으로 정규화한다.
-   * (`tint === 100`, `overprint === false`/무효값은 키를 소거한다.)
+   * (`tint === 100`과 채우기 `backgroundOverprint === false`는 소거하지만,
+   * 테두리 `borderOverprint === false`는 `[Black]` 자동 오버프린트 차단
+   * 녹아웃이므로 boolean 값을 그대로 보존한다.)
    */
   private _normalizeColorEffectFields(d: FrameData): FrameData {
     let changed = false;
@@ -448,11 +450,12 @@ export class FrameEngine {
         changed = true;
       }
     }
-    for (const key of ["backgroundOverprint", "borderOverprint"] as const) {
-      if (!(key in out)) continue;
-      const value = out[key];
-      if (value === true) continue;
-      delete out[key];
+    if ("backgroundOverprint" in out && out.backgroundOverprint !== true) {
+      delete out.backgroundOverprint;
+      changed = true;
+    }
+    if ("borderOverprint" in out && typeof out.borderOverprint !== "boolean") {
+      delete out.borderOverprint;
       changed = true;
     }
     return changed ? (out as FrameData) : d;

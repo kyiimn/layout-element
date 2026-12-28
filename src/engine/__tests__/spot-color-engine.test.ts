@@ -619,7 +619,7 @@ describe("spot color engine wiring", () => {
     });
   });
 
-  it("normalizes tint===100/overprint===false defaults out while preserving non-defaults", async () => {
+  it("normalizes fill/defaults while preserving explicit knockout and inherited tint overrides", async () => {
     const doc = makeDoc(
       [
         {
@@ -683,7 +683,7 @@ describe("spot color engine wiring", () => {
     );
     const normalized = normalizeDocumentData(doc);
     const json = JSON.stringify(normalized);
-    expect(json).not.toContain('"colorTint"');
+    expect(json).toContain('"colorTint"');
     expect(json).not.toContain('"backgroundTint"');
     expect(json).not.toContain('"colorizeTint"');
     expect(json).not.toContain('"placedSpotInks"');
@@ -695,12 +695,24 @@ describe("spot color engine wiring", () => {
     expect(frame?.backgroundOverprint).toBeUndefined();
     const tf = frame?.children;
     if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
-    expect(tf.textStyle?.colorTint).toBeUndefined();
-    expect(tf.textStyle?.colorOverprint).toBeUndefined();
+    expect(tf.textStyle?.colorTint).toBe(100);
+    expect(tf.textStyle?.colorOverprint).toBe(false);
+    const inline = Array.isArray(tf.content) ? tf.content[0] : undefined;
+    if (typeof inline !== "object" || inline === null) throw new Error("expected inline run");
+    expect(inline.textInlineStyle?.colorTint).toBe(100);
+    expect(inline.textInlineStyle?.colorOverprint).toBe(false);
     expect(tf.columnRule?.tint).toBeUndefined();
-    expect(tf.columnRule?.overprint).toBeUndefined();
+    expect(tf.columnRule?.overprint).toBe(false);
     expect(normalized.textStyle.colorTint).toBeUndefined();
+    expect(normalized.textStyle.colorOverprint).toBe(false);
     expect(normalized.footnoteOptions?.ruleAbove.tint).toBeUndefined();
+    expect(normalized.footnoteOptions?.ruleAbove.overprint).toBe(false);
+    const imageFrame = normalized.pages?.[0]?.children?.[1];
+    const image = imageFrame?.children;
+    if (!image || Array.isArray(image) || image.type !== "image") throw new Error("expected image");
+    expect(image.colorizeTint).toBeUndefined();
+    expect(image.colorizeOverprint).toBeUndefined();
+    expect(image.placedSpotInks).toBeUndefined();
     expect(normalized.inkManager).toEqual({ overprintBlack100: true });
 
     // 기존 CMYK 문서(추가 키 없음)는 정규화 후 byte-identical
@@ -724,6 +736,222 @@ describe("spot color engine wiring", () => {
     expect(normalizedLegacy.colors?.K100).toEqual({ c: 0, m: 0, y: 0, k: 255 });
     expect(JSON.stringify(normalizedLegacy)).not.toContain('"kind"');
     expect(JSON.stringify(normalizedLegacy)).not.toContain('"tint"');
+  });
+
+  it("preserves explicit [Black] 100% knockout across normalizeDocumentData and printPostData", async () => {
+    const frames: FrameData[] = [
+      {
+        type: "frame",
+        id: "f-k-text",
+        position: "absolute",
+        left: 10,
+        top: 10,
+        width: 80,
+        height: 30,
+        children: {
+          type: "text-frame",
+          id: "tf-k-text",
+          content: "K",
+          column: [80],
+          gap: [],
+          textStyle: { color: "[Black]", colorTint: 100, colorOverprint: false },
+        },
+      },
+      {
+        type: "frame",
+        id: "f-k-border",
+        position: "absolute",
+        left: 10,
+        top: 45,
+        width: 40,
+        height: 20,
+        borderColor: "[Black]",
+        borderTopWidth: 0.2,
+        borderStyle: "solid",
+        borderOverprint: false,
+      },
+      {
+        type: "frame",
+        id: "f-k-line",
+        position: "absolute",
+        left: 60,
+        top: 45,
+        width: 40,
+        height: 0.5,
+        shape: "line",
+        lineStyle: { strokeColor: "[Black]", strokeWidth: 0.5, strokeOverprint: false },
+      },
+      {
+        type: "frame",
+        id: "f-k-table",
+        position: "absolute",
+        left: 10,
+        top: 70,
+        width: 100,
+        height: 30,
+        children: {
+          type: "table",
+          id: "table-k",
+          colWidths: [100],
+          borders: {
+            h: [
+              [{ width: 0.1, color: "[Black]", overprint: false, style: "solid" }],
+              [{ width: 0.1, color: "[Black]", overprint: false, style: "solid" }],
+            ],
+            v: [[
+              { width: 0.1, color: "[Black]", overprint: false, style: "solid" },
+              { width: 0.1, color: "[Black]", overprint: false, style: "solid" },
+            ]],
+          },
+          children: [{
+            type: "tr",
+            id: "tr-k",
+            height: 20,
+            children: [{
+              type: "td",
+              id: "td-k",
+              diagonals: ["tl-br"],
+              diagonalColor: "[Black]",
+              diagonalWidth: 0.1,
+              diagonalOverprint: false,
+              children: [],
+            }],
+          }],
+        },
+      },
+      {
+        type: "frame",
+        id: "f-k-column",
+        position: "absolute",
+        left: 10,
+        top: 105,
+        width: 100,
+        height: 25,
+        children: {
+          type: "text-frame",
+          id: "tf-k-column",
+          content: "AB",
+          column: [40, 40],
+          gap: [4],
+          columnRule: { width: 0.5, color: "[Black]", overprint: false },
+        },
+      },
+      {
+        type: "frame",
+        id: "f-k-footnote",
+        position: "absolute",
+        left: 10,
+        top: 135,
+        width: 80,
+        height: 60,
+        children: {
+          type: "text-frame",
+          id: "tf-k-footnote",
+          content: ["body", { content: "\uE000", footnoteId: "fn-k" }],
+          column: [80],
+          gap: [],
+        },
+      },
+    ];
+    const doc = makeDoc(frames, {
+      inkManager: { overprintBlack100: true, defaultOverprintMode: 1 },
+      pages: [makePage(frames, { columns: 1, gap: 0 })],
+      footnotes: [{ id: "fn-k", content: ["각주"] }],
+      footnoteOptions: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        spanFootnotesAcrossColumns: false,
+        ruleAbove: {
+          ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove,
+          color: "[Black]",
+          overprint: false,
+        },
+      },
+    });
+    const normalized = normalizeDocumentData(doc);
+    const normalizedFrame = (id: string) => normalized.pages?.[0]?.children?.find((f) => f.id === id);
+    expect(normalizedFrame("f-k-border")?.borderOverprint).toBe(false);
+    expect(normalizedFrame("f-k-line")?.lineStyle?.strokeOverprint).toBe(false);
+
+    const table = normalizedFrame("f-k-table")?.children;
+    if (!table || Array.isArray(table) || table.type !== "table") throw new Error("expected table");
+    expect(table.borders?.h?.[0]?.[0]?.overprint).toBe(false);
+    expect(table.borders?.v?.[0]?.[0]?.overprint).toBe(false);
+    expect(table.children?.[0]?.children?.[0]?.diagonalOverprint).toBe(false);
+
+    const columnFrame = normalizedFrame("f-k-column")?.children;
+    if (!columnFrame || Array.isArray(columnFrame) || columnFrame.type !== "text-frame") {
+      throw new Error("expected column text-frame");
+    }
+    expect(columnFrame.columnRule?.overprint).toBe(false);
+
+    const textFrame = normalizedFrame("f-k-text")?.children;
+    if (!textFrame || Array.isArray(textFrame) || textFrame.type !== "text-frame") {
+      throw new Error("expected text-frame");
+    }
+    expect(textFrame.textStyle?.colorOverprint).toBe(false);
+    expect(normalized.footnoteOptions?.ruleAbove.overprint).toBe(false);
+
+    const docEngine = await buildDocument(normalized);
+    const knockoutSpec = { kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 255 }, overprint: false };
+    expect(framePrint(docEngine, "tf-k-text")?.chars?.[0]?.colorSpec).toEqual(knockoutSpec);
+    expect(framePrint(docEngine, "f-k-border")?.colorSpec).toEqual(knockoutSpec);
+    expect(framePrint(docEngine, "f-k-line")?.colorSpec).toEqual(knockoutSpec);
+    expect(framePrint(docEngine, "tf-k-column")?.columnRules?.[0]?.colorSpec).toEqual(knockoutSpec);
+    expect(framePrint(docEngine, "tf-k-footnote")?.footnoteRules?.[0]?.colorSpec).toEqual(knockoutSpec);
+
+    const pagePost = docEngine.pageEngines[0]?.printPostData ?? [];
+    const tablePost = pagePost.find((item) => item.data.type === "table");
+    expect(tablePost?.borderEdges?.length).toBeGreaterThan(0);
+    for (const edge of tablePost?.borderEdges ?? []) {
+      expect(edge.colorSpec).toEqual(knockoutSpec);
+    }
+    const tdPost = pagePost.find((item) => item.data.type === "td");
+    expect(tdPost?.diagonals?.[0]?.colorSpec).toEqual(knockoutSpec);
+  });
+
+  it("preserves inline tint 100 / overprint false overrides beneath a paragraph style", async () => {
+    const doc = makeDoc([
+      {
+        type: "frame",
+        id: "f-override",
+        position: "absolute",
+        left: 10,
+        top: 10,
+        width: 80,
+        height: 30,
+        children: {
+          type: "text-frame",
+          id: "tf-override",
+          paragraphs: [{ textStyle: { colorTint: 50, colorOverprint: true } }],
+          content: [{
+            content: "B",
+            textInlineStyle: { color: "SpotA", colorTint: 100, colorOverprint: false },
+          }],
+          column: [80],
+          gap: [],
+        },
+      },
+    ]);
+    const normalized = normalizeDocumentData(doc);
+    const frame = normalized.pages?.[0]?.children?.[0];
+    const tf = frame?.children;
+    if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
+    expect(tf.paragraphs?.[0]?.textStyle?.colorTint).toBe(50);
+    expect(tf.paragraphs?.[0]?.textStyle?.colorOverprint).toBe(true);
+    const inline = Array.isArray(tf.content) ? tf.content[0] : undefined;
+    if (typeof inline !== "object" || inline === null) throw new Error("expected inline run");
+    expect(inline.textInlineStyle?.colorTint).toBe(100);
+    expect(inline.textInlineStyle?.colorOverprint).toBe(false);
+
+    const docEngine = await buildDocument(normalized);
+    const charB = framePrint(docEngine, "tf-override")?.chars?.find((c) => c.char === "B");
+    expect(charB?.colorSpec).toEqual({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 100,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: false,
+    });
   });
 
   it("extractData omits frame/image tint defaults but keeps non-defaults", async () => {

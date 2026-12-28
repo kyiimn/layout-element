@@ -133,7 +133,7 @@ export class LayoutTableCellElement extends HTMLElement {
     if (this._diagonalWidth !== 0.1) result.diagonalWidth = this._diagonalWidth;
     if (this._diagonalColor !== undefined) result.diagonalColor = this._diagonalColor;
     if (this._diagonalTint !== undefined && this._diagonalTint !== 100) result.diagonalTint = this._diagonalTint;
-    if (this._diagonalOverprint === true) result.diagonalOverprint = true;
+    if (typeof this._diagonalOverprint === 'boolean') result.diagonalOverprint = this._diagonalOverprint;
     if (this._paddingTop) result.paddingTop = this._paddingTop;
     if (this._paddingRight) result.paddingRight = this._paddingRight;
     if (this._paddingBottom) result.paddingBottom = this._paddingBottom;
@@ -303,7 +303,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get diagonalOverprint(): boolean | undefined { return this._diagonalOverprint; }
   set diagonalOverprint(value: boolean | undefined) {
-    const next = value === true ? true : undefined;
+    const next = typeof value === 'boolean' ? value : undefined;
     if (this._diagonalOverprint === next) return;
     this._diagonalOverprint = next;
     if (this.isConnected) this._renderDiagonals();
@@ -675,7 +675,7 @@ export class LayoutTableCellElement extends HTMLElement {
     if (!backgroundNone) hostStyle.backgroundColor = bg;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(hostRule.style, hostStyle);
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
-      hostRule.style.removeProperty('backgroundColor');
+      hostRule.style.removeProperty('background-color');
     }
     if (this._backgroundOverprint === true || this._diagonalOverprint === true) {
       this.setAttribute('data-overprint', 'true');

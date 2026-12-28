@@ -564,17 +564,22 @@ export class LayoutCanvasElement extends HTMLElement {
     }
 
     const paintedColor = resolveRunPaintColor(inline, ts, inherit, "color");
-    if (paintedColor.name === SYSTEM_SWATCH_NONE) return;
-    const cssColor = paintedColor.name !== '' ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint) : '#000000';
+    const fontSizeMm = cmd.fontSizeMm;
+    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
+    const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
+    const outlinePaint = ol > 0 ? resolveRunPaintColor(inline, ts, inherit, "outline") : null;
+    const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
+    if (!hasFill && !hasOutline) return;
+    const cssColor = hasFill && paintedColor.name !== ''
+      ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint)
+      : '#000000';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
-    const fontSizeMm = cmd.fontSizeMm;
     const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
     const ascentMm = engine.getCharAscentMm(inline, fontSizeMm);
     const baselinePx = (frameTopMm + ascentMm) * ppm;
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
-    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
     const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? inherit.fontWeight ?? 400;
     const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? inherit.fontStyle ?? 'normal';
 
@@ -593,7 +598,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontSizePx = fontSizeMm * ppm;
 
     ctx.save();
-    ctx.fillStyle = cssColor;
+    if (hasFill) ctx.fillStyle = cssColor;
     ctx.translate(xPx, baselinePx);
     // italic (synthetic oblique): baseline 고정 수평 shear — 상단이 오른쪽으로
     // 기움. opentype 경로에는 font-style 개념이 없어 브라우저의 synthetic
@@ -606,33 +611,32 @@ export class LayoutCanvasElement extends HTMLElement {
     }
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
     ctx.scale((fontSizePx / unitsPerEm) * wr * 0.88, fontSizePx / unitsPerEm);
-    if (ol > 0) {
-      const outlinePaint = resolveRunPaintColor(inline, ts, inherit, "outline");
-      if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-        ctx.strokeStyle = outlinePaint.name !== ''
-          ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
-          : cssColor;
-        ctx.lineWidth = ol * 2 * ppm;
+    if (hasOutline && outlinePaint !== null) {
+      ctx.strokeStyle = outlinePaint.name !== ''
+        ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
+        : cssColor;
+      ctx.lineWidth = ol * 2 * ppm;
+      ctx.stroke(path);
+    }
+    if (hasFill) {
+      ctx.fill(path);
+      // synthetic bold — 정적 폰트(단일 FontFace, variation 축 없음)는 wght 축이
+      // 없어 경로 레벨 굵기를 가질 수 없다. fill+stroke 획 확장으로 임의 굵기를
+      // 소유한다. 6단계(400~900) 지원: 400=기본(확장 없음), 900=최대 — 두께는
+      // (weight − 400)/300 × fontSizePx/30의 선형 곡선으로 700이 기존 계약
+      // (fontSizePx/30)을 유지한다. 가변 폰트는 variation 경로가 소유하므로
+      // 이중 확장을 피한다.
+      const syntheticBoldPx = syntheticBoldThicknessPx(
+        fontWeight, fontSizePx, hasWeightAxis(parsedFont));
+      if (syntheticBoldPx > 0) {
+        ctx.strokeStyle = cssColor;
+        // lineWidth는 scale 좌표계(unitsPerEm)에서 해석된다 — scale 이후 stroke이므로
+        // 목표 px 두께를 scale 역수로 환산한다. 환산 없이 px를 그대로 넣으면
+        // scale 0.015로 실질 소멸한다 (실측: 잉크 0 증가).
+        ctx.lineWidth = syntheticBoldPx / ((fontSizePx / unitsPerEm) * wr * 0.88);
+        ctx.lineJoin = 'round';
         ctx.stroke(path);
       }
-    }
-    ctx.fill(path);
-    // synthetic bold — 정적 폰트(단일 FontFace, variation 축 없음)는 wght 축이
-    // 없어 경로 레벨 굵기를 가질 수 없다. fill+stroke 획 확장으로 임의 굵기를
-    // 소유한다. 6단계(400~900) 지원: 400=기본(확장 없음), 900=최대 — 두께는
-    // (weight − 400)/300 × fontSizePx/30의 선형 곡선으로 700이 기존 계약
-    // (fontSizePx/30)을 유지한다. 가변 폰트는 variation 경로가 소유하므로
-    // 이중 확장을 피한다.
-    const syntheticBoldPx = syntheticBoldThicknessPx(
-      fontWeight, fontSizePx, hasWeightAxis(parsedFont));
-    if (syntheticBoldPx > 0) {
-      ctx.strokeStyle = cssColor;
-      // lineWidth는 scale 좌표계(unitsPerEm)에서 해석된다 — scale 이후 stroke이므로
-      // 목표 px 두께를 scale 역수로 환산한다. 환산 없이 px를 그대로 넣으면
-      // scale 0.015로 실질 소멸한다 (실측: 잉크 0 증가).
-      ctx.lineWidth = syntheticBoldPx / ((fontSizePx / unitsPerEm) * wr * 0.88);
-      ctx.lineJoin = 'round';
-      ctx.stroke(path);
     }
     ctx.restore();
   }
@@ -667,8 +671,14 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontSizePx = fontSizeMm * ppm;
 
     const paintedColor = resolveRunPaintColor(inline, ts, inherit, "color");
-    if (paintedColor.name === SYSTEM_SWATCH_NONE) return;
-    const cssColor = paintedColor.name !== '' ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint) : '#000000';
+    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
+    const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
+    const outlinePaint = ol > 0 ? resolveRunPaintColor(inline, ts, inherit, "outline") : null;
+    const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
+    if (!hasFill && !hasOutline) return;
+    const cssColor = hasFill && paintedColor.name !== ''
+      ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint)
+      : '#000000';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
@@ -677,13 +687,12 @@ export class LayoutCanvasElement extends HTMLElement {
     const baselinePx = (frameTopMm + ascentMm) * ppm;
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
-    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
 
     this._paintMissingGlyphHighlight(ctx, cmd, engine, ppm, bleedMm);
 
     ctx.save();
     ctx.font = `${fontStyle} ${fontWeight} ${fontSizePx}px ${family}`;
-    ctx.fillStyle = cssColor;
+    if (hasFill) ctx.fillStyle = cssColor;
     // glyph 경로와 동일 변환 순서: translate → italic shear → 장평 scale.
     // shear를 캔버스 원점(= baseline 이전)에 적용하면 y=baselinePx 만큼
     // 수평 이탈(-baselinePx·tan14°)하고, 아웃라인을 scale 이전에 그리면
@@ -694,25 +703,24 @@ export class LayoutCanvasElement extends HTMLElement {
       ctx.transform(1, 0, -Math.tan(14 * Math.PI / 180), 1, 0, 0);
     }
     ctx.scale(wr * 0.88, 1);
-    if (ol > 0) {
-      const outlinePaint = resolveRunPaintColor(inline, ts, inherit, "outline");
-      if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-        ctx.strokeStyle = outlinePaint.name !== ''
-          ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
-          : cssColor;
-        ctx.lineWidth = ol * 2 * ppm;
+    if (hasOutline && outlinePaint !== null) {
+      ctx.strokeStyle = outlinePaint.name !== ''
+        ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
+        : cssColor;
+      ctx.lineWidth = ol * 2 * ppm;
+      ctx.strokeText(cmd.char, 0, 0);
+    }
+    if (hasFill) {
+      ctx.fillText(cmd.char, 0, 0);
+      // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
+      // fillText 좌표계는 이미 px라 역수 환산이 불필요하다.
+      const boldPx = syntheticBoldThicknessPx(fontWeight, fontSizePx, false);
+      if (boldPx > 0) {
+        ctx.strokeStyle = cssColor;
+        ctx.lineWidth = boldPx;
+        ctx.lineJoin = 'round';
         ctx.strokeText(cmd.char, 0, 0);
       }
-    }
-    ctx.fillText(cmd.char, 0, 0);
-    // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
-    // fillText 좌표계는 이미 px라 역수 환산이 불필요하다.
-    const boldPx = syntheticBoldThicknessPx(fontWeight, fontSizePx, false);
-    if (boldPx > 0) {
-      ctx.strokeStyle = cssColor;
-      ctx.lineWidth = boldPx;
-      ctx.lineJoin = 'round';
-      ctx.strokeText(cmd.char, 0, 0);
     }
     ctx.restore();
   }

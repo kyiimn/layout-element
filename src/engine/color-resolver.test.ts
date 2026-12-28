@@ -217,7 +217,7 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
       colorants: [
         { name: "Cyan", type: "process", tint: 50 },
         {
-          name: "spotRed",
+          name: "PANTONE 185 C",
           type: "spot",
           tint: 40,
           alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
@@ -232,6 +232,73 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
     if (mixedZero.kind === "devicen") {
       expect(mixedZero.colorants).toHaveLength(2);
       expect(mixedZero.colorants.every((c) => c.tint === 0)).toBe(true);
+    }
+  });
+
+  it("uses spotName as the DeviceN colorant name for mixed ink spot components", async () => {
+    const extendedColors: CMYKColorSet = {
+      ...colorSet,
+      BrandRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 55, a: 65, b: 50 },
+        cmyk: { c: 0, m: 240, y: 230, k: 0 },
+        spotName: "PANTONE 485 C",
+      },
+      "BrandRed+K": {
+        kind: "mixed-ink",
+        components: [
+          { name: "BrandRed", type: "spot", tint: 80 },
+          { name: "Black", type: "process", tint: 20 },
+        ],
+      },
+      CustomGold: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 30, y: 80, k: 0 },
+      },
+      "CustomGold+K": {
+        kind: "mixed-ink",
+        components: [
+          { name: "CustomGold", type: "spot", tint: 70 },
+          { name: "Black", type: "process", tint: 30 },
+        ],
+      },
+    };
+    engine.init(extendedColors);
+    const browser = ColorRegistry.getInstance();
+    await browser.init(extendedColors);
+
+    const brandBase = engine.getPrintColorSpec("BrandRed");
+    expect(brandBase.kind).toBe("spot");
+    if (brandBase.kind === "spot") expect(brandBase.spotName).toBe("PANTONE 485 C");
+
+    const brandMixed = engine.getPrintColorSpec("BrandRed+K");
+    expect(brandMixed.kind).toBe("devicen");
+    if (brandMixed.kind === "devicen") {
+      expect(brandMixed.colorants[0]).toMatchObject({
+        name: "PANTONE 485 C",
+        type: "spot",
+        tint: 80,
+      });
+      expect(brandMixed.colorants[1]).toEqual({ name: "Black", type: "process", tint: 20 });
+    }
+
+    const customMixed = engine.getPrintColorSpec("CustomGold+K");
+    expect(customMixed.kind).toBe("devicen");
+    if (customMixed.kind === "devicen") {
+      expect(customMixed.colorants[0]).toMatchObject({
+        name: "CustomGold",
+        type: "spot",
+        tint: 70,
+      });
+      expect(customMixed.colorants[1]).toEqual({ name: "Black", type: "process", tint: 30 });
+    }
+
+    for (const name of ["BrandRed", "BrandRed+K", "CustomGold", "CustomGold+K"]) {
+      expect(engine.getPrintColorSpec(name)).toEqual(browser.getPrintColorSpec(name));
     }
   });
 

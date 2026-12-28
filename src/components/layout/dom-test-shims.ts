@@ -47,9 +47,37 @@ export const ensureDomShims = (parsedFont: unknown = null): void => {
         s = {
           cssRules: rules as unknown as CSSRuleList,
           insertRule: (rule: string, index = rules.length) => {
+            const store: Record<string, string> = {};
+            const toCamel = (prop: string): string =>
+              prop.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
             const styleObj = new Proxy(
-              { setProperty: () => {}, removeProperty: () => '' } as unknown as Record<string, string> & { setProperty: (k: string, v: string) => void; removeProperty: (k: string) => string },
-              { set: (target, prop, value) => { target[String(prop)] = String(value); return true; } },
+              {} as Record<string, string> & {
+                setProperty: (k: string, v: string) => void;
+                removeProperty: (k: string) => string;
+                getPropertyValue: (k: string) => string;
+              },
+              {
+                get: (_target, prop) => {
+                  if (prop === "setProperty") {
+                    return (k: string, v: string): void => { store[toCamel(k)] = String(v); };
+                  }
+                  if (prop === "removeProperty") {
+                    return (k: string): string => {
+                      // CSSOM은 kebab-case CSS 속성명만 인식한다 (camelCase는 no-op).
+                      if (!k.includes("-")) return "";
+                      const camel = toCamel(k);
+                      const previous = store[camel] ?? "";
+                      delete store[camel];
+                      return previous;
+                    };
+                  }
+                  if (prop === "getPropertyValue") {
+                    return (k: string): string => store[toCamel(k)] ?? "";
+                  }
+                  return typeof prop === "string" ? (store[prop] ?? "") : undefined;
+                },
+                set: (_target, prop, value) => { store[String(prop)] = String(value); return true; },
+              },
             );
             rules.splice(index, 0, { cssText: rule, style: styleObj });
             return index;
