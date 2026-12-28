@@ -150,13 +150,13 @@ export class LayoutTableCellElement extends HTMLElement {
       this.setAttribute('rowspan', String(this._rowspan));
       this._backgroundColor = data.backgroundColor;
       this._backgroundTint = data.backgroundTint;
-      this._backgroundOverprint = data.backgroundOverprint;
+      this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
       this._backgroundOpacity = data.backgroundOpacity;
       this._diagonals = data.diagonals;
       this._diagonalWidth = data.diagonalWidth ?? 0.1;
       this._diagonalColor = data.diagonalColor;
       this._diagonalTint = data.diagonalTint;
-      this._diagonalOverprint = data.diagonalOverprint;
+      this._diagonalOverprint = typeof data.diagonalOverprint === 'boolean' ? data.diagonalOverprint : undefined;
       this._paddingTop = data.paddingTop ?? 0;
       this._paddingRight = data.paddingRight ?? 0;
       this._paddingBottom = data.paddingBottom ?? 0;

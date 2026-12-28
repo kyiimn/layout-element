@@ -24,8 +24,10 @@ import type {
   MixedInkGroupDef,
   NamedStyleDefinition,
   NamedStyles,
+  SpotInkOverride,
   TocStyleDefinition,
 } from "../types";
+import { PDF_PROCESS_COLORANT_NAMES, SYSTEM_SWATCH_NAMES } from "../types";
 
 export type BookSyncDocumentReport = {
   documentId: string;
@@ -313,10 +315,18 @@ const planMixedInkGroups = (
   return { events, next: next.length > 0 ? next : undefined };
 };
 
+const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
+  new Set<string>([
+    ...SYSTEM_SWATCH_NAMES,
+    ...PDF_PROCESS_COLORANT_NAMES,
+    ...Object.keys(colors ?? {}),
+  ]);
+
 const planInkManager = (
   source: InkManagerConfig | undefined,
   target: InkManagerConfig | undefined,
   options: BookSyncOptions,
+  validColorNames?: ReadonlySet<string>,
 ): BookSyncPlanOutcome<InkManagerConfig> => {
   if (options.colors === false || source === undefined) {
     return { events: [], next: target };
@@ -325,6 +335,31 @@ const planInkManager = (
   if (target === undefined) {
     return { events: [{ category: "colors", kind: "added", key }], next: clone(source) };
   }
+  const mergedInks: Record<string, SpotInkOverride> = {};
+  for (const [inkName, rawValue] of Object.entries(target.inks ?? {})) {
+    const value: SpotInkOverride | undefined = rawValue;
+    if (value === undefined) continue;
+    mergedInks[inkName] = clone(value);
+  }
+  for (const [inkName, rawValue] of Object.entries(source.inks ?? {})) {
+    const value: SpotInkOverride | undefined = rawValue;
+    if (value === undefined) continue;
+    mergedInks[inkName] = clone(value);
+  }
+  if (validColorNames !== undefined) {
+    for (const entry of Object.values(mergedInks)) {
+      const aliasTo = entry.aliasTo;
+      if (
+        typeof aliasTo === "string"
+        && aliasTo !== ""
+        && !validColorNames.has(aliasTo)
+        && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
+      ) {
+        delete entry.aliasTo;
+      }
+    }
+  }
+  const hasInks = Object.keys(mergedInks).length > 0;
   const merged: InkManagerConfig = {
     ...(source.allSpotsToProcess !== undefined
       ? { allSpotsToProcess: source.allSpotsToProcess }
@@ -346,14 +381,7 @@ const planInkManager = (
       : target.defaultOverprintMode !== undefined
         ? { defaultOverprintMode: target.defaultOverprintMode }
         : {}),
-    ...(source.inks !== undefined || target.inks !== undefined
-      ? {
-          inks: {
-            ...(target.inks !== undefined ? clone(target.inks) : {}),
-            ...(source.inks !== undefined ? clone(source.inks) : {}),
-          },
-        }
-      : {}),
+    ...(hasInks ? { inks: mergedInks } : {}),
   };
   if (areStructuredValuesEqual(target, merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
@@ -574,7 +602,7 @@ export const synchronizeBookDocument = (
   else delete working.mixedInkGroups;
 
   const inkManager = recordOutcome(
-    planInkManager(source.inkManager, working.inkManager, options),
+    planInkManager(source.inkManager, working.inkManager, options, buildValidColorNames(colors)),
   );
   if (inkManager !== undefined) working.inkManager = inkManager;
   else delete working.inkManager;
@@ -704,11 +732,14 @@ const planDocumentSyncEvents = (
   source: DocumentData,
   target: DocumentData,
   options: BookSyncOptions,
-): BookSyncPlanEvent[] => [
+): BookSyncPlanEvent[] => {
+  const colorsOutcome = planColors(source.colors, target.colors, options);
+  const validColorNames = buildValidColorNames(colorsOutcome.next);
+  return [
   ...planNamedStyles(source.styles, target.styles, options).events,
-  ...planColors(source.colors, target.colors, options).events,
+  ...colorsOutcome.events,
   ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options).events,
-  ...planInkManager(source.inkManager, target.inkManager, options).events,
+  ...planInkManager(source.inkManager, target.inkManager, options, validColorNames).events,
   ...planMasters(source.masters, target.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(
     source.tocStyles,
@@ -735,7 +766,8 @@ const planDocumentSyncEvents = (
     options.endnoteOptions === true,
     "endnoteOptions",
   ).events,
-];
+  ];
+};
 
 /**
  * 북 스타일 소스 대비 대상 문서들의 동기화 드리프트를 판정한다.

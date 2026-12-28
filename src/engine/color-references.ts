@@ -345,14 +345,36 @@ const visitDocumentColorSlots = (
   }
 
   if (doc.inkManager?.inks) {
+    const entries = Object.entries(doc.inkManager.inks).map(([key, value]) => ({
+      key,
+      nextKey: key !== "" ? mapper(key) : key,
+      value,
+    }));
     const mappedInks: Record<string, import("@/types").SpotInkOverride> = {};
-    for (const [key, value] of Object.entries(doc.inkManager.inks)) {
-      const nextKey = key !== "" ? mapper(key) : key;
+    const remapValue = (
+      value: import("@/types").SpotInkOverride,
+    ): import("@/types").SpotInkOverride => {
       const nextValue = { ...value };
       if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
         nextValue.aliasTo = mapper(nextValue.aliasTo);
       }
-      if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) mappedInks[nextKey] = nextValue;
+      return nextValue;
+    };
+    // Pass 1: names that survive unchanged take precedence over remapped sources.
+    for (const { key, nextKey, value } of entries) {
+      if (nextKey !== key) continue;
+      const nextValue = remapValue(value);
+      if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
+      mappedInks[nextKey] = nextValue;
+    }
+    // Pass 2: remapped keys only fill slots not already owned by surviving keys.
+    for (const { key, nextKey, value } of entries) {
+      if (nextKey === key) continue;
+      if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
+        const nextValue = remapValue(value);
+        if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
+        mappedInks[nextKey] = nextValue;
+      }
     }
     doc.inkManager.inks = mappedInks;
   }
@@ -597,6 +619,17 @@ export const renameColorInDocumentData = (
   if (clone.colors) {
     const renamed = renameColorSetKey(clone.colors, from, to);
     if (renamed) clone.colors = renamed;
+    const renamedEntry = clone.colors[to];
+    if (
+      renamedEntry !== null
+      && typeof renamedEntry === "object"
+      && "kind" in renamedEntry
+      && renamedEntry.kind === "base"
+      && renamedEntry.linkedExternal === true
+      && (renamedEntry.spotName === undefined || renamedEntry.spotName === "")
+    ) {
+      renamedEntry.spotName = from;
+    }
   }
   const mapper: NameMapper = (name) => (name === from ? to : name);
   visitDocumentColorSlots(clone, mapper);

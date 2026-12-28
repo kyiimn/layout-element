@@ -351,7 +351,7 @@ const expectAllReferences = (doc: DocumentData, name: string, expectSwatchDag = 
   }
   expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe(name);
   expect(Object.keys(doc.inkManager?.inks ?? {})).toContain(name);
-  expect(doc.inkManager?.inks?.[name]?.aliasTo).toBe(name);
+  expect(doc.inkManager?.inks?.[name]?.aliasTo).toBeUndefined();
 };
 
 describe("color-references — 15-path atomic rewriting", () => {
@@ -367,13 +367,13 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(renamed.colors?.["SpotB"]).toBeDefined();
     expectAllReferences(renamed, "SpotB");
     expect(countSwatchReferences(renamed, "SpotA")).toBe(0);
-    expect(countSwatchReferences(renamed, "SpotB")).toBe(baseCount);
+    expect(countSwatchReferences(renamed, "SpotB")).toBe(baseCount - 1);
 
     const chained = renameColorInDocumentData(renamed, "SpotB", "SpotC");
     expect(chained.colors?.["SpotB"]).toBeUndefined();
     expect(chained.colors?.["SpotC"]).toBeDefined();
     expectAllReferences(chained, "SpotC");
-    expect(countSwatchReferences(chained, "SpotC")).toBe(baseCount);
+    expect(countSwatchReferences(chained, "SpotC")).toBe(baseCount - 1);
   });
 
   it("replaces a deleted swatch reference with a process swatch and cleans mixed inks", () => {
@@ -440,7 +440,7 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(merged.textStyle.color).toBe("ProcessRed");
     expect(merged.pages?.[0]?.children?.[0]?.backgroundColor).toBe("ProcessRed");
     expect(merged.mixedInkGroups?.[0]?.inks[0]?.name).toBe("ProcessRed");
-    expect(merged.inkManager?.inks?.["ProcessRed"]?.aliasTo).toBe("ProcessRed");
+    expect(merged.inkManager?.inks?.["ProcessRed"]?.aliasTo).toBeUndefined();
   });
 
   it("keeps a target swatch when it is also included in sourceNames", () => {
@@ -684,5 +684,77 @@ describe("color-references — 15-path atomic rewriting", () => {
     const result = replaceColorInDocumentData(doc, "SpotA", "toString");
     expect(result.colors?.["MixProto"]).toBeUndefined();
     expect(result.textStyle.color).toBe("toString");
+  });
+
+  it("preserves surviving inkManager overrides when a remapped source key collides with them", () => {
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: {
+        SpotA: { solidity: 0.2 },
+        SpotB: { solidity: 0.9 },
+      },
+    };
+
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "SpotB");
+    expect(replaced.inkManager?.inks?.["SpotB"]?.solidity).toBe(0.9);
+
+    const merged = mergeColorsInDocumentData(doc, ["SpotA"], "SpotB");
+    expect(merged.inkManager?.inks?.["SpotB"]?.solidity).toBe(0.9);
+  });
+
+  it("removes a self-alias created when an inkManager key and its alias target are remapped together", () => {
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: {
+        SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+      },
+    };
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "SpotB");
+    expect(replaced.inkManager?.inks?.["SpotB"]?.solidity).toBe(0.2);
+    expect(replaced.inkManager?.inks?.["SpotB"]?.aliasTo).toBeUndefined();
+  });
+
+  it("preserves the original external plate name when renaming a linkedExternal swatch without spotName", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      "PANTONE 185 C": {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        linkedExternal: true,
+      },
+    };
+    doc.pages = [
+      makePage("linked-image-page", [{
+        type: "frame",
+        id: "linked-image-frame",
+        left: 0,
+        top: 0,
+        width: 10,
+        height: 10,
+        children: {
+          type: "image",
+          id: "linked-image",
+          dpi: 300,
+          url: "linked.pdf",
+          placedSpotInks: [{
+            spotName: "PANTONE 185 C",
+            alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+            sourceFormat: "pdf",
+          }],
+        },
+      }]),
+    ];
+
+    expect(findUnusedSwatches(doc)).not.toContain("PANTONE 185 C");
+    const renamed = renameColorInDocumentData(doc, "PANTONE 185 C", "Brand Red");
+    const renamedEntry = renamed.colors?.["Brand Red"];
+    expect(
+      renamedEntry && typeof renamedEntry === "object" && "spotName" in renamedEntry
+        ? renamedEntry.spotName
+        : undefined,
+    ).toBe("PANTONE 185 C");
+    expect(findUnusedSwatches(renamed)).not.toContain("Brand Red");
   });
 });

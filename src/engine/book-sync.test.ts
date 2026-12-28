@@ -437,4 +437,44 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
       'Book sync color cycle detected involving swatch',
     );
   });
+
+  it('ignores explicit undefined source ink overrides instead of erasing target settings', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          SpotA: undefined as unknown as { solidity: number },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: {
+        inks: {
+          SpotA: { solidity: 0.8 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager?.inks?.SpotA).toEqual({ solidity: 0.8 });
+  });
+
+  it('cleans dangling aliasTo references that do not exist in nextColors or merged inks', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {},
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: {
+        inks: {
+          PlacedSpot: { aliasTo: 'DeletedSwatch', solidity: 0.8 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager?.inks?.PlacedSpot).toEqual({ solidity: 0.8 });
+  });
 });
