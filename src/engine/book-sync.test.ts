@@ -690,4 +690,114 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
       expect(synced.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
     }
   });
+
+  const minimalSyncDoc = (id: string): DocumentData => ({
+    id,
+    width: 210,
+    height: 297,
+    columns: 1,
+    gap: 0,
+    paragraphStyle: {},
+    textStyle: {},
+  });
+
+  it('prunes a dangling alias ink entry once it becomes empty', () => {
+    const source: DocumentData = {
+      ...minimalSyncDoc('source'),
+      inkManager: { inks: {} },
+    };
+    const target: DocumentData = {
+      ...minimalSyncDoc('target'),
+      inkManager: { inks: { SpotA: { aliasTo: 'Missing' } } },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager).toEqual({});
+    expect(synced.inkManager?.inks).toBeUndefined();
+  });
+
+  it('prunes chained dangling alias ink entries to a fixpoint', () => {
+    const source: DocumentData = {
+      ...minimalSyncDoc('source'),
+      inkManager: { inks: {} },
+    };
+    const target: DocumentData = {
+      ...minimalSyncDoc('target'),
+      inkManager: {
+        inks: {
+          SpotA: { aliasTo: 'Missing' },
+          SpotB: { aliasTo: 'SpotA' },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager).toEqual({});
+  });
+
+  it('keeps remaining ink fields after pruning a dangling alias', () => {
+    const source: DocumentData = {
+      ...minimalSyncDoc('source'),
+      inkManager: { inks: {} },
+    };
+    const target: DocumentData = {
+      ...minimalSyncDoc('target'),
+      inkManager: { inks: { SpotA: { aliasTo: 'Missing', solidity: 0.7 } } },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager).toEqual({ inks: { SpotA: { solidity: 0.7 } } });
+  });
+
+  it('cleans aliasTo targets that resolve to tint or mixed-ink swatches', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      colors: {
+        ...sourceDoc().colors,
+        TintB: { kind: 'tint', parentName: 'SpotB', tint: 50 },
+        MixB: {
+          kind: 'mixed-ink',
+          components: [{ name: 'SpotB', type: 'spot', tint: 50 }],
+        },
+      },
+      inkManager: {
+        inks: {
+          SpotX: { aliasTo: 'TintB', solidity: 0.7 },
+          SpotY: { aliasTo: 'MixB', solidity: 0.6 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(
+      source,
+      { ...targetDoc(), inkManager: undefined },
+      {},
+    );
+    expect(synced.inkManager?.inks?.SpotX).toEqual({ solidity: 0.7 });
+    expect(synced.inkManager?.inks?.SpotY).toEqual({ solidity: 0.6 });
+  });
+
+  it('keeps aliasTo targets that are base process swatches or PDF process colorants', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      colors: {
+        ...sourceDoc().colors,
+        ProcessBlue: {
+          kind: 'base',
+          colorType: 'process',
+          colorModel: 'cmyk',
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+        },
+      },
+      inkManager: {
+        inks: {
+          SpotX: { aliasTo: 'ProcessBlue' },
+          SpotY: { aliasTo: 'Cyan' },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(
+      source,
+      { ...targetDoc(), inkManager: undefined },
+      {},
+    );
+    expect(synced.inkManager?.inks?.SpotX?.aliasTo).toBe('ProcessBlue');
+    expect(synced.inkManager?.inks?.SpotY?.aliasTo).toBe('Cyan');
+  });
 });

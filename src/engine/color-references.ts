@@ -61,6 +61,13 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
   return normalized.kind !== "base" || normalized.colorType === "process";
 };
 
+const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
+  if (INVALID_ALIAS_TARGETS.has(name)) return true;
+  const entry = doc.colors?.[name];
+  if (entry === undefined) return false;
+  return normalizeSwatchEntry(entry).kind !== "base";
+};
+
 /**
  * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
  *
@@ -380,7 +387,7 @@ const visitDocumentColorSlots = (
       const nextValue = { ...value };
       if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
         nextValue.aliasTo = mapper(nextValue.aliasTo);
-        if (INVALID_ALIAS_TARGETS.has(nextValue.aliasTo)) {
+        if (isInvalidAliasTarget(doc, nextValue.aliasTo)) {
           delete nextValue.aliasTo;
         }
       }

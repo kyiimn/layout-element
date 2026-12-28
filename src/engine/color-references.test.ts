@@ -862,4 +862,46 @@ describe("color-references — 15-path atomic rewriting", () => {
       ).toBe(false);
     }
   });
+
+  it("removes inkManager aliasTo targeting tint or mixed-ink swatches on replace and merge", () => {
+    const setup = (): DocumentData => {
+      const doc = makeDoc();
+      doc.colors = {
+        ...doc.colors,
+        TintB: { kind: "tint", parentName: "SpotB", tint: 50 },
+        MixB: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotB", type: "spot", tint: 50 },
+            { name: "Cyan", type: "process", tint: 20 },
+          ],
+        },
+      };
+      doc.inkManager = { inks: { SpotX: { aliasTo: "SpotA" } } };
+      return doc;
+    };
+
+    const replacedTint = replaceColorInDocumentData(setup(), "SpotA", "TintB");
+    expect(replacedTint.inkManager?.inks?.SpotX?.aliasTo).toBeUndefined();
+    const mergedMix = mergeColorsInDocumentData(setup(), ["SpotA"], "MixB");
+    expect(mergedMix.inkManager?.inks?.SpotX?.aliasTo).toBeUndefined();
+
+    const baseDoc = makeDoc();
+    baseDoc.colors = {
+      ...baseDoc.colors,
+      ProcessBlue: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      },
+    };
+    baseDoc.inkManager = { inks: { SpotX: { aliasTo: "SpotA" } } };
+    expect(
+      replaceColorInDocumentData(baseDoc, "SpotA", "ProcessBlue").inkManager?.inks?.SpotX?.aliasTo,
+    ).toBe("ProcessBlue");
+    expect(
+      replaceColorInDocumentData(baseDoc, "SpotA", "Cyan").inkManager?.inks?.SpotX?.aliasTo,
+    ).toBe("Cyan");
+  });
 });

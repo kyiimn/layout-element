@@ -103,6 +103,17 @@ const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
   return cfg;
 };
 
+const pruneEmptyInkEntries = (inks: Record<string, SpotInkOverride>): boolean => {
+  let removed = false;
+  for (const [inkName, entry] of Object.entries(inks)) {
+    if (Object.keys(entry).length === 0) {
+      delete inks[inkName];
+      removed = true;
+    }
+  }
+  return removed;
+};
+
 const allocateUniqueId = (preferredId: string, usedIds: Set<string>, prefix: string): string => {
   if (!usedIds.has(preferredId)) {
     usedIds.add(preferredId);
@@ -340,7 +351,7 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
     ...Object.entries(colors ?? {})
-      .filter(([, value]) => value !== undefined)
+      .filter(([, value]) => value !== undefined && normalizeSwatchEntry(value).kind === "base")
       .map(([name]) => name),
   ]);
 
@@ -371,19 +382,28 @@ const planInkManager = (
     mergedInks[inkName] = previous !== undefined ? { ...previous, ...cleaned } : cleaned;
   }
   if (validColorNames !== undefined) {
-    for (const entry of Object.values(mergedInks)) {
-      const aliasTo = entry.aliasTo;
-      if (
-        typeof aliasTo === "string"
-        && aliasTo !== ""
-        && !validColorNames.has(aliasTo)
-        && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
-      ) {
-        delete entry.aliasTo;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const entry of Object.values(mergedInks)) {
+        const aliasTo = entry.aliasTo;
+        if (
+          typeof aliasTo === "string"
+          && aliasTo !== ""
+          && !validColorNames.has(aliasTo)
+          && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
+        ) {
+          delete entry.aliasTo;
+          changed = true;
+        }
+      }
+      if (pruneEmptyInkEntries(mergedInks)) {
+        changed = true;
       }
     }
   }
   breakInkAliasCycles(mergedInks);
+  pruneEmptyInkEntries(mergedInks);
   const hasInks = Object.keys(mergedInks).length > 0;
   const merged: InkManagerConfig = {
     ...(source.allSpotsToProcess !== undefined
