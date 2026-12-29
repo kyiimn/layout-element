@@ -418,14 +418,16 @@ export function buildTextFramePrintPostData(
       seg.y2 - seg.y1,
       engine.absTransform,
     );
-    const ruleColorName = firstNonEmptyColorName(seg.color, effTextColorName) ?? '';
+    const explicitRuleColor = firstNonEmptyColorName(seg.color);
+    const ruleColorName = explicitRuleColor ?? firstNonEmptyColorName(effTextColorName) ?? '';
+    const inheritTextPaint = explicitRuleColor === undefined;
     const ruleTint = firstTint(
-      [seg.tint, ruleColorName === effTextColorName ? effTextTint : undefined],
-      ruleColorName === effTextColorName ? effTextTint : 100,
+      [seg.tint, inheritTextPaint ? effTextTint : undefined],
+      inheritTextPaint ? effTextTint : 100,
     );
     const ruleOverprint = firstDefinedBoolean([
       seg.overprint,
-      ruleColorName === effTextColorName ? effTextOverprint : undefined,
+      inheritTextPaint ? effTextOverprint : undefined,
     ]);
     const colorSpec = resolvePrintColorSpec(colorRegistry, ruleColorName, {
       tint: ruleTint,

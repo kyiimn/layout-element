@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { TextStyle } from "@/types";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TextFrameData, TextStyle } from "@/types";
+import type { TextFrameEngine } from "./text-frame-engine";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
+import { FontLoaderEngineImpl } from "./font-loader-engine";
+import { PageEngine } from "./page-engine";
 import { buildFootnotePrintParts } from "./paragraph-print";
 import type { FootnoteGlyphArea } from "./footnote-layout";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const FONT_BASE64 = readFileSync(
+  resolve(__dirname, "../../examples/fonts/KMIBMyoungjo.ttf"),
+).toString("base64");
 
 const makeRegistry = (): ColorRegistryEngineImpl => {
   const registry = ColorRegistryEngineImpl.create();
@@ -159,5 +170,86 @@ describe("footnote print outline and decoration inheritance (WU-10-01/02)", () =
       tint: 80,
       overprint: true,
     });
+  });
+});
+
+
+describe("columnRules explicit-color paint inheritance (WU-10.1-01)", () => {
+  const buildPage = async (columnRule: TextFrameData): Promise<PageEngine> => {
+    const fonts = FontLoaderEngineImpl.create();
+    await fonts.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+    const colors = makeRegistry();
+    const children = [
+      {
+        type: "frame" as const,
+        id: "f-col",
+        position: "absolute" as const,
+        left: 0,
+        top: 0,
+        width: 64,
+        height: 40,
+        children: columnRule,
+      },
+    ];
+    const page = PageEngine.create(
+      {
+        width: 120,
+        height: 120,
+        columns: 2,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+        children,
+      },
+      fonts,
+      colors,
+    );
+    page.layout(children);
+    return page;
+  };
+
+  const textFrame = (color?: string): TextFrameData => ({
+    type: "text-frame",
+    id: "tf-col",
+    content: "A\nB",
+    column: [30, 30],
+    gap: [4],
+    textStyle: { color: "PANTONE 185 C", colorTint: 40, colorOverprint: true },
+    columnRule: {
+      width: 0.5,
+      ...(color !== undefined ? { color } : {}),
+    } as TextFrameData["columnRule"],
+  });
+
+  it("inherits body text tint/overprint when columnRule color is omitted or empty", async () => {
+    for (const color of [undefined, ""]) {
+      const page = await buildPage(textFrame("PANTONE 300 C"));
+      const tf = page.findEngineById("tf-col") as TextFrameEngine;
+      tf.computeColumnRuleSegments = () => [
+        {
+          x: 0,
+          y1: 0,
+          y2: 10,
+          width: 0.5,
+          color: color as unknown as string,
+          style: "solid",
+        },
+      ];
+      const post = page.printPostData.find((item) => item.data.type === "text-frame" && item.data.id === "tf-col");
+      expect(post?.columnRules?.[0]?.colorSpec).toMatchObject({
+        kind: "spot",
+        spotName: "PANTONE 185 C",
+        tint: 40,
+        overprint: true,
+      });
+    }
+  });
+
+  it("does not inherit body tint/overprint when columnRule explicitly specifies the same color name", async () => {
+    const page = await buildPage(textFrame("PANTONE 185 C"));
+    const post = page.printPostData.find((item) => item.data.type === "text-frame" && item.data.id === "tf-col");
+    const spec = post?.columnRules?.[0]?.colorSpec;
+    expect(spec).toMatchObject({ kind: "spot", spotName: "PANTONE 185 C", tint: 100 });
+    expect(spec?.kind === "spot" ? spec.overprint : undefined).toBeUndefined();
   });
 });
