@@ -484,10 +484,8 @@ export class ColorResolver {
       }
       const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
       if (!resolved) {
-        result = combineCmykSubtractive(
-          result,
-          scaleCmykRounded(this._defaultColor, compTint),
-        );
+        // Missing/invalid spot components are skipped, matching
+        // _resolveMixedInkPrintSpec so screen and print stay consistent.
         continue;
       }
       result = combineCmykSubtractive(
@@ -559,10 +557,8 @@ export class ColorResolver {
       }
       const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
       if (!resolved) {
-        inks.push({
-          rgb: cmykToRgb(this._defaultColor),
-          tintPct: normalizeTint(comp.tint) * factor,
-        });
+        // Missing/invalid spot components are skipped, matching
+        // _resolveMixedInkPrintSpec so screen and print stay consistent.
         continue;
       }
       inks.push({

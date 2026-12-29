@@ -170,10 +170,11 @@ const linearToSrgbChannel = (linear: number): number =>
 export function cmykToRgb(cmyk: CMYKColor): RGBColor {
   const { c, m, y, k } = cmyk;
 
-  const c_ = Math.min(1, Math.max(0, c / 255));
-  const m_ = Math.min(1, Math.max(0, m / 255));
-  const y_ = Math.min(1, Math.max(0, y / 255));
-  const k_ = Math.min(1, Math.max(0, k / 255));
+  const safe = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v / 255)) : 0);
+  const c_ = safe(c);
+  const m_ = safe(m);
+  const y_ = safe(y);
+  const k_ = safe(k);
 
   const r = Math.round(255 * (1 - c_) * (1 - k_));
   const g = Math.round(255 * (1 - m_) * (1 - k_));

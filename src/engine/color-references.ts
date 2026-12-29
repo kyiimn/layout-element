@@ -363,7 +363,7 @@ const visitDocumentColorSlots = (
 
   for (const page of doc.pages ?? []) visitPage(page, mapper, onImage);
   for (const master of doc.masters ?? []) {
-    const masterStyle = (master as unknown as { textStyle?: Partial<TextStyle> }).textStyle;
+    const masterStyle = master.textStyle;
     if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
     for (const page of master.pages ?? []) visitPage(page, mapper, onImage);
   }
@@ -418,7 +418,14 @@ const visitDocumentColorSlots = (
       mappedInks[nextKey] = nextValue;
     }
     // Pass 2: remapped keys only fill slots not already owned by surviving keys.
-    for (const { key, nextKey, value } of entries) {
+    // Sort by source key so collisions between multiple remapped keys mapping
+    // to the same target are deterministic (alphabetically first source wins)
+    // regardless of object key insertion order. A surviving target key always
+    // takes precedence over remapped sources.
+    const remappedEntries = entries
+      .filter((entry) => entry.nextKey !== entry.key)
+      .sort((a, b) => a.key.localeCompare(b.key));
+    for (const { key, nextKey, value } of remappedEntries) {
       if (nextKey === key) continue;
       if (isNonSpotInkTarget(doc, nextKey)) continue;
       if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {

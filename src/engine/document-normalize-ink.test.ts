@@ -300,3 +300,54 @@ describe("normalizeDocumentData — inherited >=100 tint override (WU-11.1-02)",
     expect(first.textInlineStyle?.colorTint).toBe(100);
   });
 });
+
+describe("normalizeDocumentData — strict Ink Manager field normalization (WU-12-15)", () => {
+  it("drops invalid types/enums and clamps finite solidity", () => {
+    const normalized = normalizeDocumentData(
+      makeDoc({
+        inkManager: {
+          allSpotsToProcess: "yes" as unknown as boolean,
+          useStandardLabValues: 1 as unknown as boolean,
+          overprintBlack100: true,
+          defaultOverprintMode: 2 as unknown as 0 | 1,
+          inks: {
+            BadOrder: { printingOrder: -3 },
+            FractionalOrder: { printingOrder: 1.5 },
+            InfiniteOrder: { printingOrder: Number.POSITIVE_INFINITY },
+            Good: {
+              convertToProcess: "true" as unknown as boolean,
+              printingOrder: 3,
+              inkType: "invalid" as unknown as "opaque",
+              solidity: Number.NaN,
+            },
+            ClampHigh: { solidity: 5 },
+            ClampLow: { solidity: -2 },
+            ValidInk: { inkType: "opaque", solidity: 0.7, convertToProcess: false },
+          },
+        },
+      }),
+    );
+    expect(normalized.inkManager).toEqual({
+      overprintBlack100: true,
+      inks: {
+        Good: { printingOrder: 3 },
+        ClampHigh: { solidity: 1 },
+        ClampLow: { solidity: 0 },
+        ValidInk: { inkType: "opaque", solidity: 0.7, convertToProcess: false },
+      },
+    });
+  });
+
+  it("drops invalid defaultOverprintMode and top-level boolean types", () => {
+    const normalized = normalizeDocumentData(
+      makeDoc({
+        inkManager: {
+          allSpotsToProcess: false,
+          useStandardLabValues: "bad" as unknown as boolean,
+          defaultOverprintMode: "invalid" as unknown as 0 | 1,
+        },
+      }),
+    );
+    expect(normalized.inkManager).toEqual({ allSpotsToProcess: false });
+  });
+});

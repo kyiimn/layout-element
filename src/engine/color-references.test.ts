@@ -1072,3 +1072,31 @@ describe("color-references nested mixed-ink cleanup (WU-11-06)", () => {
     expect(replaced.colors?.OuterNested).toBeUndefined();
   });
 });
+
+describe("inkManager deterministic collision merge (WU-12-16)", () => {
+  it("selects the alphabetically first remapped source independent of key insertion order", () => {
+    const makeCollisionDoc = (reverse: boolean) => {
+      const doc = makeDoc();
+      doc.colors = {
+        ...doc.colors,
+        SpotC: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 0, y: 0, k: 255 },
+          spotName: "PANTONE C",
+        },
+      };
+      doc.inkManager = {
+        inks: reverse
+          ? { SpotB: { solidity: 0.8 }, SpotA: { solidity: 0.2 } }
+          : { SpotA: { solidity: 0.2 }, SpotB: { solidity: 0.8 } },
+      };
+      return doc;
+    };
+    const mergedForward = mergeColorsInDocumentData(makeCollisionDoc(false), ["SpotA", "SpotB"], "SpotC");
+    const mergedReverse = mergeColorsInDocumentData(makeCollisionDoc(true), ["SpotA", "SpotB"], "SpotC");
+    expect(mergedForward.inkManager?.inks?.["SpotC"]?.solidity).toBe(0.2);
+    expect(mergedReverse.inkManager?.inks?.["SpotC"]?.solidity).toBe(0.2);
+  });
+});

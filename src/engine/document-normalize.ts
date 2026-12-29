@@ -406,6 +406,7 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
         basedOnMasterId: candidate.basedOnMasterId,
       }),
       pages: normalizedPages,
+      ...(candidate.textStyle !== undefined && { textStyle: candidate.textStyle }),
     };
 
     if (candidate.lockups !== undefined) {
@@ -962,13 +963,12 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   if (base.masters) {
     let changed = false;
     const nextMasters = base.masters.map((master) => {
-      const masterRecord = master as unknown as { textStyle?: Partial<TextStyle> };
-      const cleanedMasterTextStyle = cleanStyleColorDefaults(masterRecord.textStyle, {
+      const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle, {
         stripDefaultTint: true,
       });
       const nextPages = master.pages.map(cleanPageColorDefaults);
       const pagesChanged = nextPages.some((p, i) => p !== master.pages[i]);
-      const textStyleChanged = cleanedMasterTextStyle !== masterRecord.textStyle;
+      const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
       if (!pagesChanged && !textStyleChanged) return master;
       changed = true;
       return {
@@ -1056,17 +1056,21 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
  */
 const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  const candidate = raw as InkManagerConfig;
+  const candidate = raw as Partial<InkManagerConfig>;
+  const validInkTypes = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
   const out: InkManagerConfig = {
-    ...(candidate.allSpotsToProcess !== undefined && { allSpotsToProcess: candidate.allSpotsToProcess }),
-    ...(candidate.useStandardLabValues !== undefined && { useStandardLabValues: candidate.useStandardLabValues }),
-    ...(candidate.overprintBlack100 !== undefined && { overprintBlack100: candidate.overprintBlack100 }),
-    ...(candidate.defaultOverprintMode !== undefined && { defaultOverprintMode: candidate.defaultOverprintMode }),
+    ...(typeof candidate.allSpotsToProcess === "boolean" && { allSpotsToProcess: candidate.allSpotsToProcess }),
+    ...(typeof candidate.useStandardLabValues === "boolean" && { useStandardLabValues: candidate.useStandardLabValues }),
+    ...(typeof candidate.overprintBlack100 === "boolean" && { overprintBlack100: candidate.overprintBlack100 }),
+    ...((candidate.defaultOverprintMode === 0 || candidate.defaultOverprintMode === 1) && {
+      defaultOverprintMode: candidate.defaultOverprintMode,
+    }),
   };
-  if (candidate.inks !== undefined) {
+  if (candidate.inks !== undefined && typeof candidate.inks === "object" && !Array.isArray(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
-    for (const [key, value] of Object.entries(candidate.inks)) {
-      if (typeof value !== "object" || value === null) continue;
+    for (const [key, rawValue] of Object.entries(candidate.inks)) {
+      if (typeof rawValue !== "object" || rawValue === null) continue;
+      const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =
         typeof value.aliasTo === "string"
         && value.aliasTo !== ""
@@ -1074,12 +1078,27 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
         && !INVALID_ALIAS_TARGETS.has(value.aliasTo)
           ? value.aliasTo
           : undefined;
+      const printingOrder =
+        typeof value.printingOrder === "number"
+        && Number.isFinite(value.printingOrder)
+        && Number.isInteger(value.printingOrder)
+        && value.printingOrder >= 1
+          ? value.printingOrder
+          : undefined;
+      const inkType =
+        typeof value.inkType === "string" && validInkTypes.has(value.inkType)
+          ? value.inkType as import("@/types").InkType
+          : undefined;
+      const solidity =
+        typeof value.solidity === "number" && Number.isFinite(value.solidity)
+          ? Math.max(0, Math.min(1, value.solidity))
+          : undefined;
       const override: import("@/types").SpotInkOverride = {
-        ...(value.convertToProcess !== undefined && { convertToProcess: value.convertToProcess }),
+        ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
         ...(aliasTo !== undefined && { aliasTo }),
-        ...(value.printingOrder !== undefined && { printingOrder: value.printingOrder }),
-        ...(value.inkType !== undefined && { inkType: value.inkType }),
-        ...(value.solidity !== undefined && { solidity: value.solidity }),
+        ...(printingOrder !== undefined && { printingOrder }),
+        ...(inkType !== undefined && { inkType }),
+        ...(solidity !== undefined && { solidity }),
       };
       if (Object.keys(override).length > 0) inks[key] = override;
     }

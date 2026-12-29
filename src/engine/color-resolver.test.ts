@@ -11,6 +11,7 @@ import { ColorRegistry } from "@/resource/color-registry";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
+  cmykToRgb,
   labD50ToSrgb,
   rgbToHex,
 } from "./color-conversion";
@@ -666,11 +667,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
         components: [{ name: "CycleA", type: "spot", tint: 50 }],
       },
     });
-    expect(engine.getCSSColor("mixedCycle")).toBe(
-      rgbToHex(
-        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 50 }]),
-      ),
-    );
+    expect(engine.getCSSColor("mixedCycle")).toBe("#FFFFFF");
   });
 
   it("rejects process base swatches and nested mixed-ink targets in cmyk, rgb, and print spec", () => {
@@ -701,20 +698,9 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       },
     });
 
-    for (const [name, expectedTint] of [
-      ["MixedProcessBase", 100],
-      ["MixedProcessTint", 80],
-      ["MixedNestedInk", 60],
-    ] as const) {
-      const expectedK = Math.round((255 * expectedTint) / 100);
-      expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: expectedK });
-      expect(engine.getCSSColor(name)).toBe(
-        rgbToHex(
-          blendSubtractiveInksToRgb([
-            { rgb: { r: 0, g: 0, b: 0 }, tintPct: expectedTint },
-          ]),
-        ),
-      );
+    for (const name of ["MixedProcessBase", "MixedProcessTint", "MixedNestedInk"] as const) {
+      expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+      expect(engine.getCSSColor(name)).toBe("#FFFFFF");
       expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
     }
   });
@@ -742,12 +728,8 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     });
 
     expect(engine.getPrintColorSpec("MixedRegistration")).toEqual({ kind: "none" });
-    expect(engine.get("MixedRegistration")).toEqual({ c: 0, m: 0, y: 0, k: 102 });
-    expect(engine.getCSSColor("MixedRegistration")).toBe(
-      rgbToHex(
-        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 40 }]),
-      ),
-    );
+    expect(engine.get("MixedRegistration")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+    expect(engine.getCSSColor("MixedRegistration")).toBe("#FFFFFF");
     expect(engine.getPrintColorSpec("MixedCustomRegistration")).toEqual({ kind: "none" });
   });
 
@@ -788,12 +770,8 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     });
 
     expect(engine.getPrintColorSpec("MixedBlackOverride")).toEqual({ kind: "none" });
-    expect(engine.get("MixedBlackOverride")).toEqual({ c: 0, m: 0, y: 0, k: 204 });
-    expect(engine.getCSSColor("MixedBlackOverride")).toBe(
-      rgbToHex(
-        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 80 }]),
-      ),
-    );
+    expect(engine.get("MixedBlackOverride")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+    expect(engine.getCSSColor("MixedBlackOverride")).toBe("#FFFFFF");
   });
 
   it("rejects PDF-reserved spotName values in mixed-ink spot targets", () => {
@@ -1068,5 +1046,75 @@ describe("ColorResolver systemRole and non-finite tint parity (WU-10-03/04)", ()
     expect(engine.getPrintColorSpec("GoodSpot", { tint: -10 })).toMatchObject({ tint: 0 });
     expect(engine.getPrintColorSpec("GoodSpot", { tint: 150 })).toMatchObject({ tint: 100 });
     expect(engine.getPrintColorSpec("GoodSpot", { tint: 42.5 })).toMatchObject({ tint: 42.5 });
+  });
+});
+
+describe("ColorResolver missing mixed-ink spot component consistency (WU-12-13)", () => {
+  it("skips missing spot components identically in CMYK, RGB, and print spec", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      SpotValid: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE 185 C",
+      },
+      MixedMissingPlusProcess: {
+        kind: "mixed-ink",
+        components: [
+          { name: "MissingSpot", type: "spot", tint: 100 },
+          { name: "Cyan", type: "process", tint: 50 },
+        ],
+      },
+      MixedMissingPlusValidSpot: {
+        kind: "mixed-ink",
+        components: [
+          { name: "MissingSpot", type: "spot", tint: 100 },
+          { name: "SpotValid", type: "spot", tint: 100 },
+        ],
+      },
+    });
+    expect(engine.get("MixedMissingPlusProcess")).toEqual({ c: 128, m: 0, y: 0, k: 0 });
+    expect(engine.getCSSColor("MixedMissingPlusProcess")).toBe(
+      rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 255, b: 255 }, tintPct: 50 }])),
+    );
+    const processSpec = engine.getPrintColorSpec("MixedMissingPlusProcess");
+    expect(processSpec.kind).toBe("devicen");
+    if (processSpec.kind === "devicen") {
+      expect(processSpec.colorants).toHaveLength(1);
+      expect(processSpec.colorants[0]).toMatchObject({ name: "Cyan", type: "process", tint: 50 });
+    }
+    expect(engine.get("MixedMissingPlusValidSpot")).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+    expect(engine.getCSSColor("MixedMissingPlusValidSpot")).toBe(
+      rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 255, g: 0, b: 255 }, tintPct: 100 }])),
+    );
+    const spotSpec = engine.getPrintColorSpec("MixedMissingPlusValidSpot");
+    expect(spotSpec.kind).toBe("devicen");
+    if (spotSpec.kind === "devicen") {
+      expect(spotSpec.colorants).toHaveLength(1);
+      expect(spotSpec.colorants[0]).toMatchObject({ name: "PANTONE 185 C", type: "spot", tint: 100 });
+    }
+  });
+});
+
+describe("cmykToRgb finite guard (WU-12-16)", () => {
+  it("returns finite integer RGB for NaN/Infinity and out-of-range inputs", () => {
+    expect(cmykToRgb({ c: Number.NaN, m: Number.POSITIVE_INFINITY, y: -10, k: 300 })).toEqual({
+      r: 0,
+      g: 0,
+      b: 0,
+    });
+    const result = cmykToRgb({
+      c: Number.NaN,
+      m: Number.NaN,
+      y: Number.NaN,
+      k: Number.NaN,
+    });
+    expect(result).toEqual({ r: 255, g: 255, b: 255 });
+    for (const value of Object.values(result)) {
+      expect(Number.isFinite(value)).toBe(true);
+      expect(Number.isInteger(value)).toBe(true);
+    }
   });
 });

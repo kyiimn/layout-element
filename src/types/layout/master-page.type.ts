@@ -1,6 +1,7 @@
 import type { LockupData } from "./document.type";
 import type { PageData } from "./page.type";
 import type { DataRecord } from "./data-merge.type";
+import type { TextStyle } from "../style/text-style.type";
 
 /**
  * 동적 텍스트 변수 토큰 종류.
@@ -79,5 +80,8 @@ export type MasterPageData = {
 
   /** 마스터 내부 프레임 lockup 레지스트리. omit-when-empty */
   lockups?: LockupData[];
+
+  /** Legacy master-level text style defaults (retained for color-reference normalization). omit-when-undefined */
+  textStyle?: Partial<TextStyle>;
 };
 
