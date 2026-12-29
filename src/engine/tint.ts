@@ -29,5 +29,8 @@ export const clampTintPercent = (tint: number | undefined | null): number => {
  * @returns Clamped unit tint in `[0, 1]`.
  * @throws This function does not throw.
  */
-export const clampUnitTint = (tint: number | undefined | null): number =>
-  clampTintPercent(tint) / 100;
+export const clampUnitTint = (tint: number | undefined | null): number => {
+  if (tint === undefined || tint === null) return 1;
+  if (!Number.isFinite(tint)) return 0;
+  return Math.max(0, Math.min(1, tint));
+};
