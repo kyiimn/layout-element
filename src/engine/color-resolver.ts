@@ -698,6 +698,7 @@ export class ColorResolver {
     name: string,
     visited: Set<string> = new Set(),
   ): { base: BaseColorSwatch; baseName: string; tintFactor: number } | undefined {
+    if (SYSTEM_SWATCH_NAMES.has(name)) return undefined;
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
     if (entry.kind === "base") {
@@ -722,7 +723,7 @@ export class ColorResolver {
    *
    * @param swatch - MixedInkColorSwatch
    * @param options - 해석 옵션
-   * @returns `{ kind: 'devicen', ... }`
+   * @returns `{ kind: 'devicen', colorants, ... }` 또는 모든 colorant가 제외된 경우 `{ kind: 'none' }`
    * @throws 없음
    */
   private _resolveMixedInkPrintSpec(

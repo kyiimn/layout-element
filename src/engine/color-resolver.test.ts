@@ -739,6 +739,35 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     });
   });
 
+  it("rejects system swatch overrides referenced as mixed-ink spot components", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      "[Black]": {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "FakeBlack",
+        solidity: 0.9,
+      },
+      MixedBlackOverride: {
+        kind: "mixed-ink",
+        components: [{ name: "[Black]", type: "spot", tint: 80 }],
+      },
+    });
+
+    expect(engine.getPrintColorSpec("MixedBlackOverride")).toEqual({
+      kind: "devicen",
+      colorants: [{ name: "[Black]", type: "spot", tint: 80 }],
+    });
+    expect(engine.get("MixedBlackOverride")).toEqual({ c: 0, m: 0, y: 0, k: 204 });
+    expect(engine.getCSSColor("MixedBlackOverride")).toBe(
+      rgbToHex(
+        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 80 }]),
+      ),
+    );
+  });
+
   it("skips [Paper] and [None] mixed-ink spot components consistently", () => {
     const engine = ColorRegistryEngineImpl.create();
     engine.init({
