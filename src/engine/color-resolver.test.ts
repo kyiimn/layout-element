@@ -7,6 +7,7 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
+import { normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
   applyTintToRgb,
@@ -492,8 +493,8 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
   });
 });
 
-describe("ColorResolver.isSpot recursive tint chains", () => {
-  it("classifies nested tint chains, guards cycles, and excludes registration tints", () => {
+describe("ColorResolver.isSpot rejects recursive tint chains (1-level base parent only)", () => {
+  it("classifies direct base tints only, rejects nested tint chains and registration/mixed tints", () => {
     const engine = ColorRegistryEngineImpl.create();
     engine.init({
       SpotBase: {
@@ -510,6 +511,11 @@ describe("ColorResolver.isSpot recursive tint chains", () => {
       RegistrationTint: { kind: "tint", parentName: "[Registration]", tint: 50 },
       CycleA: { kind: "tint", parentName: "CycleB", tint: 50 },
       CycleB: { kind: "tint", parentName: "CycleA", tint: 50 },
+      MixedBase: {
+        kind: "mixed-ink",
+        components: [{ name: "SpotBase", type: "spot", tint: 50 }],
+      },
+      TintOfMix: { kind: "tint", parentName: "MixedBase", tint: 50 },
       MixedNestedTint: {
         kind: "mixed-ink",
         components: [{ name: "Tint2", type: "spot", tint: 50 }],
@@ -517,12 +523,82 @@ describe("ColorResolver.isSpot recursive tint chains", () => {
     });
 
     expect(engine.isSpot("Tint1")).toBe(true);
-    expect(engine.isSpot("Tint2")).toBe(true);
+    expect(engine.isSpot("Tint2")).toBe(false);
+    expect(engine.isSpot("TintOfMix")).toBe(false);
     // P1-L5 confirmed policy: mixed-ink spot components must be direct Base spot swatches, not tint chains
     expect(engine.isSpot("MixedNestedTint")).toBe(false);
     expect(engine.isSpot("ProcessTint2")).toBe(false);
     expect(engine.isSpot("RegistrationTint")).toBe(false);
     expect(engine.isSpot("CycleA")).toBe(false);
+  });
+});
+
+describe("normalizeSpotColorantName 127-byte PDF Name limit (P21-T01)", () => {
+  it("enforces ISO 32000-1 Annex C.2 127-byte encoded limit", () => {
+    expect(normalizeSpotColorantName("가".repeat(14))).toBe("가".repeat(14));
+    expect(normalizeSpotColorantName("가".repeat(15))).toBeNull();
+    expect(normalizeSpotColorantName("A".repeat(127))).toBe("A".repeat(127));
+    expect(normalizeSpotColorantName("A".repeat(128))).toBeNull();
+  });
+});
+
+describe("sanitizeSwatchForSerialization parity hardening (P21-T03)", () => {
+  it("rejects null/non-objects, unknown kinds, out-of-range tint/lab/solidity", () => {
+    expect(() => sanitizeSwatchForSerialization(null as unknown as ColorSwatchEntry)).toThrow(RangeError);
+    expect(() => sanitizeSwatchForSerialization(undefined as unknown as ColorSwatchEntry)).toThrow(RangeError);
+    expect(() => sanitizeSwatchForSerialization([] as unknown as ColorSwatchEntry)).toThrow(RangeError);
+    expect(() => sanitizeSwatchForSerialization({ kind: "bogus" } as unknown as ColorSwatchEntry)).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({ kind: "tint", parentName: "SpotBase", tint: -1 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({ kind: "tint", parentName: "SpotBase", tint: 101 }),
+    ).toThrow(RangeError);
+    expect(
+      sanitizeSwatchForSerialization({ kind: "tint", parentName: "SpotBase", tint: 0 }),
+    ).toEqual({ kind: "tint", parentName: "SpotBase", tint: 0 });
+    expect(
+      sanitizeSwatchForSerialization({ kind: "tint", parentName: "SpotBase", tint: 100 }),
+    ).toEqual({ kind: "tint", parentName: "SpotBase", tint: 100 });
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "process", tint: -1 }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "process", tint: 101 }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        spotName: "MissingLab",
+      } as unknown as BaseColorSwatch),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 101, a: 0, b: 0 },
+        spotName: "BadLab",
+      } as unknown as BaseColorSwatch),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        solidity: 1.1,
+        spotName: "BadSolidity",
+      }),
+    ).toThrow(RangeError);
   });
 });
 

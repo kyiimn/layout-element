@@ -144,6 +144,25 @@ const pickAllowedPlainObject = (
  * @returns 검증된 별색명 또는 `null`
  * @throws 없음
  */
+const MAX_PDF_NAME_ENCODED_BYTES = 127;
+
+const PDF_NAME_DELIMITER_BYTES: ReadonlySet<number> = new Set([
+  0x23, 0x25, 0x28, 0x29, 0x2f, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d,
+]);
+
+const UTF8_ENCODER = new TextEncoder();
+
+const getEncodedPdfNameByteLength = (rawName: string): number => {
+  const bytes = UTF8_ENCODER.encode(rawName);
+  let total = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i]!;
+    const needsEscape = b < 0x21 || b > 0x7e || PDF_NAME_DELIMITER_BYTES.has(b);
+    total += needsEscape ? 3 : 1;
+  }
+  return total;
+};
+
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -151,6 +170,7 @@ export const normalizeSpotColorantName = (raw: string | undefined): string | nul
   if (FORBIDDEN_SWATCH_KEYS.has(raw) || raw === "default") return null;
   if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
   if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed)) return null;
+  if (getEncodedPdfNameByteLength(raw) > MAX_PDF_NAME_ENCODED_BYTES) return null;
   if (isReservedSpotColorantName(trimmed)) return null;
   return trimmed;
 };
@@ -288,8 +308,8 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   if (isLegacyCmykColor(entry)) {
     return { c: entry.c, m: entry.m, y: entry.y, k: entry.k };
   }
-  if (typeof entry !== "object" || entry === null) {
-    return entry;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new RangeError("Swatch entry must be a non-null plain object");
   }
   if (!("kind" in entry) || entry.kind === undefined) {
     const candidate = entry as Partial<CMYKColor>;
@@ -301,8 +321,8 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
   }
   if (entry.kind === "tint") {
-    if (typeof entry.tint !== "number" || !Number.isFinite(entry.tint)) {
-      throw new RangeError("Tint swatch tint must be a finite number");
+    if (typeof entry.tint !== "number" || !Number.isFinite(entry.tint) || entry.tint < 0 || entry.tint > 100) {
+      throw new RangeError("Tint swatch tint must be a finite number in 0–100");
     }
     return (pickAllowedPlainObject(entry, ALLOWED_TINT_SWATCH_KEYS) ?? {
       kind: "tint",
@@ -321,9 +341,11 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
               typeof comp !== "object" ||
               comp === null ||
               typeof comp.tint !== "number" ||
-              !Number.isFinite(comp.tint)
+              !Number.isFinite(comp.tint) ||
+              comp.tint < 0 ||
+              comp.tint > 100
             ) {
-              throw new RangeError("Mixed-ink component tint must be a finite number");
+              throw new RangeError("Mixed-ink component tint must be a finite number in 0–100");
             }
             return pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS);
           })
@@ -332,7 +354,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     return cleaned as unknown as ColorSwatchEntry;
   }
   if (entry.kind !== "base") {
-    return { ...(entry as Record<string, unknown>) } as ColorSwatchEntry;
+    throw new RangeError(`Unknown swatch kind "${String((entry as Record<string, unknown>).kind)}"`);
   }
 
   const rawRecord = entry as unknown as Record<string, unknown>;
@@ -341,6 +363,9 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
   if (entry.colorModel !== "lab" && entry.cmyk === undefined) {
     throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values");
+  }
+  if (entry.colorModel === "lab" && entry.lab === undefined) {
+    throw new RangeError("Lab base swatch requires a finite lab value");
   }
   const validCmyk = hasValidCmyk(entry.cmyk);
 
@@ -366,9 +391,28 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       continue;
     }
     if (key === "lab") {
-      const cleanedLab = pickAllowedPlainObject(rawRecord.lab, ALLOWED_LAB_KEYS);
-      if (cleanedLab !== undefined) {
-        normalizedBase.lab = cleanedLab;
+      const rawLab = rawRecord.lab;
+      if (rawLab !== undefined) {
+        const cleanedLab = pickAllowedPlainObject(rawLab, ALLOWED_LAB_KEYS);
+        if (
+          cleanedLab === undefined ||
+          typeof cleanedLab.l !== "number" || !Number.isFinite(cleanedLab.l) || cleanedLab.l < 0 || cleanedLab.l > 100 ||
+          typeof cleanedLab.a !== "number" || !Number.isFinite(cleanedLab.a) || cleanedLab.a < -128 || cleanedLab.a > 127 ||
+          typeof cleanedLab.b !== "number" || !Number.isFinite(cleanedLab.b) || cleanedLab.b < -128 || cleanedLab.b > 127
+        ) {
+          throw new RangeError("Base swatch lab must contain finite l (0–100) and a, b (-128–127) values");
+        }
+        normalizedBase.lab = { l: cleanedLab.l, a: cleanedLab.a, b: cleanedLab.b };
+      }
+      continue;
+    }
+    if (key === "solidity") {
+      const rawSolidity = rawRecord.solidity;
+      if (rawSolidity !== undefined) {
+        if (typeof rawSolidity !== "number" || !Number.isFinite(rawSolidity) || rawSolidity < 0 || rawSolidity > 1) {
+          throw new RangeError("Base swatch solidity must be a finite number in 0–1");
+        }
+        normalizedBase.solidity = rawSolidity;
       }
       continue;
     }
@@ -1124,7 +1168,7 @@ export class ColorResolver {
   /**
    * 색상 이름이 별색(Spot) 계열인지 판정한다.
    *
-   * Tint는 부모 체인(다단계 틴트 포함)이 별색 Base일 때, Mixed Ink는 spot 성분을
+   * Tint는 직접 부모가 별색 Base일 때만(비재귀), Mixed Ink는 유효한 spot 성분을
    * 포함할 때 별색으로 판정한다. 시스템 예약 스와치(`[Registration]` 포함)는
    * 별색으로 보지 않는다.
    *
@@ -1134,20 +1178,7 @@ export class ColorResolver {
    */
   isSpot(name: string): boolean {
     this._assertReadyName(name, "isSpot");
-    return this._isSpotInternal(name, new Set());
-  }
-
-  /**
-   * 사이클 가드를 포함해 별색 여부를 재귀 판정한다.
-   *
-   * @param name - 스와치 이름
-   * @param visited - 현재 탐색 경로의 스와치 이름 집합
-   * @returns 별색이면 true
-   * @throws 없음
-   */
-  private _isSpotInternal(name: string, visited: Set<string>): boolean {
-    if (visited.has(name) || SYSTEM_SWATCH_NAMES.has(name)) return false;
-    visited.add(name);
+    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
@@ -1159,7 +1190,22 @@ export class ColorResolver {
       );
     }
     if (entry.kind === "tint") {
-      return this._isSpotInternal(entry.parentName, visited);
+      const parentName = entry.parentName;
+      if (
+        typeof parentName !== "string" ||
+        FORBIDDEN_SWATCH_KEYS.has(parentName) ||
+        SYSTEM_SWATCH_NAMES.has(parentName)
+      ) {
+        return false;
+      }
+      const parent = this._resolveEntry(parentName);
+      if (!parent || parent.kind !== "base") return false;
+      const effectiveSpotName = parent.spotName ?? parentName;
+      return (
+        parent.colorType === "spot" &&
+        parent.systemRole === undefined &&
+        normalizeSpotColorantName(effectiveSpotName) !== null
+      );
     }
     if (!Array.isArray(entry.components)) return false;
     return entry.components.some(

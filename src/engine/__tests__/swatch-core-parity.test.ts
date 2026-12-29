@@ -242,15 +242,16 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
       extra: true,
     } as unknown as ColorSwatchEntry) as Record<string, unknown>;
     expect('extra' in cleanedTint).toBe(false);
-    const cleanedLabArr = sanitizeSwatchForSerialization({
-      kind: 'base',
-      colorType: 'spot',
-      colorModel: 'lab',
-      cmyk: { c: 0, m: 0, y: 0, k: 0 },
-      lab: [50, 10, -20],
-      spotName: 'LabArr',
-    } as unknown as ColorSwatchEntry) as Record<string, unknown>;
-    expect('lab' in cleanedLabArr).toBe(false);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: 'base',
+        colorType: 'spot',
+        colorModel: 'lab',
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        lab: [50, 10, -20],
+        spotName: 'LabArr',
+      } as unknown as ColorSwatchEntry),
+    ).toThrow(RangeError);
   });
 
   it('isolates non-finite CMYK RangeError in normalizeColorSet without crashing (WU-P17-01 / W2-H1)', () => {
