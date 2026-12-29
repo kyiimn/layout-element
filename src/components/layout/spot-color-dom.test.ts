@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
+import { TextEditController } from "@/edit/text-edit-controller";
 import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutTableCellElement } from "./td.element";
@@ -398,6 +399,257 @@ describe("spot color DOM component regressions", () => {
         delete (column as unknown as { model?: unknown }).model;
       }
     }
+  });
+
+  it("keeps optimistic inline overprint state and fill paint layer boundaries consistent", async () => {
+    await mountDocument();
+    type OptimisticHarness = {
+      _applyOptimisticInlineOverrides(
+        span: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        model: unknown,
+      ): void;
+    };
+    const callInline = (
+      model: unknown,
+      inlineStyle: TextInlineStyle | undefined,
+      span = document.createElement("span"),
+    ): HTMLSpanElement => {
+      const controller = Object.create(TextEditController.prototype) as OptimisticHarness;
+      Object.defineProperty(controller, "_textFrame", {
+        configurable: true,
+        value: { model },
+      });
+      controller._applyOptimisticInlineOverrides(span, inlineStyle, model);
+      return span;
+    };
+
+    const noInlineColor = callInline(
+      {
+        fontSize: 4,
+        declaredTextStyle: { color: "SpotA", colorOverprint: true },
+        inheritStyle: {},
+      },
+      undefined,
+    );
+    expect(noInlineColor.getAttribute("data-overprint")).toBe("true");
+
+    const noInlineOutline = callInline(
+      {
+        fontSize: 4,
+        declaredTextStyle: {
+          outline: 0.05,
+          outlineColor: "SpotA",
+          outlineColorOverprint: true,
+        },
+        inheritStyle: {},
+      },
+      undefined,
+    );
+    expect(noInlineOutline.getAttribute("data-overprint")).toBe("true");
+
+    const replacedFill = callInline(
+      {
+        fontSize: 4,
+        declaredTextStyle: {},
+        inheritStyle: { color: "SpotA", colorTint: 40, colorOverprint: true },
+      },
+      { color: "SpotB" },
+    );
+    const expected = document.createElement("span");
+    expected.style.color = ColorRegistry.getInstance().getCSSColor("SpotB", 100);
+    expect(replacedFill.style.color).toBe(expected.style.color);
+    expect(replacedFill.hasAttribute("data-overprint")).toBe(false);
+
+    const declaredOutline = {
+      fontSize: 4,
+      declaredTextStyle: {
+        outline: 0.05,
+        outlineColor: "SpotA",
+        outlineColorOverprint: true,
+      },
+      inheritStyle: {},
+    };
+    for (const inlineStyle of [{ outline: 0 }, { outlineColorOverprint: false }] as TextInlineStyle[]) {
+      const span = document.createElement("span");
+      span.setAttribute("data-overprint", "true");
+      callInline(declaredOutline, inlineStyle, span);
+      expect(span.hasAttribute("data-overprint")).toBe(false);
+    }
+  });
+
+  it("keeps optimistic decoration paint layer boundaries and forceUnderline behavior", async () => {
+    await mountDocument();
+    type OptimisticHarness = {
+      _applyOptimisticDecorations(
+        span: HTMLSpanElement,
+        lineMaxFontSize: number,
+        inlineStyle: TextInlineStyle | undefined,
+        forceUnderline?: boolean,
+      ): void;
+    };
+    const callDecorations = (
+      model: unknown,
+      inlineStyle: TextInlineStyle | undefined = undefined,
+      forceUnderline = false,
+    ): HTMLSpanElement => {
+      const span = document.createElement("span");
+      const controller = Object.create(TextEditController.prototype) as OptimisticHarness;
+      Object.defineProperty(controller, "_textFrame", {
+        configurable: true,
+        value: { model },
+      });
+      controller._applyOptimisticDecorations(span, 4, inlineStyle, forceUnderline);
+      return span;
+    };
+    const expectedCss: Record<string, string> = {};
+    const fillExpected = (name: string, tint: number): string => {
+      const key = `${name}:${tint}`;
+      if (expectedCss[key] === undefined) {
+        const probe = document.createElement("span");
+        probe.style.backgroundColor = ColorRegistry.getInstance().getCSSColor(name, tint);
+        expectedCss[key] = probe.style.backgroundColor;
+      }
+      return expectedCss[key]!;
+    };
+    const decoOf = (span: HTMLSpanElement, kind: "underline" | "breakline"): HTMLDivElement => {
+      const deco = span.querySelector<HTMLDivElement>(`div[data-deco-key="opt-${kind}"]`);
+      if (deco === null) throw new Error(`Missing optimistic ${kind} decoration`);
+      return deco;
+    };
+
+    const explicitUnderline = callDecorations({
+      fontSize: 4,
+      declaredTextStyle: { underlineColor: "SpotB" },
+      inheritStyle: {
+        underline: true,
+        underlineColor: "SpotA",
+        underlineColorTint: 40,
+        underlineColorOverprint: true,
+      },
+      effectiveTextStyle: {
+        fontSize: 4,
+        underline: true,
+        underlineColor: "SpotB",
+        underlineColorTint: 40,
+        underlineColorOverprint: true,
+      },
+    });
+    const underlineDeco = decoOf(explicitUnderline, "underline");
+    expect(underlineDeco.style.backgroundColor).toBe(fillExpected("SpotB", 100));
+    expect(underlineDeco.hasAttribute("data-overprint")).toBe(false);
+
+    const implicitUnderline = callDecorations({
+      fontSize: 4,
+      declaredTextStyle: { color: "SpotB", underline: true },
+      inheritStyle: {
+        color: "SpotA",
+        underlineColorTint: 40,
+        underlineColorOverprint: true,
+      },
+      effectiveTextStyle: {
+        fontSize: 4,
+        color: "SpotB",
+        underline: true,
+        underlineColorTint: 40,
+        underlineColorOverprint: true,
+      },
+    });
+    const implicitDeco = decoOf(implicitUnderline, "underline");
+    expect(implicitDeco.style.backgroundColor).toBe(fillExpected("SpotB", 100));
+    expect(implicitDeco.hasAttribute("data-overprint")).toBe(false);
+
+    const explicitBreakline = callDecorations({
+      fontSize: 4,
+      declaredTextStyle: { breaklineColor: "SpotB" },
+      inheritStyle: {
+        breakline: true,
+        breaklineColor: "SpotA",
+        breaklineColorTint: 30,
+        breaklineColorOverprint: true,
+      },
+      effectiveTextStyle: {
+        fontSize: 4,
+        breakline: true,
+        breaklineColor: "SpotB",
+        breaklineColorTint: 30,
+        breaklineColorOverprint: true,
+      },
+    });
+    const breaklineDeco = decoOf(explicitBreakline, "breakline");
+    expect(breaklineDeco.style.backgroundColor).toBe(fillExpected("SpotB", 100));
+    expect(breaklineDeco.hasAttribute("data-overprint")).toBe(false);
+
+    const forcedUnderline = callDecorations(
+      {
+        fontSize: 4,
+        declaredTextStyle: { color: "SpotA", colorTint: 60, colorOverprint: true },
+        inheritStyle: {},
+        effectiveTextStyle: {
+          fontSize: 4,
+          underline: false,
+          color: "SpotA",
+          colorTint: 60,
+          colorOverprint: true,
+        },
+      },
+      undefined,
+      true,
+    );
+    const forcedDeco = decoOf(forcedUnderline, "underline");
+    expect(forcedDeco.style.backgroundColor).toBe(fillExpected("SpotA", 60));
+    expect(forcedDeco.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("marks canvas composition overlay decorations with data-overprint", async () => {
+    await mountDocument();
+    type CompositionOverlayHarness = {
+      _compositionOverlayEl: HTMLDivElement | null;
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _textFrame: {
+        engine: {
+          data: { parentAbsRect: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: (start: number, length: number) => Array<{
+            kind: "underline" | "breakline";
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+            color: string;
+            colorOverprint?: boolean;
+          }>;
+        };
+        model: { isThreadtextFrame: boolean };
+      };
+      _getMapperPpm(): number;
+      _ensureCompositionOverlayEl(): void;
+      _renderCompositionOverlay(): void;
+    };
+    const controller = Object.create(TextEditController.prototype) as CompositionOverlayHarness;
+    const overlay = document.createElement("div");
+    controller._compositionOverlayEl = overlay;
+    controller._textInput = { compositionStartOffset: 0, compositionData: "A" };
+    controller._textFrame = {
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [{
+          kind: "underline",
+          x: 10,
+          y: 20,
+          width: 30,
+          height: 1,
+          color: "#ff0000",
+          colorOverprint: true,
+        }],
+      },
+      model: { isThreadtextFrame: false },
+    };
+    controller._getMapperPpm = () => 1;
+    controller._ensureCompositionOverlayEl = () => {};
+    controller._renderCompositionOverlay();
+    const deco = overlay.querySelector<HTMLDivElement>('[data-composition-deco="underline"]');
+    expect(deco).not.toBeNull();
+    expect(deco?.getAttribute("data-overprint")).toBe("true");
   });
 
   it("syncs host data-overprint when diagonalOverprint setter toggles", async () => {

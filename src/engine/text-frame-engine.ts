@@ -5577,6 +5577,20 @@ export class TextFrameEngine {
   }
 
   /**
+   * 글자 외곽선 두께(em)를 인라인 → 선언 → 상속 → 0 순으로 해석한다.
+   *
+   * `column.element.ts`의 `_applyInlineOverrides` 및
+   * `resolveTextOutlineOverprintActive`와 동일한 계층 규칙을 사용한다.
+   *
+   * @param inlineStyle - 인라인 스타일 오버라이드 (선택)
+   * @returns 해석된 외곽선 두께 (em, 미지정 시 0)
+   * @throws 없음
+   */
+  private _resolveOutlineEm(inlineStyle?: TextInlineStyle): number {
+    return inlineStyle?.outline ?? this.declaredTextStyle.outline ?? this.inheritStyle?.outline ?? 0;
+  }
+
+  /**
    * 글자 스타일 캐시 키를 만든다 (외부 span / flat CSS / flat top 3개 캐시 공용).
    *
    * 차원은 char·장평·자간·공백비·크기·라인 최대 크기·폰트·아웃라인 두께·아웃라인
@@ -5598,7 +5612,7 @@ export class TextFrameEngine {
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
     const fontName = this._charFontName(inlineStyle) ?? "";
-    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const ol = this._resolveOutlineEm(inlineStyle);
     const { name, tint: outlineTint } =
       resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
     const outlineColorName = ol > 0 ? name : '';
@@ -5622,7 +5636,7 @@ export class TextFrameEngine {
     const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
-    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const ol = this._resolveOutlineEm(inlineStyle);
     const cacheKey = this._charStyleKey(char, inlineStyle, lineMaxFontSize);
     const cached = this._charOuterStyleCache.get(cacheKey);
     if (cached) return cached;
@@ -5806,7 +5820,7 @@ export class TextFrameEngine {
       ...missingBackground,
     };
 
-    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const ol = this._resolveOutlineEm(inlineStyle);
     if (ol > 0) {
       const { name: outlineColorName, tint: outlineTint } =
         resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");

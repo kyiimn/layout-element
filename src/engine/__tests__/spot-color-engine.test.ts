@@ -1206,6 +1206,60 @@ describe("text decoration and outline color isolation (WU-P8-08)", () => {
   });
 });
 
+describe("text outline thickness inheritance (WU-13.2-03)", () => {
+  it("resolves outline thickness from inherit layer and isolates inline outline:0 cache entries", async () => {
+    const fontLoader = FontLoaderEngineImpl.create();
+    await fontLoader.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+    const colorRegistry = ColorRegistryEngineImpl.create();
+    colorRegistry.init(baseColors());
+    const frame = {
+      type: "frame" as const,
+      id: "f-outline-inherit",
+      position: "absolute" as const,
+      left: 0,
+      top: 0,
+      width: 80,
+      height: 40,
+      children: {
+        type: "text-frame" as const,
+        id: "tf-outline-inherit",
+        content: "A",
+        textStyle: {},
+      },
+    };
+    const page = PageEngine.create(
+      {
+        width: 120,
+        height: 120,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: {
+          fontFamily: "sans-serif",
+          fontSize: 4,
+          outline: 0.05,
+          outlineColor: "SpotA",
+        },
+        children: [frame],
+      },
+      fontLoader,
+      colorRegistry,
+    );
+    page.layout([frame]);
+    const engine = page.findEngineById("tf-outline-inherit") as TextFrameEngine;
+    const expectedStroke = `0.2mm ${colorRegistry.getCSSColor("SpotA", 100)}`;
+
+    expect(engine.genCharStyle("A", undefined, 4).webkitTextStroke).toBe(expectedStroke);
+    expect(engine.genCharStyleFlat("A", undefined, 4).webkitTextStroke).toBe(expectedStroke);
+
+    expect(engine.genCharStyle("A", { outline: 0 }, 4).webkitTextStroke).toBeUndefined();
+    expect(engine.genCharStyleFlat("A", { outline: 0 }, 4).webkitTextStroke).toBeUndefined();
+
+    expect(engine.genCharStyle("A", undefined, 4).webkitTextStroke).toBe(expectedStroke);
+    expect(engine.genCharStyleFlat("A", undefined, 4).webkitTextStroke).toBe(expectedStroke);
+  });
+});
+
 describe("image colorizeColor empty guard (WU-P8-09)", () => {
   it("does not resolve a colorizeColorSpec for an empty colorizeColor", async () => {
     const doc = makeDoc([

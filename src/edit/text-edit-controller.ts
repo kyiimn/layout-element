@@ -76,7 +76,9 @@ import {
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
-import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
+import type { InheritStyle } from "@/types";
+import { TextFrameEngine } from "@/engine/text-frame-engine";
+import { resolveTextDecorationPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
 import { StoryEngine, findStoryFrameSlot, type DocumentEngine } from "@/engine";
 import {
   normalizeParagraphBlocks,
@@ -2970,6 +2972,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.backgroundColor = rect.color !== ''
         ? rect.color
         : 'currentColor';
+      if (rect.colorOverprint === true) deco.setAttribute('data-overprint', 'true');
       overlay.appendChild(deco);
     }
     this._compositionUnderlineApplied = true;
@@ -3371,9 +3374,24 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _applyOptimisticInlineOverrides(
     span: HTMLSpanElement,
     inlineStyle: TextInlineStyle | undefined,
-    model: import('@/engine/text-frame-engine').TextFrameEngine | null,
+    model: TextFrameEngine | null,
   ): void {
-    if (!inlineStyle) return;
+    const declared = model?.declaredTextStyle;
+    const inherit: Partial<InheritStyle> = model?.inheritStyle ?? {};
+    const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
+    const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
+    const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
+    const fillOverprintActive = fillPaint.overprint === true;
+    const outlineOverprintActive = outlineEm > 0 && outlinePaint.overprint === true;
+
+    if (!inlineStyle) {
+      if (fillOverprintActive || outlineOverprintActive) {
+        span.setAttribute("data-overprint", "true");
+      } else {
+        span.removeAttribute("data-overprint");
+      }
+      return;
+    }
 
     if (inlineStyle.fontFamily) {
       span.style.fontFamily = inlineStyle.fontFamily;
@@ -3384,26 +3402,25 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (inlineStyle.fontStyle !== undefined) {
       span.style.fontStyle = inlineStyle.fontStyle;
     }
-    const effective = model?.effectiveTextStyle;
     const hasColorOverride =
       inlineStyle.color !== undefined ||
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
     if (hasColorOverride) {
-      const colorName = inlineStyle.color ?? effective?.color ?? "";
-      const colorTint = inlineStyle.colorTint ?? effective?.colorTint;
-      const colorOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
-      span.style.color = colorName !== ""
-        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
+      span.style.color = fillPaint.name !== ""
+        ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
         : "";
-      if (colorOverprint === true) span.setAttribute("data-overprint", "true");
-      else span.removeAttribute("data-overprint");
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {
       span.style.fontSize = `${inlineStyle.fontSize}mm`;
       span.style.lineHeight = `${inlineStyle.fontSize}mm`;
       span.style.display = 'inline-block';
       span.style.height = `${inlineStyle.fontSize}mm`;
+    }
+    if (fillOverprintActive || outlineOverprintActive) {
+      span.setAttribute("data-overprint", "true");
+    } else {
+      span.removeAttribute("data-overprint");
     }
   }
 
@@ -3414,8 +3431,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * - 두께 = `max(fontSize × DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM)`
    * - 밑줄 y = 글자 em frame 하단 − 두께 (`lineMaxFontSize − 두께`)
    * - 취소선 y = 글자 em frame 중앙 − 두께/2 (`lineMaxFontSize/2 − 두께/2`)
-   * - 색상 = 런 장식색상 → 문단 장식색상 → 런 글자색상 → 문단 글자색상
-   *   (`firstNonEmpty` 단일 소스 — 엔진 `_computeDecorations`와 동일 체인)
+   * - 색상/tint/overprint = `resolveTextDecorationPaint` 단일 소스
+   *   (엔진 `_computeDecorations`와 동일 레이어 결합 규칙)
    *
    * 선 div는 span 내부에 `position: absolute; left: 0; width: 100%`로
    * 배치되며, span이 `position: absolute`(charOffsets 경로) 또는
@@ -3439,55 +3456,50 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const model = this._textFrame.model;
     if (!model) return;
     const eff = model.effectiveTextStyle;
+    const declared = model.declaredTextStyle;
+    const inherit: Partial<InheritStyle> = model.inheritStyle ?? {};
     const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
-    const explicitUnderlineColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
-    const explicitBreaklineColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
-    const hasExplicitUnderlineColor = explicitUnderlineColor !== '';
-    const hasExplicitBreaklineColor = explicitBreaklineColor !== '';
-    const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; colorTint: number; colorOverprint?: boolean; y: number }> = [
+    const ulPaint = resolveTextDecorationPaint(inlineStyle, declared, inherit, "underline");
+    const blPaint = resolveTextDecorationPaint(inlineStyle, declared, inherit, "breakline");
+    const kinds: Array<{
+      kind: 'underline' | 'breakline';
+      on: boolean;
+      colorName: string;
+      colorTint: number;
+      colorOverprint: boolean | undefined;
+      y: number;
+    }> = [
       {
         kind: 'underline',
         // 조합 경로(forceUnderline=true)는 IME 피드백 마커로 런 설정과 무관하게
         // 항상 그린다 — canvas 경로 getCompositionMarkerRects의 강제 활성과 동일
         // 표면 무관 계약 (§6.2). 런 장식 경로(기본 false)는 런 설정을 따른다.
         on: forceUnderline || (inlineStyle?.underline ?? eff.underline) === true,
-        colorName: hasExplicitUnderlineColor
-          ? explicitUnderlineColor
-          : firstNonEmpty(inlineStyle?.color, eff.color),
-        colorTint: hasExplicitUnderlineColor
-          ? (inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? 100)
-          : (inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100),
-        colorOverprint: hasExplicitUnderlineColor
-          ? (inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint)
-          : (inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint),
+        colorName: ulPaint.name,
+        colorTint: ulPaint.tint,
+        colorOverprint: ulPaint.overprint,
         y: lineMaxFontSize - thickness,
       },
       {
         kind: 'breakline',
         on: (inlineStyle?.breakline ?? eff.breakline) === true,
-        colorName: hasExplicitBreaklineColor
-          ? explicitBreaklineColor
-          : firstNonEmpty(inlineStyle?.color, eff.color),
-        colorTint: hasExplicitBreaklineColor
-          ? (inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? 100)
-          : (inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100),
-        colorOverprint: hasExplicitBreaklineColor
-          ? (inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint)
-          : (inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint),
+        colorName: blPaint.name,
+        colorTint: blPaint.tint,
+        colorOverprint: blPaint.overprint,
         y: lineMaxFontSize / 2 - thickness / 2,
       },
     ];
 
     for (const { kind, on, colorName, colorTint, colorOverprint, y } of kinds) {
       const decoKey = `opt-${kind}`;
-      const existing = span.querySelector<HTMLDivElement>(`& > div[data-deco-key="${decoKey}"]`);
+      const existing = span.querySelector<HTMLDivElement>(`:scope > div[data-deco-key="${decoKey}"]`);
       if (!on) {
         if (existing) existing.remove();
         continue;
       }
-      const cssColor = colorName !== undefined && colorName !== ''
+      const cssColor = colorName !== ''
         ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
         : '';
       let decoEl = existing;
