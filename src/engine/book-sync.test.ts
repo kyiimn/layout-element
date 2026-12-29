@@ -853,4 +853,30 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(synced.inkManager?.inks?.SpotX).toEqual({ solidity: 0.6 });
     expect(synced.inkManager?.inks?.SpotY).toEqual({ solidity: 0.4 });
   });
+
+  it("skips __proto__/constructor/prototype ink keys and uses own-property lookup (WU-13-09)", () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: JSON.parse(
+          '{"__proto__":{"solidity":0.5},"constructor":{"solidity":0.4},"SpotA":{"solidity":0.7}}',
+        ) as Record<string, { solidity: number }>,
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: {
+        inks: JSON.parse(
+          '{"prototype":{"solidity":0.3},"SpotA":{"solidity":0.2}}',
+        ) as Record<string, { solidity: number }>,
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const inks = synced.inkManager?.inks ?? {};
+    expect(Object.getPrototypeOf(inks)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(inks, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(inks, "constructor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(inks, "prototype")).toBe(false);
+    expect(inks.SpotA).toEqual({ solidity: 0.7 });
+  });
 });

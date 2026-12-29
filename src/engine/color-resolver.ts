@@ -473,7 +473,9 @@ export class ColorResolver {
     for (const comp of entry.components) {
       const compTint = normalizeTint(comp.tint) * factor;
       if (comp.type === "process") {
-        const primary = PROCESS_COLORANT_CMYK[comp.name];
+        const primary = Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)
+          ? PROCESS_COLORANT_CMYK[comp.name]
+          : undefined;
         if (primary) {
           result = combineCmykSubtractive(result, scaleCmykRounded(primary, compTint));
         }
@@ -546,10 +548,15 @@ export class ColorResolver {
     const inks: Array<{ rgb: { r: number; g: number; b: number }; tintPct: number }> = [];
     for (const comp of entry.components) {
       if (comp.type === "process") {
-        inks.push({
-          rgb: PROCESS_COLORANT_RGB[comp.name] ?? { r: 0, g: 0, b: 0 },
-          tintPct: normalizeTint(comp.tint) * factor,
-        });
+        const primary = Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_RGB, comp.name)
+          ? PROCESS_COLORANT_RGB[comp.name]
+          : undefined;
+        if (primary !== undefined) {
+          inks.push({
+            rgb: primary,
+            tintPct: normalizeTint(comp.tint) * factor,
+          });
+        }
         continue;
       }
       if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {

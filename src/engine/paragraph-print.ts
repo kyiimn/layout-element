@@ -36,7 +36,7 @@ import type {
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
 import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName, firstTint } from "./paragraph-text-utils";
-import { resolveTextRunPaintColor, resolveTextOutlineOverprint } from "./text-color-inheritance";
+import { resolveTextRunPaint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
@@ -103,7 +103,7 @@ export function buildTextFramePrintPostData(
   const columnWidths = engine.columnWidths;
   const gaps = engine.gaps;
   const inheritStyle = engine.inheritStyle;
-  const textStyle = engine.textStyle;
+  const textStyle = engine.declaredTextStyle;
   const inkManager = engine.resources.inkManager;
   const defaultLineHeightMm = engine.baseLineHeight;
 
@@ -152,10 +152,9 @@ export function buildTextFramePrintPostData(
         const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
         const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
-        const { name: mColorName, tint: mColorTint } =
-          resolveTextRunPaintColor(mStyle, textStyle, inheritStyle ?? {}, "color");
+        const { name: mColorName, tint: mColorTint, overprint: mColorOverprint } =
+          resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "color");
         const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : DEFAULT_COLOR_CMYK;
-        const mColorOverprint = firstDefinedBoolean([mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
         const mColorSpec = resolvePrintColorSpec(colorRegistry, mColorName, {
           tint: mColorTint,
           ...(mColorOverprint !== undefined ? { overprint: mColorOverprint } : {}),
@@ -166,10 +165,9 @@ export function buildTextFramePrintPostData(
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
-        const { name: mOutlineColorName, tint: mOutlineTint } =
-          resolveTextRunPaintColor(mStyle, textStyle, inheritStyle ?? {}, "outline");
+        const { name: mOutlineColorName, tint: mOutlineTint, overprint: mOutlineOverprint } =
+          resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "outline");
         const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : DEFAULT_COLOR_CMYK;
-        const mOutlineOverprint = resolveTextOutlineOverprint(mStyle, textStyle, inheritStyle ?? {});
         const mOutlineColorSpec = resolvePrintColorSpec(colorRegistry, mOutlineColorName, {
           tint: mOutlineTint,
           ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
@@ -266,10 +264,9 @@ export function buildTextFramePrintPostData(
             ?? textStyle?.fontStyle
             ?? inheritStyle?.fontStyle
             ?? DEFAULT_FONT_STYLE;
-          const { name: colorName, tint: colorTint } =
-            resolveTextRunPaintColor(inlineStyle, textStyle, inheritStyle ?? {}, "color");
+          const { name: colorName, tint: colorTint, overprint: colorOverprint } =
+            resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "color");
           const cmyk = colorName !== '' ? colorRegistry.get(colorName) : DEFAULT_COLOR_CMYK;
-          const colorOverprint = firstDefinedBoolean([inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
           const colorSpec = resolvePrintColorSpec(colorRegistry, colorName, {
             tint: colorTint,
             ...(colorOverprint !== undefined ? { overprint: colorOverprint } : {}),
@@ -281,12 +278,11 @@ export function buildTextFramePrintPostData(
             ?? textStyle?.outline
             ?? inheritStyle?.outline
             ?? DEFAULT_OUTLINE;
-          const { name: outlineColorName, tint: outlineTint } =
-            resolveTextRunPaintColor(inlineStyle, textStyle, inheritStyle ?? {}, "outline");
+          const { name: outlineColorName, tint: outlineTint, overprint: outlineOverprint } =
+            resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "outline");
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
             : DEFAULT_COLOR_CMYK;
-          const outlineOverprint = resolveTextOutlineOverprint(inlineStyle, textStyle, inheritStyle ?? {});
           const outlineColorSpec = resolvePrintColorSpec(colorRegistry, outlineColorName, {
             tint: outlineTint,
             ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),
@@ -325,9 +321,10 @@ export function buildTextFramePrintPostData(
   }
 
   const decorations: PrintPostDecoration[] = [];
-  const effTextColorName = firstNonEmptyColorName(textStyle?.color, inheritStyle?.color);
-  const effTextTint = firstTint([textStyle?.colorTint, inheritStyle?.colorTint], 100);
-  const effTextOverprint = firstDefinedBoolean([textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+  const effTextPaint = resolveTextRunPaint(undefined, textStyle, inheritStyle ?? {}, "color");
+  const effTextColorName = effTextPaint.name !== '' ? effTextPaint.name : undefined;
+  const effTextTint = effTextPaint.tint;
+  const effTextOverprint = effTextPaint.overprint;
 
   for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
     const col = columnContents[colIdx];
@@ -510,10 +507,17 @@ export function buildFootnotePrintParts(args: {
     spaceRatio,
     inkManager,
   } = args;
-  const defaultFnColor = firstNonEmptyColorName(fnEffText.color, fallbackTextStyle?.color, fallbackInheritStyle?.color) ?? '';
+  const defaultFnPaint = resolveTextRunPaint(
+    undefined,
+    fnEffText,
+    fallbackTextStyle ?? {},
+    "color",
+    fallbackInheritStyle,
+  );
+  const defaultFnColor = defaultFnPaint.name;
   const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : { ...DEFAULT_COLOR_CMYK };
-  const defaultFnTint = firstTint([fnEffText.colorTint, fallbackTextStyle?.colorTint, fallbackInheritStyle?.colorTint], 100);
-  const defaultFnOverprint = firstDefinedBoolean([fnEffText.colorOverprint, fallbackTextStyle?.colorOverprint, fallbackInheritStyle?.colorOverprint]);
+  const defaultFnTint = defaultFnPaint.tint;
+  const defaultFnOverprint = defaultFnPaint.overprint;
   const defaultFnFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? fallbackInheritStyle?.fontFamily;
   const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
   const defaultFnWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? fallbackInheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
@@ -555,7 +559,7 @@ export function buildFootnotePrintParts(args: {
       for (const glyph of gBlock.glyphs) {
         const ist = glyph.inlineStyle;
         const chFs = glyph.fontSizeMm;
-        const { name: chColName, tint: chTint } = resolveTextRunPaintColor(
+        const { name: chColName, tint: chTint, overprint: chOverprint } = resolveTextRunPaint(
           ist,
           fnEffText,
           fallbackTextStyle ?? {},
@@ -563,7 +567,6 @@ export function buildFootnotePrintParts(args: {
           fallbackInheritStyle,
         );
         const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
-        const chOverprint = firstDefinedBoolean([ist?.colorOverprint, defaultFnOverprint]);
         const chColorSpec = resolvePrintColorSpec(colorRegistry, chColName, {
           tint: chTint,
           ...(chOverprint !== undefined ? { overprint: chOverprint } : {}),
@@ -579,7 +582,7 @@ export function buildFootnotePrintParts(args: {
           ],
           0,
         );
-        const { name: chOlColorName, tint: chOlTint } = resolveTextRunPaintColor(
+        const { name: chOlColorName, tint: chOlTint, overprint: chOlOverprint } = resolveTextRunPaint(
           ist,
           fnEffText,
           fallbackTextStyle ?? {},
@@ -591,12 +594,6 @@ export function buildFootnotePrintParts(args: {
         // while outlineColor (cmyk) uses the fill color.
         const effectiveOlColorName = chOlColorName !== '' ? chOlColorName : chColName;
         const chOlCmyk = effectiveOlColorName !== '' ? colorRegistry.get(effectiveOlColorName) : chCmyk;
-        const chOlOverprint = resolveTextOutlineOverprint(
-          ist,
-          fnEffText,
-          fallbackTextStyle ?? {},
-          fallbackInheritStyle,
-        );
         const chOlColorSpec = resolvePrintColorSpec(colorRegistry, effectiveOlColorName, {
           tint: chOlTint,
           ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),

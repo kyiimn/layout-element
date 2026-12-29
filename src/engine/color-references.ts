@@ -35,6 +35,7 @@ import {
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import { isLegacyCmykColor, isValidMixedInkSpotComponent, normalizeSwatchEntry } from "./color-resolver";
+import { FORBIDDEN_INK_KEYS } from "./document-normalize";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
@@ -62,7 +63,9 @@ const isProtectedSwatchName = (name: string): boolean =>
  */
 const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
   if (isProtectedSwatchName(name)) return true;
-  const entry = doc.colors?.[name];
+  const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
+    ? doc.colors[name]
+    : undefined;
   if (entry === undefined) return false;
   const normalized = normalizeSwatchEntry(entry);
   return normalized.kind !== "base" || normalized.colorType === "process";
@@ -70,7 +73,9 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
 
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (INVALID_ALIAS_TARGETS.has(name)) return true;
-  const entry = doc.colors?.[name];
+  const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
+    ? doc.colors[name]
+    : undefined;
   if (entry === undefined) return false;
   return normalizeSwatchEntry(entry).kind !== "base";
 };
@@ -412,6 +417,7 @@ const visitDocumentColorSlots = (
     };
     // Pass 1: names that survive unchanged take precedence over remapped sources.
     for (const { key, nextKey, value } of entries) {
+      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
       if (nextKey !== key) continue;
       const nextValue = remapValue(value);
       if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
@@ -426,6 +432,7 @@ const visitDocumentColorSlots = (
       .filter((entry) => entry.nextKey !== entry.key)
       .sort((a, b) => a.key.localeCompare(b.key));
     for (const { key, nextKey, value } of remappedEntries) {
+      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
       if (nextKey === key) continue;
       if (isNonSpotInkTarget(doc, nextKey)) continue;
       if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
@@ -780,7 +787,9 @@ export const renameColorInDocumentData = (
   if (clone.colors) {
     const renamed = renameColorSetKey(clone.colors, from, to);
     if (renamed) clone.colors = renamed;
-    const renamedEntry = clone.colors[to];
+    const renamedEntry = Object.prototype.hasOwnProperty.call(clone.colors, to)
+      ? clone.colors[to]
+      : undefined;
     if (
       renamedEntry !== null
       && typeof renamedEntry === "object"

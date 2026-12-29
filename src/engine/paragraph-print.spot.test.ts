@@ -7,7 +7,7 @@ import type { TextFrameEngine } from "./text-frame-engine";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
-import { buildFootnotePrintParts } from "./paragraph-print";
+import { buildFootnotePrintParts, buildTextFramePrintPostData } from "./paragraph-print";
 import type { FootnoteGlyphArea } from "./footnote-layout";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -220,6 +220,100 @@ describe("footnote print outline and decoration inheritance (WU-10-01/02)", () =
       tint: 80,
       overprint: true,
     });
+  });
+
+  it("does not leak lower-layer footnote tint/overprint when fnEffText replaces the color (WU-13-07)", () => {
+    const registry = makeRegistry();
+    const parts = buildFootnotePrintParts({
+      glyphAreas: [glyphArea({})],
+      absLeftMm: 0,
+      absTopMm: 0,
+      absTransform: undefined,
+      colorRegistry: registry,
+      fontLoader: { getFontFamily: (name?: string) => name ?? "sans-serif" },
+      fnEffText: { color: "PANTONE 300 C", outline: 0.05 },
+      fallbackTextStyle: {},
+      fallbackInheritStyle: { color: "PANTONE 185 C", colorTint: 40, colorOverprint: true },
+      frameEffectiveText: {},
+      widthRatio: 1,
+      spaceRatio: 0.5,
+    });
+    const char = parts.chars[0]!;
+    expect(char.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+    const fillSpec = char.colorSpec?.kind === "spot" ? char.colorSpec : undefined;
+    expect(fillSpec?.overprint).toBeUndefined();
+    expect(char.outlineColorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+    const outlineSpec = char.outlineColorSpec?.kind === "spot" ? char.outlineColorSpec : undefined;
+    expect(outlineSpec?.overprint).toBeUndefined();
+    expect(parts.decorations[0]!.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+    expect(parts.rules[0]!.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+  });
+});
+
+describe("buildTextFramePrintPostData color layer binding (WU-13-07)", () => {
+  it("applies the combined color layer rule to body, marker, and decoration paint", async () => {
+    const fontLoader = FontLoaderEngineImpl.create();
+    await fontLoader.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+    const colorRegistry = makeRegistry();
+    const frame = {
+      type: "frame" as const,
+      id: "f-color",
+      position: "absolute" as const,
+      left: 0,
+      top: 0,
+      width: 80,
+      height: 40,
+      children: {
+        type: "text-frame" as const,
+        id: "tf-color",
+        content: "가",
+        textStyle: { color: "PANTONE 300 C", underline: true },
+        paragraphs: [{
+          paragraphStyle: {
+            textAlign: "left" as const,
+            listStyle: { type: "decimal" as const, level: 0, hierarchical: true },
+          },
+        }],
+      },
+    };
+    const page = PageEngine.create(
+      {
+        width: 120,
+        height: 120,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4, color: "PANTONE 185 C", colorTint: 40, colorOverprint: true },
+        children: [frame],
+      },
+      fontLoader,
+      colorRegistry,
+    );
+    page.layout([frame]);
+    const engine = page.findEngineById("tf-color") as TextFrameEngine;
+    const printData = buildTextFramePrintPostData(
+      engine,
+      colorRegistry,
+      fontLoader,
+      { type: "text-frame", id: "tf-color" },
+      0,
+      0,
+      80,
+      40,
+    );
+    const item = printData[0]!;
+    expect(item.chars?.length).toBeGreaterThan(0);
+    for (const ch of item.chars ?? []) {
+      expect(ch.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+      const spec = ch.colorSpec?.kind === "spot" ? ch.colorSpec : undefined;
+      expect(spec?.overprint).toBeUndefined();
+    }
+    expect(item.decorations?.length).toBeGreaterThan(0);
+    for (const deco of item.decorations ?? []) {
+      expect(deco.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
+      const spec = deco.colorSpec?.kind === "spot" ? deco.colorSpec : undefined;
+      expect(spec?.overprint).toBeUndefined();
+    }
   });
 });
 

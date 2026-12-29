@@ -1118,3 +1118,40 @@ describe("cmykToRgb finite guard (WU-12-16)", () => {
     }
   });
 });
+
+describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
+  it("skips prototype-named process/spot components without returning Object prototype methods", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      MixedProto: {
+        kind: "mixed-ink",
+        components: [
+          { name: "constructor", type: "process", tint: 100 },
+          { name: "toString", type: "process", tint: 100 },
+          { name: "__proto__", type: "process", tint: 100 },
+          { name: "Cyan", type: "process", tint: 50 },
+        ],
+      },
+      MixedOnlyProto: {
+        kind: "mixed-ink",
+        components: [
+          { name: "constructor", type: "process", tint: 100 },
+          { name: "toString", type: "spot", tint: 100 },
+          { name: "__proto__", type: "spot", tint: 100 },
+        ],
+      },
+    });
+    const cmyk = engine.get("MixedProto");
+    expect(typeof cmyk).toBe("object");
+    expect(cmyk.m).toBe(0);
+    expect(cmyk.y).toBe(0);
+    expect(cmyk.k).toBe(0);
+    expect(cmyk.c).toBeGreaterThan(0);
+    expect(engine.getCSSColor("MixedProto")).toMatch(/^#[0-9A-F]{6}$/i);
+    expect(engine.getPrintColorSpec("MixedProto")).toEqual({
+      kind: "devicen",
+      colorants: [{ name: "Cyan", type: "process", tint: 50 }],
+    });
+    expect(engine.getPrintColorSpec("MixedOnlyProto")).toEqual({ kind: "none" });
+  });
+});

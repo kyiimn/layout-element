@@ -28,6 +28,7 @@ import type {
   TocStyleDefinition,
 } from "../types";
 import { PDF_PROCESS_COLORANT_NAMES, SYSTEM_SWATCH_NAMES } from "../types";
+import { FORBIDDEN_INK_KEYS } from "./document-normalize";
 
 export type BookSyncDocumentReport = {
   documentId: string;
@@ -371,17 +372,21 @@ const planInkManager = (
   const isAdded = target === undefined;
   const mergedInks: Record<string, SpotInkOverride> = {};
   for (const [inkName, rawValue] of Object.entries(target?.inks ?? {})) {
+    if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
     const cleaned = omitUndefinedFields(value);
     if (Object.keys(cleaned).length > 0) mergedInks[inkName] = cleaned;
   }
   for (const [inkName, rawValue] of Object.entries(source.inks ?? {})) {
+    if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
     const cleaned = omitUndefinedFields(value);
     if (Object.keys(cleaned).length === 0) continue;
-    const previous = mergedInks[inkName];
+    const previous = Object.prototype.hasOwnProperty.call(mergedInks, inkName)
+      ? mergedInks[inkName]
+      : undefined;
     mergedInks[inkName] = previous !== undefined ? { ...previous, ...cleaned } : cleaned;
   }
   if (validColorNames !== undefined) {

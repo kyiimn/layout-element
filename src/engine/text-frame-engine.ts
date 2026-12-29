@@ -143,7 +143,7 @@ import {
   lineSpaceAfterMm,
   intersectCommonParagraphStyle,
 } from "./style-resolver";
-import { resolveTextRunPaintColor } from "./text-color-inheritance";
+import { resolveTextRunPaint, resolveTextRunPaintColor } from "./text-color-inheritance";
 import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { transformShallowEqual } from "./affine-transform";
@@ -3225,27 +3225,45 @@ export class TextFrameEngine {
             const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
             const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
-            // 색상 폴백 체인: 런 장식색상 → 문단 장식색상 → 런 글자색상 → 문단 글자색상.
+            // 색상 폴백 체인: 런 장식색상 → 문단 장식색상 → 레이어 결합 글자색상.
             // DEFAULT_TEXT_STYLE이 ''이므로 ?? 대신 빈 문자열을 건너뛴다.
             // 명시적 장식 색상이 있으면 본문 colorTint/colorOverprint 폴백을 차단한다.
-            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
-            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
+            const implicitColorPaint = resolveTextRunPaint(
+              inlineStyle,
+              this.declaredTextStyle,
+              this.inheritStyle ?? {},
+              "color",
+            );
+            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, this.declaredTextStyle.underlineColor, eff.underlineColor);
+            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, this.declaredTextStyle.breaklineColor, eff.breaklineColor);
             const hasExplicitUlColor = explicitUlColor !== '';
             const hasExplicitBlColor = explicitBlColor !== '';
-            const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
-            const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const ulColorName = hasExplicitUlColor ? explicitUlColor : implicitColorPaint.name;
+            const blColorName = hasExplicitBlColor ? explicitBlColor : implicitColorPaint.name;
             const ulTint = hasExplicitUlColor
               ? firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
-              : firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              : firstTint(
+                  [inlineStyle?.underlineColorTint, this.declaredTextStyle.underlineColorTint],
+                  implicitColorPaint.tint,
+                );
             const blTint = hasExplicitBlColor
               ? firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
-              : firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              : firstTint(
+                  [inlineStyle?.breaklineColorTint, this.declaredTextStyle.breaklineColorTint],
+                  implicitColorPaint.tint,
+                );
             const ulOverprint = hasExplicitUlColor
               ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
-              : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+              : (firstDefinedBoolean([
+                  inlineStyle?.underlineColorOverprint,
+                  this.declaredTextStyle.underlineColorOverprint,
+                ]) ?? implicitColorPaint.overprint);
             const blOverprint = hasExplicitBlColor
               ? firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint])
-              : firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+              : (firstDefinedBoolean([
+                  inlineStyle?.breaklineColorOverprint,
+                  this.declaredTextStyle.breaklineColorOverprint,
+                ]) ?? implicitColorPaint.overprint);
             const ulOn = (inlineStyle?.underline ?? eff.underline!) === true;
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
 
@@ -6343,24 +6361,42 @@ export class TextFrameEngine {
             const inlineStyle = part.inlineStyles?.[i];
             const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
             const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
-            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
-            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
+            const implicitColorPaint = resolveTextRunPaint(
+              inlineStyle,
+              this.declaredTextStyle,
+              this.inheritStyle ?? {},
+              "color",
+            );
+            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, this.declaredTextStyle.underlineColor, eff.underlineColor);
+            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, this.declaredTextStyle.breaklineColor, eff.breaklineColor);
             const hasExplicitUlColor = explicitUlColor !== '';
             const hasExplicitBlColor = explicitBlColor !== '';
-            const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
-            const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const ulColorName = hasExplicitUlColor ? explicitUlColor : implicitColorPaint.name;
+            const blColorName = hasExplicitBlColor ? explicitBlColor : implicitColorPaint.name;
             const ulTint = hasExplicitUlColor
               ? firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
-              : firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              : firstTint(
+                  [inlineStyle?.underlineColorTint, this.declaredTextStyle.underlineColorTint],
+                  implicitColorPaint.tint,
+                );
             const blTint = hasExplicitBlColor
               ? firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
-              : firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              : firstTint(
+                  [inlineStyle?.breaklineColorTint, this.declaredTextStyle.breaklineColorTint],
+                  implicitColorPaint.tint,
+                );
             const ulOverprint = hasExplicitUlColor
               ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
-              : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+              : (firstDefinedBoolean([
+                  inlineStyle?.underlineColorOverprint,
+                  this.declaredTextStyle.underlineColorOverprint,
+                ]) ?? implicitColorPaint.overprint);
             const blOverprint = hasExplicitBlColor
               ? firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint])
-              : firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+              : (firstDefinedBoolean([
+                  inlineStyle?.breaklineColorOverprint,
+                  this.declaredTextStyle.breaklineColorOverprint,
+                ]) ?? implicitColorPaint.overprint);
             // underline은 조합 마커로 강제 활성 — breakline만 런 설정 폴백.
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
             const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
@@ -7667,6 +7703,17 @@ export class TextFrameEngine {
   /** `\n`으로 분리된 라인 원본 (라인 × 인라인 런 배열) */
   public get contents(): TextInlineData[][] {
     return this._contents;
+  }
+
+  /**
+   * 선언(비상속) 텍스트 스타일을 반환한다. 상속 레이어와 분리된 원본
+   * 레이어가 필요한 색상 결합 해석용 소비자에게 제공한다.
+   *
+   * @returns 주입된 텍스트 스타일
+   * @throws 없음
+   */
+  public get declaredTextStyle(): TextStyle {
+    return this._textStyle;
   }
 
   /** 텍스트 스타일 */

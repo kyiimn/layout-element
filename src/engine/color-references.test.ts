@@ -1100,3 +1100,35 @@ describe("inkManager deterministic collision merge (WU-12-16)", () => {
     expect(mergedReverse.inkManager?.inks?.["SpotC"]?.solidity).toBe(0.2);
   });
 });
+
+describe("color-references prototype-key defense (WU-13-09)", () => {
+  it("skips forbidden ink keys during remap and treats prototype color names as absent own properties", () => {
+    const doc = makeDoc();
+    doc.inkManager = {
+      inks: JSON.parse(
+        '{"__proto__":{"solidity":0.5},"constructor":{"solidity":0.4},"prototype":{"solidity":0.3},"SpotA":{"solidity":0.2}}',
+      ) as Record<string, { solidity: number }>,
+    };
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "SpotB");
+    const inks = replaced.inkManager?.inks ?? {};
+    expect(Object.getPrototypeOf(inks)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(inks, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(inks, "constructor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(inks, "prototype")).toBe(false);
+    expect(inks.SpotB?.solidity).toBe(0.2);
+
+    const protoNameDoc = makeDoc();
+    protoNameDoc.colors = {
+      ...protoNameDoc.colors,
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      },
+    };
+    const renamed = replaceColorInDocumentData(protoNameDoc, "SpotA", "toString");
+    expect(renamed.textStyle.color).toBe("toString");
+    expect(Object.prototype.hasOwnProperty.call(renamed.colors ?? {}, "toString")).toBe(false);
+  });
+});

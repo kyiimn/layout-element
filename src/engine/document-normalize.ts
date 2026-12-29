@@ -47,7 +47,7 @@ import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 const logger = createLogger("DocumentNormalize");
 
 const MAX_AREA_PERCENT_UNLIMITED = 100;
-const FORBIDDEN_INK_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
  * 명명 스타일 레지스트리 입력을 정규화한다 (omit-when-empty + name 중복 치유).

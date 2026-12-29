@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { FrameData } from "@/types";
-import { mergeFrameLayoutFromMaster } from "./master-ops";
+import type { DocumentData, FrameData } from "@/types";
+import {
+  buildMasterEditViewData,
+  mergeFrameLayoutFromMaster,
+  mergeMasterCanvasData,
+} from "./master-ops";
 
 const frame = (overrides: Partial<FrameData> = {}): FrameData => ({
   type: "frame",
@@ -54,5 +58,82 @@ describe("mergeFrameLayoutFromMaster spot paint sync (WU-11-02)", () => {
     expect("backgroundTint" in merged).toBe(false);
     expect("backgroundOverprint" in merged).toBe(false);
     expect("lineStyle" in merged).toBe(false);
+  });
+});
+
+describe("master canvas merge preserves document ink model (WU-13-08)", () => {
+  const makeDoc = (): DocumentData => ({
+    id: "doc-master-ink",
+    width: 210,
+    height: 297,
+    columns: 1,
+    gap: 0,
+    paragraphStyle: {},
+    textStyle: {},
+    pages: [{
+      id: "p1",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      children: [],
+    }],
+    stories: [{ id: "story-1", content: "body" }],
+    masters: [{
+      id: "m1",
+      prefix: "A",
+      name: "Master",
+      pages: [{
+        id: "slot-0",
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [],
+      }],
+    }],
+    inkManager: { inks: { SpotA: { solidity: 0.2 } } },
+    mixedInkGroups: [{
+      id: "g1",
+      name: "Group 1",
+      inks: [{ name: "SpotA", type: "spot", initialPct: 100, repeat: 1, incrementPct: 0 }],
+    }],
+  });
+
+  it("persists edited inkManager and mixedInkGroups while preserving pages/stories", () => {
+    const doc = makeDoc();
+    const view = buildMasterEditViewData(doc, "m1");
+    expect(view).not.toBeNull();
+    expect(view!.inkManager).toEqual(doc.inkManager);
+    expect(view!.mixedInkGroups).toEqual(doc.mixedInkGroups);
+    const edited: DocumentData = {
+      ...view!,
+      inkManager: { inks: { SpotB: { solidity: 0.8 } } },
+      mixedInkGroups: [{
+        id: "g2",
+        name: "Group 2",
+        inks: [{ name: "SpotB", type: "spot", initialPct: 50, repeat: 2, incrementPct: 10 }],
+      }],
+    };
+    const merged = mergeMasterCanvasData(doc, "m1", edited);
+    expect(merged.inkManager).toEqual(edited.inkManager);
+    expect(merged.mixedInkGroups).toEqual(edited.mixedInkGroups);
+    expect(merged.pages).toEqual(doc.pages);
+    expect(merged.stories).toEqual(doc.stories);
+  });
+
+  it("drops inkManager and mixedInkGroups when removed in the master canvas view", () => {
+    const doc = makeDoc();
+    const view = buildMasterEditViewData(doc, "m1")!;
+    const edited: DocumentData = { ...view };
+    delete edited.inkManager;
+    delete edited.mixedInkGroups;
+    const merged = mergeMasterCanvasData(doc, "m1", edited);
+    expect("inkManager" in merged).toBe(false);
+    expect("mixedInkGroups" in merged).toBe(false);
   });
 });
