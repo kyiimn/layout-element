@@ -602,14 +602,21 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       },
     });
 
-    expect(engine.getCSSColor("mixedFromTint")).toBe(
-      rgbToHex(
-        blendSubtractiveInksToRgb([
-          { rgb: { r: 255, g: 0, b: 0 }, tintPct: 20 },
-          { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
-        ]),
-      ),
+    const expectedHex = rgbToHex(
+      blendSubtractiveInksToRgb([
+        { rgb: { r: 255, g: 0, b: 0 }, tintPct: 20 },
+        { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
+      ]),
     );
+    const fallbackHex = rgbToHex(
+      blendSubtractiveInksToRgb([
+        { rgb: { r: 0, g: 0, b: 0 }, tintPct: 20 },
+        { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
+      ]),
+    );
+    expect(engine.getCSSColor("mixedFromTint")).toBe(expectedHex);
+    expect(engine.get("mixedFromTint")).toEqual({ c: 51, m: 51, y: 51, k: 0 });
+    expect(engine.getCSSColor("mixedFromTint")).not.toBe(fallbackHex);
     const spec = engine.getPrintColorSpec("mixedFromTint");
     expect(spec.kind).toBe("devicen");
     if (spec.kind === "devicen") {
@@ -634,7 +641,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     );
   });
 
-  it("rejects process base swatches referenced as spot mixed-ink components", () => {
+  it("rejects process base swatches and nested mixed-ink targets in cmyk, rgb, and print spec", () => {
     const engine = ColorRegistryEngineImpl.create();
     engine.init({
       ProcessBase: {
@@ -644,6 +651,10 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
         cmyk: { c: 255, m: 0, y: 0, k: 0 },
       },
       ProcessTint: { kind: "tint", parentName: "ProcessBase", tint: 50 },
+      NestedInk: {
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "process", tint: 100 }],
+      },
       MixedProcessBase: {
         kind: "mixed-ink",
         components: [{ name: "ProcessBase", type: "spot", tint: 100 }],
@@ -652,19 +663,127 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
         kind: "mixed-ink",
         components: [{ name: "ProcessTint", type: "spot", tint: 80 }],
       },
+      MixedNestedInk: {
+        kind: "mixed-ink",
+        components: [{ name: "NestedInk", type: "spot", tint: 60 }],
+      },
     });
 
-    for (const [name, expectedTint] of [["MixedProcessBase", 100], ["MixedProcessTint", 80]] as const) {
+    for (const [name, expectedTint] of [
+      ["MixedProcessBase", 100],
+      ["MixedProcessTint", 80],
+      ["MixedNestedInk", 60],
+    ] as const) {
+      const expectedK = Math.round((255 * expectedTint) / 100);
+      expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: expectedK });
+      expect(engine.getCSSColor(name)).toBe(
+        rgbToHex(
+          blendSubtractiveInksToRgb([
+            { rgb: { r: 0, g: 0, b: 0 }, tintPct: expectedTint },
+          ]),
+        ),
+      );
       const spec = engine.getPrintColorSpec(name);
       expect(spec.kind).toBe("devicen");
       if (spec.kind === "devicen") {
         const colorant = spec.colorants[0];
         expect(colorant).toEqual({
-          name: name === "MixedProcessBase" ? "ProcessBase" : "ProcessTint",
+          name:
+            name === "MixedProcessBase"
+              ? "ProcessBase"
+              : name === "MixedProcessTint"
+                ? "ProcessTint"
+                : "NestedInk",
           type: "spot",
           tint: expectedTint,
         });
       }
+    }
+  });
+
+  it("rejects registration swatches as mixed-ink spot targets", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      RegistrationCustom: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "All",
+        systemRole: "registration",
+        solidity: 0.75,
+      },
+      MixedRegistration: {
+        kind: "mixed-ink",
+        components: [{ name: "[Registration]", type: "spot", tint: 40 }],
+      },
+      MixedCustomRegistration: {
+        kind: "mixed-ink",
+        components: [{ name: "RegistrationCustom", type: "spot", tint: 25 }],
+      },
+    });
+
+    expect(engine.getPrintColorSpec("MixedRegistration")).toEqual({
+      kind: "devicen",
+      colorants: [{ name: "[Registration]", type: "spot", tint: 40 }],
+    });
+    expect(engine.get("MixedRegistration")).toEqual({ c: 0, m: 0, y: 0, k: 102 });
+    expect(engine.getCSSColor("MixedRegistration")).toBe(
+      rgbToHex(
+        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 40 }]),
+      ),
+    );
+    expect(engine.getPrintColorSpec("MixedCustomRegistration")).toEqual({
+      kind: "devicen",
+      colorants: [{ name: "RegistrationCustom", type: "spot", tint: 25 }],
+    });
+  });
+
+  it("skips [Paper] and [None] mixed-ink spot components consistently", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      MixedPaper: {
+        kind: "mixed-ink",
+        components: [{ name: "[Paper]", type: "spot", tint: 100 }],
+      },
+      MixedNone: {
+        kind: "mixed-ink",
+        components: [{ name: "[None]", type: "spot", tint: 100 }],
+      },
+      MixedPaperProcess: {
+        kind: "mixed-ink",
+        components: [
+          { name: "[Paper]", type: "spot", tint: 80 },
+          { name: "Cyan", type: "process", tint: 50 },
+        ],
+      },
+      MixedNoneProcess: {
+        kind: "mixed-ink",
+        components: [
+          { name: "[None]", type: "spot", tint: 30 },
+          { name: "Cyan", type: "process", tint: 50 },
+        ],
+      },
+    });
+
+    for (const name of ["MixedPaper", "MixedNone"] as const) {
+      expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+      expect(engine.getCSSColor(name)).toBe("#FFFFFF");
+      expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
+    }
+    for (const name of ["MixedPaperProcess", "MixedNoneProcess"] as const) {
+      expect(engine.get(name)).toEqual({ c: 128, m: 0, y: 0, k: 0 });
+      expect(engine.getCSSColor(name)).toBe(
+        rgbToHex(
+          blendSubtractiveInksToRgb([
+            { rgb: { r: 0, g: 255, b: 255 }, tintPct: 50 },
+          ]),
+        ),
+      );
+      expect(engine.getPrintColorSpec(name)).toEqual({
+        kind: "devicen",
+        colorants: [{ name: "Cyan", type: "process", tint: 50 }],
+      });
     }
   });
 });

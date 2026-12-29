@@ -441,9 +441,20 @@ export class ColorResolver {
         }
         continue;
       }
+      if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
+        continue;
+      }
+      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
+      if (!resolved) {
+        result = combineCmykSubtractive(
+          result,
+          scaleCmykRounded(this._defaultColor, compTint),
+        );
+        continue;
+      }
       result = combineCmykSubtractive(
         result,
-        this._resolveCmyk(comp.name, compTint, new Set(visited)),
+        scaleCmykRounded(resolved.base.cmyk, compTint * resolved.tintFactor),
       );
     }
     return result;
@@ -496,25 +507,31 @@ export class ColorResolver {
     }
 
     const factor = localTint / 100;
-    const inks = entry.components.map((comp) => {
+    const inks: Array<{ rgb: { r: number; g: number; b: number }; tintPct: number }> = [];
+    for (const comp of entry.components) {
       if (comp.type === "process") {
-        return {
+        inks.push({
           rgb: PROCESS_COLORANT_RGB[comp.name] ?? { r: 0, g: 0, b: 0 },
           tintPct: normalizeTint(comp.tint) * factor,
-        };
+        });
+        continue;
+      }
+      if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
+        continue;
       }
       const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
       if (!resolved) {
-        return {
+        inks.push({
           rgb: cmykToRgb(this._defaultColor),
           tintPct: normalizeTint(comp.tint) * factor,
-        };
+        });
+        continue;
       }
-      return {
+      inks.push({
         rgb: this._resolveBaseRgb(resolved.baseName, resolved.base),
         tintPct: normalizeTint(comp.tint) * factor * resolved.tintFactor,
-      };
-    });
+      });
+    }
     return blendSubtractiveInksToRgb(inks);
   }
 
@@ -684,7 +701,9 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
     if (entry.kind === "base") {
-      if (entry.colorType !== "spot") return undefined;
+      if (entry.colorType !== "spot" || entry.systemRole === "registration") {
+        return undefined;
+      }
       return { base: entry, baseName: name, tintFactor: 1 };
     }
     if (entry.kind !== "tint" || visited.has(name)) return undefined;
@@ -718,20 +737,30 @@ export class ColorResolver {
       tint: number;
       alternate?: SpotAlternateSpec;
       solidity?: number;
-    }> = swatch.components.map((comp) => {
+    }> = [];
+    for (const comp of swatch.components) {
+      if (
+        comp.type === "spot" &&
+        (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER)
+      ) {
+        continue;
+      }
       const resolved = comp.type === "spot"
         ? this._resolveSpotBaseAndTint(comp.name)
         : undefined;
       const base = resolved?.base;
       const resolvedName = comp.type === "spot" ? (base?.spotName ?? comp.name) : comp.name;
-      return {
+      colorants.push({
         name: resolvedName,
         type: comp.type,
         tint: normalizeTint(comp.tint) * tintFactor * (resolved?.tintFactor ?? 1),
         ...(base !== undefined ? { alternate: buildAlternateSpec(base) } : {}),
         ...(base?.solidity !== undefined ? { solidity: base.solidity } : {}),
-      };
-    });
+      });
+    }
+    if (colorants.length === 0) {
+      return { kind: "none" };
+    }
 
     let overprintMode: 0 | 1 | undefined;
     if (options.overprint === true) {
