@@ -59,9 +59,16 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
       lab: { l: 50, a: 20, b: 30 },
       spotName: 'PANTONE 185 C',
     } as unknown as ColorSwatchEntry;
-    expect(() => sanitizeSwatchForSerialization(nullCmykBase)).not.toThrow();
-    const sanitizedNull = sanitizeSwatchForSerialization(nullCmykBase) as Record<string, unknown>;
-    expect('cmyk' in sanitizedNull).toBe(false);
+    expect(() => sanitizeSwatchForSerialization(nullCmykBase)).toThrow(RangeError);
+    const omittedCmykLab = {
+      kind: 'base',
+      colorType: 'spot',
+      colorModel: 'lab',
+      lab: { l: 50, a: 20, b: 30 },
+      spotName: 'PANTONE 185 C',
+    } as unknown as ColorSwatchEntry;
+    const sanitizedOmitted = sanitizeSwatchForSerialization(omittedCmykLab) as Record<string, unknown>;
+    expect('cmyk' in sanitizedOmitted).toBe(false);
   });
 
   it('normalizes and rejects empty, whitespace, and reserved spot names consistently (P1-H2, P1-M2)', () => {
@@ -196,7 +203,6 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
       kind: 'base',
       colorType: 'spot',
       colorModel: 'lab',
-      cmyk: null,
       lab: { l: 50, a: 20, b: 30 },
       spotName: 'LabSpot',
     } as unknown as ColorSwatchEntry);
@@ -307,5 +313,74 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
       },
     });
     expect(() => resolver.getCSSColor('BadLab')).not.toThrow();
+  });
+
+  it('guards _resolveBasePrintSpec, blocks default in mixed-ink, and validates base cmyk in sanitize (WU-P18-02)', () => {
+    const resolver = new ColorResolver();
+    resolver.init({
+      BadProcess: {
+        kind: 'base',
+        colorType: 'process',
+        colorModel: 'cmyk',
+        cmyk: { c: Number.NaN, m: 0, y: 0, k: 0 },
+      },
+      default: {
+        kind: 'base',
+        colorType: 'spot',
+        colorModel: 'cmyk',
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: 'DefaultSpot',
+      },
+    });
+    expect(resolver.getPrintColorSpec('BadProcess')).toEqual({
+      kind: 'process',
+      cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    });
+    expect(
+      isValidMixedInkSpotComponent(
+        {
+          default: {
+            kind: 'base',
+            colorType: 'spot',
+            colorModel: 'cmyk',
+            cmyk: { c: 0, m: 255, y: 0, k: 0 },
+            spotName: 'DefaultSpot',
+          },
+        },
+        'default',
+      ),
+    ).toBe(false);
+
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: 'base',
+        colorType: 'process',
+        colorModel: 'cmyk',
+        cmyk: null as unknown as { c: number; m: number; y: number; k: number },
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: 'base',
+        colorType: 'spot',
+        colorModel: 'lab',
+        lab: { l: 50, a: 20, b: -10 },
+      } as unknown as Parameters<typeof sanitizeSwatchForSerialization>[0]),
+    ).not.toThrow();
+  });
+
+  it('drops mixedInkGroups referencing missing spots when colors is empty (WU-P18-03 / W3-M3)', () => {
+    const doc = normalizeDocumentData({
+      pages: [],
+      colors: {},
+      mixedInkGroups: [
+        {
+          id: 'g1',
+          name: 'G',
+          inks: [{ name: 'MissingSpot', type: 'spot', initialPct: 10, repeat: 0, incrementPct: 0 }],
+        },
+      ],
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
+    expect(doc.mixedInkGroups).toBeUndefined();
   });
 });

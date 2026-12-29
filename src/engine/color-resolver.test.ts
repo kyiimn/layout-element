@@ -1221,4 +1221,47 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     });
     expect(engine.getPrintColorSpec("MixedOnlyProto")).toEqual({ kind: "none" });
   });
+
+  it("handles malformed mixed-ink components safely without throwing (WU-P18-01 / W3-H1)", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotA",
+      },
+      BadArray: {
+        kind: "mixed-ink",
+        components: undefined as unknown as [],
+      },
+      NullEntry: {
+        kind: "mixed-ink",
+        components: [
+          null as unknown as { name: string; type: "spot"; tint: number },
+          { name: "SpotA", type: "spot", tint: 50 },
+        ],
+      },
+    });
+    expect(() => engine.get("BadArray")).not.toThrow();
+    expect(() => engine.getCSSColor("BadArray")).not.toThrow();
+    expect(engine.getPrintColorSpec("BadArray")).toEqual({ kind: "none" });
+    expect(engine.isSpot("BadArray")).toBe(false);
+
+    expect(() => engine.get("NullEntry")).not.toThrow();
+    expect(() => engine.getCSSColor("NullEntry")).not.toThrow();
+    expect(engine.getPrintColorSpec("NullEntry")).toEqual({
+      kind: "devicen",
+      colorants: [
+        {
+          name: "SpotA",
+          type: "spot",
+          tint: 50,
+          alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        },
+      ],
+    });
+    expect(engine.isSpot("NullEntry")).toBe(true);
+  });
 });

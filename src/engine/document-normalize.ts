@@ -1042,7 +1042,7 @@ const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
 
 const normalizeMixedInkGroups = (
   raw: unknown,
-  colors?: CMYKColorSet,
+  colors: CMYKColorSet = {},
 ): MixedInkGroupDef[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const result: MixedInkGroupDef[] = [];
@@ -1086,7 +1086,7 @@ const normalizeMixedInkGroups = (
         }
         const inkKey = `${ink.type}:${ink.name}`;
         if (seenInkKeys.has(inkKey)) return false;
-        if (ink.type === "spot" && colors !== undefined) {
+        if (ink.type === "spot") {
           if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
           const target = colors[ink.name];
           const resolvedName = (
@@ -1253,7 +1253,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
-  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors);
+  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors ?? {});
   const normalizedInkManager = normalizeInkManager(raw.inkManager);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {

@@ -256,6 +256,7 @@ export const isValidMixedInkSpotComponent = (
     componentName.trim().length === 0 ||
     componentName !== componentName.trim() ||
     FORBIDDEN_SWATCH_KEYS.has(componentName) ||
+    componentName === "default" ||
     SYSTEM_SWATCH_NAMES.has(componentName)
   ) {
     return false;
@@ -323,6 +324,12 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
 
   const rawRecord = entry as unknown as Record<string, unknown>;
+  if (entry.cmyk !== undefined && !hasValidCmyk(entry.cmyk)) {
+    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values");
+  }
+  if (entry.colorModel !== "lab" && entry.cmyk === undefined) {
+    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values");
+  }
   const validCmyk = hasValidCmyk(entry.cmyk);
 
   const normalizedBase: Record<string, unknown> = {};
@@ -336,13 +343,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       continue;
     }
     if (key === "cmyk") {
-      if (entry.cmyk !== null && typeof entry.cmyk === "object") {
-        if (!hasValidCmyk(entry.cmyk)) {
-          const rawCmyk = entry.cmyk as Partial<CMYKColor>;
-          throw new RangeError(
-            `sanitizeSwatchForSerialization requires finite Base CMYK channels, got (${String(rawCmyk.c)}, ${String(rawCmyk.m)}, ${String(rawCmyk.y)}, ${String(rawCmyk.k)})`,
-          );
-        }
+      if (validCmyk) {
         normalizedBase.cmyk = {
           c: entry.cmyk.c,
           m: entry.cmyk.m,
@@ -684,7 +685,9 @@ export class ColorResolver {
     > = [];
     const indexByKey = new Map<string, number>();
 
+    if (!Array.isArray(entry.components)) return ordered;
     for (const comp of entry.components) {
+      if (typeof comp !== "object" || comp === null) continue;
       const compTint = normalizeTint(comp.tint) * factor;
       if (comp.type === "process") {
         if (!Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)) continue;
@@ -918,14 +921,15 @@ export class ColorResolver {
     }
     if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
     if (swatch.systemRole === "none" || name === SYSTEM_SWATCH_NONE) return { kind: "none" };
+    const safeCmyk = hasValidCmyk(swatch.cmyk) ? swatch.cmyk : this._defaultColor;
     if (swatch.systemRole === "black" || name === SYSTEM_SWATCH_BLACK) {
-      return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+      return this._resolveProcessSpec(safeCmyk, effectiveTint, options);
     }
 
     if (swatch.colorType === "spot") {
       const normalizedSpotName = normalizeSpotColorantName(swatch.spotName ?? name);
       if (normalizedSpotName === null) {
-        return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+        return this._resolveProcessSpec(safeCmyk, effectiveTint, options);
       }
       return {
         kind: "spot",
@@ -941,7 +945,7 @@ export class ColorResolver {
       };
     }
 
-    return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+    return this._resolveProcessSpec(safeCmyk, effectiveTint, options);
   }
 
   /**
@@ -1051,7 +1055,9 @@ export class ColorResolver {
         name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
       });
     };
+    if (!Array.isArray(swatch.components)) return { kind: "none" };
     for (const comp of swatch.components) {
+      if (typeof comp !== "object" || comp === null) continue;
       const tint = normalizeTint(comp.tint) * tintFactor;
       if (comp.type === "spot") {
         const resolved = this._resolveSpotBaseAndTint(comp.name);
@@ -1129,8 +1135,11 @@ export class ColorResolver {
     if (entry.kind === "tint") {
       return this._isSpotInternal(entry.parentName, visited);
     }
+    if (!Array.isArray(entry.components)) return false;
     return entry.components.some(
       (comp) =>
+        typeof comp === "object" &&
+        comp !== null &&
         comp.type === "spot" &&
         isValidMixedInkSpotComponent(this._colorSet, comp.name),
     );
