@@ -129,4 +129,30 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
     expect(doc.mixedInkGroups?.[0]?.inks).toHaveLength(1);
     expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe('Cyan');
   });
+
+  it('filters duplicate group.id, padded ink.name, and ramps > 100% (WU-P15.1-01 / P15-L2)', () => {
+    const doc = normalizeDocumentData({
+      mixedInkGroups: [
+        {
+          id: 'dup',
+          name: 'First',
+          inks: [
+            { name: 'Cyan', type: 'process', initialPct: 10, repeat: 2, incrementPct: 20 },
+            { name: ' PANTONE 185 C ', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
+            { name: 'SpotOver', type: 'spot', initialPct: 60, repeat: 3, incrementPct: 20 },
+          ],
+        },
+        {
+          id: 'dup',
+          name: 'Second',
+          inks: [{ name: 'Magenta', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 }],
+        },
+      ],
+    } as Parameters<typeof normalizeDocumentData>[0]);
+
+    expect(doc.mixedInkGroups).toHaveLength(1);
+    expect(doc.mixedInkGroups?.[0]?.name).toBe('First');
+    expect(doc.mixedInkGroups?.[0]?.inks).toHaveLength(1);
+    expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe('Cyan');
+  });
 });

@@ -1032,11 +1032,14 @@ const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
 const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const result: MixedInkGroupDef[] = [];
+  const seenIds = new Set<string>();
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
     if (
       typeof candidate.id !== "string" || candidate.id.trim().length === 0 ||
+      candidate.id !== candidate.id.trim() ||
+      seenIds.has(candidate.id) ||
       typeof candidate.name !== "string" || candidate.name.trim().length === 0 ||
       !Array.isArray(candidate.inks)
     ) {
@@ -1047,6 +1050,7 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
         typeof ink === "object" && ink !== null &&
         typeof ink.name === "string" &&
         ink.name.trim().length > 0 &&
+        ink.name === ink.name.trim() &&
         !FORBIDDEN_INK_KEYS.has(ink.name) &&
         (ink.type === "process" || ink.type === "spot") &&
         (ink.type !== "process" || VALID_PROCESS_INK_NAMES.has(ink.name)) &&
@@ -1055,9 +1059,11 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
         typeof ink.repeat === "number" &&
         Number.isInteger(ink.repeat) && ink.repeat >= 0 && ink.repeat <= 100 &&
         typeof ink.incrementPct === "number" &&
-        Number.isFinite(ink.incrementPct) && ink.incrementPct >= 0 && ink.incrementPct <= 100,
+        Number.isFinite(ink.incrementPct) && ink.incrementPct >= 0 && ink.incrementPct <= 100 &&
+        ink.initialPct + ink.repeat * ink.incrementPct <= 100,
     );
     if (inks.length === 0) continue;
+    seenIds.add(candidate.id);
     result.push({
       id: candidate.id,
       name: candidate.name,
