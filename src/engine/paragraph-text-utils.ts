@@ -118,6 +118,35 @@ export function firstNonEmpty(...values: (string | undefined)[]): string {
 }
 
 /**
+ * 선택적 숫자 필드 체인의 첫 유효값을 반환한다.
+ *
+ * @param values - 우선순위 순 숫자/undefined 목록
+ * @param fallback - 모두 미지정일 때 기본값
+ * @returns 첫 유효 숫자 또는 기본값
+ * @throws 없음
+ */
+export function firstFinite(values: (number | undefined)[], fallback: number): number {
+  for (const value of values) {
+    if (value !== undefined && Number.isFinite(value)) return value;
+  }
+  return fallback;
+}
+
+/**
+ * 선택적 불리언 필드 체인의 첫 유효값을 반환한다.
+ *
+ * @param values - 우선순위 순 boolean/undefined 목록
+ * @returns 첫 유효 불리언 또는 undefined
+ * @throws 없음
+ */
+export function firstDefinedBoolean(values: (boolean | undefined)[]): boolean | undefined {
+  for (const value of values) {
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+/**
  * 두 스타일 객체가 얕은 필드 단위로 동일한지 비교한다.
  *
  * `TextFrameEngine.set data`의 재주입 게이트가 `extractData` 왕복에서

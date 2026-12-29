@@ -159,7 +159,7 @@ import {
   createNoParentError,
 } from "./types";
 import { _LRU } from "./lru-engine";
-import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
+import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
 import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
@@ -3228,22 +3228,25 @@ export class TextFrameEngine {
 
             // 색상 폴백 체인: 런 장식색상 → 문단 장식색상 → 런 글자색상 → 문단 글자색상.
             // DEFAULT_TEXT_STYLE이 ''이므로 ?? 대신 빈 문자열을 건너뛴다.
-            const ulColorName = firstNonEmpty(
-              inlineStyle?.underlineColor,
-              eff.underlineColor,
-              inlineStyle?.color,
-              eff.color,
-            );
-            const blColorName = firstNonEmpty(
-              inlineStyle?.breaklineColor,
-              eff.breaklineColor,
-              inlineStyle?.color,
-              eff.color,
-            );
-            const ulTint = inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
-            const blTint = inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
-            const ulOverprint = inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
-            const blOverprint = inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
+            // 명시적 장식 색상이 있으면 본문 colorTint/colorOverprint 폴백을 차단한다.
+            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
+            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
+            const hasExplicitUlColor = explicitUlColor !== '';
+            const hasExplicitBlColor = explicitBlColor !== '';
+            const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const ulTint = hasExplicitUlColor
+              ? firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
+              : firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+            const blTint = hasExplicitBlColor
+              ? firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
+              : firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+            const ulOverprint = hasExplicitUlColor
+              ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
+              : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+            const blOverprint = hasExplicitBlColor
+              ? firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint])
+              : firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
             const ulOn = (inlineStyle?.underline ?? eff.underline!) === true;
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
 
@@ -5600,10 +5603,13 @@ export class TextFrameEngine {
     const lmfs = lineMaxFontSize ?? fs;
     const fontName = this._charFontName(inlineStyle) ?? "";
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
     const outlineColorName = ol > 0
-      ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
+      ? (explicitOutlineColor !== '' ? explicitOutlineColor : (inlineStyle?.color ?? this.effectiveTextStyle.color!))
       : '';
-    const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+    const outlineTint = explicitOutlineColor !== ''
+      ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
+      : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
     return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}`;
   }
 
@@ -5625,8 +5631,9 @@ export class TextFrameEngine {
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
     const outlineColorName = ol > 0
-      ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
+      ? (explicitOutlineColor !== '' ? explicitOutlineColor : (inlineStyle?.color ?? this.effectiveTextStyle.color!))
       : '';
     const cacheKey = this._charStyleKey(char, inlineStyle, lineMaxFontSize);
     const cached = this._charOuterStyleCache.get(cacheKey);
@@ -5646,7 +5653,9 @@ export class TextFrameEngine {
 
     if (ol > 0) {
       const colorRegistry = this._resources.colorRegistry;
-      const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+      const outlineTint = explicitOutlineColor !== ''
+        ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
+        : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
       const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
@@ -5812,8 +5821,13 @@ export class TextFrameEngine {
 
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
     if (ol > 0) {
-      const outlineColorName = inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!;
-      const outlineTint = inlineStyle?.outlineColorTint ?? this.effectiveTextStyle.outlineColorTint ?? inlineStyle?.colorTint ?? this.effectiveTextStyle.colorTint ?? 100;
+      const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
+      const outlineColorName = explicitOutlineColor !== ''
+        ? explicitOutlineColor
+        : (inlineStyle?.color ?? this.effectiveTextStyle.color!);
+      const outlineTint = explicitOutlineColor !== ''
+        ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
+        : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
       const outlineCssColor = outlineColorName !== '' ? this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
@@ -6344,12 +6358,24 @@ export class TextFrameEngine {
             const inlineStyle = part.inlineStyles?.[i];
             const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
             const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
-            const ulColorName = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color);
-            const blColorName = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color);
-            const ulTint = inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
-            const blTint = inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100;
-            const ulOverprint = inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
-            const blOverprint = inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint;
+            const explicitUlColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
+            const explicitBlColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
+            const hasExplicitUlColor = explicitUlColor !== '';
+            const hasExplicitBlColor = explicitBlColor !== '';
+            const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
+            const ulTint = hasExplicitUlColor
+              ? firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
+              : firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+            const blTint = hasExplicitBlColor
+              ? firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
+              : firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+            const ulOverprint = hasExplicitUlColor
+              ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
+              : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
+            const blOverprint = hasExplicitBlColor
+              ? firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint])
+              : firstDefinedBoolean([inlineStyle?.breaklineColorOverprint, eff.breaklineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
             // underline은 조합 마커로 강제 활성 — breakline만 런 설정 폴백.
             const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
             const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);

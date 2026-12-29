@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { CMYKColorSet, MixedInkColorSwatch, BaseColorSwatch, TintColorSwatch } from "@/types";
+import type {
+  CMYKColorSet,
+  ColorSwatchEntry,
+  MixedInkColorSwatch,
+  BaseColorSwatch,
+  TintColorSwatch,
+} from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
   labD50ToSrgb,
+  rgbToHex,
 } from "./color-conversion";
 
 const colorSet: CMYKColorSet = {
@@ -189,6 +196,7 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
       tint: 60,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
 
     expect(engine.getPrintColorSpec("spotLab", { tint: 50 })).toEqual({
@@ -432,5 +440,142 @@ describe("ColorResolver.isSpot recursive tint chains", () => {
     expect(engine.isSpot("ProcessTint2")).toBe(false);
     expect(engine.isSpot("RegistrationTint")).toBe(false);
     expect(engine.isSpot("CycleA")).toBe(false);
+  });
+});
+
+describe("ColorResolver recursive tint resolution (WU-P8-02)", () => {
+  it("resolves chained tints, mixed-ink tints, and cycles in get and getCSSColor", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      SpotBase: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      Tint50: { kind: "tint", parentName: "SpotBase", tint: 50 },
+      Tint50Of50: { kind: "tint", parentName: "Tint50", tint: 50 },
+      TintOfPaper: { kind: "tint", parentName: "[Paper]", tint: 50 },
+      TintOfNone: { kind: "tint", parentName: "[None]", tint: 50 },
+      MixedBase: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 100 },
+          { name: "SpotBase", type: "spot", tint: 100 },
+        ],
+      },
+      TintMixed: { kind: "tint", parentName: "MixedBase", tint: 50 },
+      CycleA: { kind: "tint", parentName: "CycleB", tint: 50 },
+      CycleB: { kind: "tint", parentName: "CycleA", tint: 50 },
+    });
+
+    expect(engine.get("Tint50Of50")).toEqual({ c: 0, m: 64, y: 64, k: 0 });
+    expect(engine.getCSSColor("Tint50Of50")).toBe("#FFBFBF");
+    expect(engine.get("TintOfPaper")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+    expect(engine.get("TintOfNone")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+
+    expect(engine.get("TintMixed")).toEqual({ c: 128, m: 128, y: 128, k: 0 });
+    const expectedMixedRgb = blendSubtractiveInksToRgb([
+      { rgb: { r: 0, g: 255, b: 255 }, tintPct: 50 },
+      { rgb: { r: 255, g: 0, b: 0 }, tintPct: 50 },
+    ]);
+    expect(engine.getCSSColor("TintMixed")).toBe(rgbToHex(expectedMixedRgb));
+
+    expect(engine.get("CycleA")).toEqual({ c: 0, m: 0, y: 0, k: 64 });
+    expect(engine.getCSSColor("CycleA")).toBe(rgbToHex(applyTintToRgb({ r: 0, g: 0, b: 0 }, 25)));
+  });
+});
+
+describe("ColorResolver system swatch fallback for explicit undefined entries (WU-P8-05)", () => {
+  it("falls back to built-in system swatches when colorSet shadows them with undefined", async () => {
+    const colors = {
+      "[Black]": undefined as unknown as ColorSwatchEntry,
+      "[Registration]": undefined as unknown as ColorSwatchEntry,
+    };
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init(colors);
+    const browser = ColorRegistry.getInstance();
+    await browser.init(colors);
+
+    expect(engine.get("[Black]")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    expect(engine.getPrintColorSpec("[Registration]")).toEqual({
+      kind: "registration",
+      tint: 100,
+    });
+    expect(engine.getCSSColor("[Black]")).toBe("#000000");
+    expect(engine.getPrintColorSpec("[Registration]")).toEqual(
+      browser.getPrintColorSpec("[Registration]"),
+    );
+  });
+});
+
+describe("ColorResolver mixed ink spot component recursion (WU-P8-06)", () => {
+  it("preserves base spot metadata and accumulated tint for tint-chain components", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "PANTONE 185 C",
+        solidity: 0.9,
+      },
+      Tint50OfSpot: { kind: "tint", parentName: "SpotRed", tint: 50 },
+      MixedWithTintSpot: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Tint50OfSpot", type: "spot", tint: 80 },
+          { name: "Black", type: "process", tint: 20 },
+        ],
+      },
+      MixedWithTintChainCycle: {
+        kind: "mixed-ink",
+        components: [{ name: "CycleTint", type: "spot", tint: 50 }],
+      },
+      CycleTintA: { kind: "tint", parentName: "CycleTintB", tint: 50 },
+      CycleTintB: { kind: "tint", parentName: "CycleTintA", tint: 50 },
+    });
+
+    const spec = engine.getPrintColorSpec("MixedWithTintSpot");
+    expect(spec.kind).toBe("devicen");
+    if (spec.kind === "devicen") {
+      expect(spec.colorants[0]).toEqual({
+        name: "PANTONE 185 C",
+        type: "spot",
+        tint: 40,
+        alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+        solidity: 0.9,
+      });
+      expect(spec.colorants[1]).toEqual({ name: "Black", type: "process", tint: 20 });
+    }
+
+    const cycleSpec = engine.getPrintColorSpec("MixedWithTintChainCycle");
+    expect(cycleSpec.kind).toBe("devicen");
+    if (cycleSpec.kind === "devicen") {
+      expect(cycleSpec.colorants[0]).toEqual({ name: "CycleTint", type: "spot", tint: 50 });
+    }
+  });
+});
+
+describe("ColorResolver spot PrintColorSpec overprintMode (WU-P8-09)", () => {
+  it("emits the ink manager defaultOverprintMode for overprinted spots", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init(colorSet);
+    const spec = engine.getPrintColorSpec("spotRed", {
+      overprint: true,
+      inkManager: { defaultOverprintMode: 0 },
+    });
+    expect(spec.kind).toBe("spot");
+    if (spec.kind === "spot") {
+      expect(spec.overprint).toBe(true);
+      expect(spec.overprintMode).toBe(0);
+    }
+    const knockout = engine.getPrintColorSpec("spotRed", { overprint: false });
+    expect(knockout.kind).toBe("spot");
+    if (knockout.kind === "spot") {
+      expect(knockout.overprint).toBe(false);
+      expect("overprintMode" in knockout).toBe(false);
+    }
   });
 });

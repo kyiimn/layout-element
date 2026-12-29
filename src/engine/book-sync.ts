@@ -351,7 +351,10 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
     ...Object.entries(colors ?? {})
-      .filter(([, value]) => value !== undefined && normalizeSwatchEntry(value).kind === "base")
+      .filter(([name, value]) =>
+        !INVALID_ALIAS_TARGETS.has(name)
+        && value !== undefined
+        && normalizeSwatchEntry(value).kind === "base")
       .map(([name]) => name),
   ]);
 
@@ -387,14 +390,22 @@ const planInkManager = (
       changed = false;
       for (const entry of Object.values(mergedInks)) {
         const aliasTo = entry.aliasTo;
-        if (
-          typeof aliasTo === "string"
-          && aliasTo !== ""
-          && !validColorNames.has(aliasTo)
-          && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
-        ) {
-          delete entry.aliasTo;
-          changed = true;
+        if (typeof aliasTo === "string" && aliasTo !== "") {
+          if (INVALID_ALIAS_TARGETS.has(aliasTo)) {
+            delete entry.aliasTo;
+            changed = true;
+            continue;
+          }
+          // mergedInks 키 허용은 외부 배치 별색(placedSpotInks)의 inkManager.inks
+          // 엔트리를 alias 대상으로 보존하기 위한 것이다. 시스템/PDF 예약명은
+          // 위에서 무조건 제거한다.
+          if (
+            !validColorNames.has(aliasTo)
+            && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
+          ) {
+            delete entry.aliasTo;
+            changed = true;
+          }
         }
       }
       if (pruneEmptyInkEntries(mergedInks)) {

@@ -35,7 +35,7 @@ import type {
   TextInlineData,
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
-import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
+import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
@@ -69,34 +69,6 @@ const resolvePrintColorSpec = (
     ? colorRegistry.getPrintColorSpec(name, options)
     : undefined;
 
-/**
- * 선택적 숫자 필드 체인의 첫 유효값을 반환한다.
- *
- * @param values - 우선순위 순 숫자/undefined 목록
- * @param fallback - 모두 미지정일 때 기본값
- * @returns 첫 유효 숫자 또는 기본값
- * @throws 없음
- */
-const firstFinite = (values: (number | undefined)[], fallback: number): number => {
-  for (const value of values) {
-    if (value !== undefined && Number.isFinite(value)) return value;
-  }
-  return fallback;
-};
-
-/**
- * 선택적 불리언 필드 체인의 첫 유효값을 반환한다.
- *
- * @param values - 우선순위 순 boolean/undefined 목록
- * @returns 첫 유효 불리언 또는 undefined
- * @throws 없음
- */
-const firstDefinedBoolean = (values: (boolean | undefined)[]): boolean | undefined => {
-  for (const value of values) {
-    if (value !== undefined) return value;
-  }
-  return undefined;
-};
 /** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
 const OVERFLOW_EPSILON_MM = 1e-6;
 /** 회전 각도 0 판정 허용 오차 (deg). */
@@ -195,10 +167,16 @@ export function buildTextFramePrintPostData(
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
-        const mOutlineColorName = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor, mColorName);
+        const mExplicitOutlineColor = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor);
+        const mHasExplicitOutlineColor = mExplicitOutlineColor !== '';
+        const mOutlineColorName = mHasExplicitOutlineColor ? mExplicitOutlineColor : mColorName;
         const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : FALLBACK_BLACK_CMYK;
-        const mOutlineTint = firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
-        const mOutlineOverprint = firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+        const mOutlineTint = mHasExplicitOutlineColor
+          ? firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint], 100)
+          : firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
+        const mOutlineOverprint = mHasExplicitOutlineColor
+          ? firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint])
+          : firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
         const mOutlineColorSpec = resolvePrintColorSpec(colorRegistry, mOutlineColorName, {
           tint: mOutlineTint,
           ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
@@ -316,22 +294,27 @@ export function buildTextFramePrintPostData(
             ?? textStyle?.outline
             ?? inheritStyle?.outline
             ?? DEFAULT_OUTLINE;
-          const outlineColorName = firstNonEmpty(
+          const explicitOutlineColor = firstNonEmpty(
             inlineStyle?.outlineColor,
             textStyle?.outlineColor,
             inheritStyle?.outlineColor,
-            colorName,
           );
+          const hasExplicitOutlineColor = explicitOutlineColor !== '';
+          const outlineColorName = hasExplicitOutlineColor ? explicitOutlineColor : colorName;
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
             : FALLBACK_BLACK_CMYK;
-          const outlineTint = firstFinite(
-            [inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint],
-            100,
-          );
-          const outlineOverprint = firstDefinedBoolean(
-            [inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint],
-          );
+          const outlineTint = hasExplicitOutlineColor
+            ? firstFinite([inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint], 100)
+            : firstFinite(
+              [inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint],
+              100,
+            );
+          const outlineOverprint = hasExplicitOutlineColor
+            ? firstDefinedBoolean([inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint])
+            : firstDefinedBoolean(
+              [inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint],
+            );
           const outlineColorSpec = resolvePrintColorSpec(colorRegistry, outlineColorName, {
             tint: outlineTint,
             ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),
@@ -577,10 +560,16 @@ export function buildFootnotePrintParts(args: {
           isTextOrLine: true,
           ...(inkManager !== undefined ? { inkManager } : {}),
         });
-        const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
+        const explicitFnOutlineColor = firstNonEmpty(ist?.outlineColor);
+        const hasExplicitFnOutlineColor = explicitFnOutlineColor !== '';
+        const chOlColorName = hasExplicitFnOutlineColor ? explicitFnOutlineColor : chColName;
         const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
-        const chOlTint = firstFinite([ist?.outlineColorTint, ist?.colorTint, defaultFnTint], 100);
-        const chOlOverprint = firstDefinedBoolean([ist?.outlineColorOverprint, ist?.colorOverprint, defaultFnOverprint]);
+        const chOlTint = hasExplicitFnOutlineColor
+          ? firstFinite([ist?.outlineColorTint], 100)
+          : firstFinite([ist?.outlineColorTint, ist?.colorTint, defaultFnTint], 100);
+        const chOlOverprint = hasExplicitFnOutlineColor
+          ? firstDefinedBoolean([ist?.outlineColorOverprint])
+          : firstDefinedBoolean([ist?.outlineColorOverprint, ist?.colorOverprint, defaultFnOverprint]);
         const chOlColorSpec = resolvePrintColorSpec(colorRegistry, chOlColorName, {
           tint: chOlTint,
           ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),

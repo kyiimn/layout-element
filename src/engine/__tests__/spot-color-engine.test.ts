@@ -145,6 +145,7 @@ describe("spot color engine wiring", () => {
       tint: 60,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
     expect(charB?.colorSpec).toEqual({
       kind: "spot",
@@ -391,6 +392,7 @@ describe("spot color engine wiring", () => {
       tint: 50,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
     expect(bgPost?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",
@@ -404,6 +406,7 @@ describe("spot color engine wiring", () => {
       inkType: "transparent",
       solidity: 0.65,
       overprint: true,
+      overprintMode: 1,
     });
 
     expect(framePrint(docEngine, "f-none")?.backgroundColorSpec).toEqual<PrintColorSpec>({
@@ -416,6 +419,7 @@ describe("spot color engine wiring", () => {
       tint: 70,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
 
     const textPost = framePrint(docEngine, "tf-1");
@@ -446,6 +450,7 @@ describe("spot color engine wiring", () => {
       inkType: "transparent",
       solidity: 0.65,
       overprint: true,
+      overprintMode: 1,
     });
     expect(textPost?.decorations?.[0]?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",
@@ -459,6 +464,7 @@ describe("spot color engine wiring", () => {
       inkType: "transparent",
       solidity: 0.65,
       overprint: true,
+      overprintMode: 1,
     });
     expect(textPost?.columnRules?.[0]?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",
@@ -466,6 +472,7 @@ describe("spot color engine wiring", () => {
       tint: 65,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
 
     const pagePost = docEngine.pageEngines[0]?.printPostData ?? [];
@@ -476,6 +483,7 @@ describe("spot color engine wiring", () => {
       tint: 35,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
     expect(tablePost?.borderEdges?.find((e) => e.direction === "vertical")?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",
@@ -489,6 +497,7 @@ describe("spot color engine wiring", () => {
       inkType: "transparent",
       solidity: 0.65,
       overprint: true,
+      overprintMode: 1,
     });
 
     const tdPost = pagePost.find((item) => item.data.type === "td");
@@ -498,6 +507,7 @@ describe("spot color engine wiring", () => {
       tint: 55,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
     expect(tdPost?.diagonals?.[0]?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",
@@ -511,6 +521,7 @@ describe("spot color engine wiring", () => {
       inkType: "transparent",
       solidity: 0.65,
       overprint: true,
+      overprintMode: 1,
     });
 
     const imagePost = pagePost.find((item) => item.data.type === "image");
@@ -520,6 +531,7 @@ describe("spot color engine wiring", () => {
       tint: 40,
       alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
       overprint: true,
+      overprintMode: 1,
     });
     expect(imagePost?.placedSpotInks?.[0]?.spotName).toBe("PANTONE 185 C");
     expect(imagePost?.data.type === "image" && imagePost.data.colorizeColor).toBe("SpotA");
@@ -1083,6 +1095,143 @@ describe("spot color engine wiring", () => {
     const cell = table.children?.[0]?.children?.[0];
     expect(cell?.backgroundOverprint).toBe(false);
     expect(cell?.diagonalOverprint).toBe(false);
+  });
+});
+
+describe("text decoration and outline color isolation (WU-P8-08)", () => {
+  it("does not leak body tint/overprint to explicit outline/underline colors and restores effective outlineColor", async () => {
+    const colors: CMYKColorSet = {
+      ...baseColors(),
+      SpotGold: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 30, y: 80, k: 0 },
+        spotName: "PANTONE 871 C",
+      },
+    };
+    const doc = makeDoc(
+      [
+        {
+          type: "frame",
+          id: "f-explicit",
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: 80,
+          height: 40,
+          children: {
+            type: "text-frame",
+            id: "tf-explicit",
+            content: "A",
+            column: [80],
+            gap: [],
+            textStyle: {
+              color: "SpotA",
+              colorTint: 30,
+              colorOverprint: true,
+              underline: true,
+              underlineColor: "SpotGold",
+              outline: 0.2,
+              outlineColor: "SpotGold",
+            },
+          },
+        },
+        {
+          type: "frame",
+          id: "f-inherit",
+          position: "absolute",
+          left: 0,
+          top: 50,
+          width: 80,
+          height: 40,
+          children: {
+            type: "text-frame",
+            id: "tf-inherit",
+            content: "B",
+            column: [80],
+            gap: [],
+            textStyle: {
+              color: "SpotA",
+              colorTint: 30,
+              colorOverprint: true,
+              underline: true,
+              outline: 0.2,
+            },
+          },
+        },
+      ],
+      { colors },
+    );
+    const docEngine = await buildDocument(doc);
+
+    const explicitPost = framePrint(docEngine, "tf-explicit");
+    const explicitChar = explicitPost?.chars?.find((c) => c.char === "A");
+    const goldSpec: PrintColorSpec = {
+      kind: "spot",
+      spotName: "PANTONE 871 C",
+      tint: 100,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 30, y: 80, k: 0 } },
+    };
+    expect(explicitChar?.outlineColorSpec).toEqual(goldSpec);
+    expect(explicitChar?.outlineColorSpec && "overprint" in explicitChar.outlineColorSpec).toBe(false);
+    expect(explicitPost?.decorations?.[0]?.colorSpec).toEqual(goldSpec);
+    expect(
+      explicitPost?.decorations?.[0]?.colorSpec &&
+        "overprint" in explicitPost.decorations[0].colorSpec,
+    ).toBe(false);
+
+    const inheritPost = framePrint(docEngine, "tf-inherit");
+    const inheritChar = inheritPost?.chars?.find((c) => c.char === "B");
+    const inheritedSpec: PrintColorSpec = {
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      tint: 30,
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
+      overprint: true,
+      overprintMode: 1,
+    };
+    expect(inheritChar?.outlineColorSpec).toEqual(inheritedSpec);
+    expect(inheritPost?.decorations?.[0]?.colorSpec).toEqual(inheritedSpec);
+
+    const tfEngine = docEngine.pageEngines[0]
+      ?.collectVisibleTextFrameEngines()
+      .find((engine) => engine.data.id === "tf-explicit");
+    if (!tfEngine) throw new Error("tf-explicit engine missing");
+    const cssRegistry = ColorRegistryEngineImpl.create();
+    cssRegistry.init(colors);
+    const expectedStroke = `0.8mm ${cssRegistry.getCSSColor("SpotGold", 100)}`;
+    expect(tfEngine.genCharStyle("A").webkitTextStroke).toBe(expectedStroke);
+    expect(tfEngine.genCharStyleFlat("A").webkitTextStroke).toBe(expectedStroke);
+  });
+});
+
+describe("image colorizeColor empty guard (WU-P8-09)", () => {
+  it("does not resolve a colorizeColorSpec for an empty colorizeColor", async () => {
+    const doc = makeDoc([
+      {
+        type: "frame",
+        id: "f-empty-colorize",
+        position: "absolute",
+        left: 0,
+        top: 0,
+        width: 40,
+        height: 30,
+        children: {
+          type: "image",
+          id: "img-empty-colorize",
+          dpi: 300,
+          url: "empty.png",
+          colorizeColor: "",
+        },
+      },
+    ]);
+    const docEngine = await buildDocument(doc);
+    const imagePost = docEngine.pageEngines[0]?.printPostData.find(
+      (item) => item.data.type === "image" && item.data.id === "img-empty-colorize",
+    );
+    expect(imagePost?.colorizeColorSpec).toBeUndefined();
+    expect(imagePost?.data.type === "image" && imagePost.data.colorizeColor).toBe("");
   });
 });
 

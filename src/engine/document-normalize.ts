@@ -41,6 +41,7 @@ import {
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import { sanitizeSwatchForSerialization } from "./color-resolver";
+import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 const logger = createLogger("DocumentNormalize");
 
@@ -501,7 +502,7 @@ const cleanStyleColorDefaults = <T extends object>(
     if (!(field in record)) continue;
     const value = record[field];
     // overprint: false는 [Black] 100% 자동 오버프린트 차단 및 상위 true 상속 해제(녹아웃)이므로 보존한다.
-    if (value === undefined) delete ensure()[field];
+    if (typeof value !== "boolean") delete ensure()[field];
   }
   return next ? (next as T) : style;
 };
@@ -573,7 +574,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   if (columnRule) {
     const record = columnRule as unknown as Record<string, unknown>;
     const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "overprint" in record && record.overprint === undefined;
+    const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
       if (changedTint) delete nextRule.tint;
@@ -672,7 +673,7 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
     const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
       const record = face as unknown as Record<string, unknown>;
       const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
-      const changedOverprint = "overprint" in record && record.overprint === undefined;
+      const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
       if (!changedTint && !changedOverprint) return face;
       const out = { ...record };
       if (changedTint) delete out.tint;
@@ -740,7 +741,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
   if (frame.lineStyle) {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
     const changedTint = "strokeTint" in ls && (ls.strokeTint === undefined || ls.strokeTint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "strokeOverprint" in ls && ls.strokeOverprint === undefined;
+    const changedOverprint = "strokeOverprint" in ls && typeof ls.strokeOverprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextLs = { ...ls };
       if (changedTint) delete nextLs.strokeTint;
@@ -841,7 +842,7 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
     const changedTint = "tint" in r && (r.tint === undefined || r.tint === COLOR_TINT_DEFAULT);
-    const changedOverprint = "overprint" in r && r.overprint === undefined;
+    const changedOverprint = "overprint" in r && typeof r.overprint !== "boolean";
     if (!changedTint && !changedOverprint) continue;
     const nextRule = { ...r };
     if (changedTint) delete nextRule.tint;
@@ -1012,14 +1013,25 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, value] of Object.entries(candidate.inks)) {
       if (typeof value !== "object" || value === null) continue;
+      const aliasTo =
+        typeof value.aliasTo === "string"
+        && value.aliasTo !== ""
+        && value.aliasTo !== key
+        && !INVALID_ALIAS_TARGETS.has(value.aliasTo)
+          ? value.aliasTo
+          : undefined;
       const override: import("@/types").SpotInkOverride = {
         ...(value.convertToProcess !== undefined && { convertToProcess: value.convertToProcess }),
-        ...(value.aliasTo !== undefined && { aliasTo: value.aliasTo }),
+        ...(aliasTo !== undefined && { aliasTo }),
         ...(value.printingOrder !== undefined && { printingOrder: value.printingOrder }),
         ...(value.inkType !== undefined && { inkType: value.inkType }),
         ...(value.solidity !== undefined && { solidity: value.solidity }),
       };
       if (Object.keys(override).length > 0) inks[key] = override;
+    }
+    breakInkAliasCycles(inks);
+    for (const [inkKey, override] of Object.entries(inks)) {
+      if (Object.keys(override).length === 0) delete inks[inkKey];
     }
     if (Object.keys(inks).length > 0) out.inks = inks;
   }

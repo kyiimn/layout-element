@@ -3442,6 +3442,10 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
+    const explicitUnderlineColor = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor);
+    const explicitBreaklineColor = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor);
+    const hasExplicitUnderlineColor = explicitUnderlineColor !== '';
+    const hasExplicitBreaklineColor = explicitBreaklineColor !== '';
     const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; colorTint: number; colorOverprint?: boolean; y: number }> = [
       {
         kind: 'underline',
@@ -3449,19 +3453,29 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         // 항상 그린다 — canvas 경로 getCompositionMarkerRects의 강제 활성과 동일
         // 표면 무관 계약 (§6.2). 런 장식 경로(기본 false)는 런 설정을 따른다.
         on: forceUnderline || (inlineStyle?.underline ?? eff.underline) === true,
-        // 엔진 _computeDecorations와 동일 폴백 체인 (런 장식색상 → 문단 장식색상 →
-        // 런 글자색상 → 문단 글자색상). firstNonEmpty 단일 소스 — ''도 "값 없음"으로 skip.
-        colorName: firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color),
-        colorTint: inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100,
-        colorOverprint: inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint,
+        colorName: hasExplicitUnderlineColor
+          ? explicitUnderlineColor
+          : firstNonEmpty(inlineStyle?.color, eff.color),
+        colorTint: hasExplicitUnderlineColor
+          ? (inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? 100)
+          : (inlineStyle?.underlineColorTint ?? eff.underlineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100),
+        colorOverprint: hasExplicitUnderlineColor
+          ? (inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint)
+          : (inlineStyle?.underlineColorOverprint ?? eff.underlineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint),
         y: lineMaxFontSize - thickness,
       },
       {
         kind: 'breakline',
         on: (inlineStyle?.breakline ?? eff.breakline) === true,
-        colorName: firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color),
-        colorTint: inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100,
-        colorOverprint: inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint,
+        colorName: hasExplicitBreaklineColor
+          ? explicitBreaklineColor
+          : firstNonEmpty(inlineStyle?.color, eff.color),
+        colorTint: hasExplicitBreaklineColor
+          ? (inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? 100)
+          : (inlineStyle?.breaklineColorTint ?? eff.breaklineColorTint ?? inlineStyle?.colorTint ?? eff.colorTint ?? 100),
+        colorOverprint: hasExplicitBreaklineColor
+          ? (inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint)
+          : (inlineStyle?.breaklineColorOverprint ?? eff.breaklineColorOverprint ?? inlineStyle?.colorOverprint ?? eff.colorOverprint),
         y: lineMaxFontSize / 2 - thickness / 2,
       },
     ];

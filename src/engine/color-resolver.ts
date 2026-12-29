@@ -341,13 +341,15 @@ export class ColorResolver {
    */
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
     if (Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
-      const cached = this._normalizedCache.get(name);
-      if (cached !== undefined) return cached;
       const raw = this._colorSet[name];
-      if (raw === undefined) return undefined;
-      const normalized = normalizeSwatchEntry(raw);
-      this._normalizedCache.set(name, normalized);
-      return normalized;
+      if (raw !== undefined) {
+        const cached = this._normalizedCache.get(name);
+        if (cached !== undefined) return cached;
+        const normalized = normalizeSwatchEntry(raw);
+        this._normalizedCache.set(name, normalized);
+        return normalized;
+      }
+      // raw === undefined이면 시스템 스와치 폴백으로 자연스럽게 이어진다.
     }
     if (SYSTEM_SWATCH_NAMES.has(name)) {
       const cached = this._normalizedCache.get(name);
@@ -426,24 +428,42 @@ export class ColorResolver {
     if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
       return { c: 0, m: 0, y: 0, k: 0 };
     }
-    const entry = this._resolveEntry(name);
-    if (!entry) return { ...this._defaultColor };
+    return this._resolveCmyk(name, 100, new Set());
+  }
 
+  /**
+   * 이름의 CMYK를 누적 Tint와 함께 재귀 해석한다.
+   *
+   * @param name - 스와치 이름
+   * @param scaleTint - 상위 Tint에서 누적된 0–100 스케일
+   * @param visited - 순환 방어용 방문 집합
+   * @returns 스케일링된 CMYK (0–255 정수)
+   * @throws 없음
+   */
+  private _resolveCmyk(name: string, scaleTint: number, visited: Set<string>): CMYKColor {
+    if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
+      return { c: 0, m: 0, y: 0, k: 0 };
+    }
+    if (visited.has(name)) {
+      return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
+    }
+    visited.add(name);
+    const entry = this._resolveEntry(name);
+    if (!entry) {
+      return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
+    }
     if (entry.kind === "base") {
-      return { ...entry.cmyk };
+      return scaleCmykRounded(entry.cmyk, normalizeTint(scaleTint));
     }
     if (entry.kind === "tint") {
-      const parent = this._resolveBase(entry.parentName);
-      if (!parent) return scaleCmykRounded(this._defaultColor, normalizeTint(entry.tint));
-      if (entry.parentName === SYSTEM_SWATCH_NONE || entry.parentName === SYSTEM_SWATCH_PAPER) {
-        return { c: 0, m: 0, y: 0, k: 0 };
-      }
-      return scaleCmykRounded(parent.cmyk, normalizeTint(entry.tint));
+      const nextTint = (normalizeTint(entry.tint) * normalizeTint(scaleTint)) / 100;
+      return this._resolveCmyk(entry.parentName, nextTint, visited);
     }
 
+    const factor = normalizeTint(scaleTint) / 100;
     let result: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
     for (const comp of entry.components) {
-      const compTint = normalizeTint(comp.tint);
+      const compTint = normalizeTint(comp.tint) * factor;
       if (comp.type === "process") {
         const primary = PROCESS_COLORANT_CMYK[comp.name];
         if (primary) {
@@ -451,9 +471,10 @@ export class ColorResolver {
         }
         continue;
       }
-      const base = this._resolveBase(comp.name);
-      if (!base) continue;
-      result = combineCmykSubtractive(result, scaleCmykRounded(base.cmyk, compTint));
+      result = combineCmykSubtractive(
+        result,
+        this._resolveCmyk(comp.name, compTint, new Set(visited)),
+      );
     }
     return result;
   }
@@ -471,25 +492,37 @@ export class ColorResolver {
     if (name === SYSTEM_SWATCH_NONE) return "transparent";
     if (name === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
 
-    const localTint = normalizeTint(tint);
+    return rgbToHex(this._resolveRgb(name, normalizeTint(tint), new Set()));
+  }
+
+  /**
+   * 이름의 화면 RGB를 누적 Tint와 함께 재귀 해석한다.
+   *
+   * @param name - 스와치 이름
+   * @param localTint - 누적된 로컬 Tint (0–100)
+   * @param visited - 순환 방어용 방문 집합
+   * @returns 대표 RGB
+   * @throws 없음
+   */
+  private _resolveRgb(
+    name: string,
+    localTint: number,
+    visited: Set<string>,
+  ): { r: number; g: number; b: number } {
+    if (visited.has(name)) {
+      return applyTintToRgb(cmykToRgb(this._defaultColor), localTint);
+    }
+    visited.add(name);
     const entry = this._resolveEntry(name);
     if (!entry) {
-      return rgbToHex(applyTintToRgb(cmykToRgb(this._defaultColor), localTint));
+      return applyTintToRgb(cmykToRgb(this._defaultColor), localTint);
     }
-
     if (entry.kind === "base") {
-      const rgb = this._resolveBaseRgb(name, entry);
-      return rgbToHex(applyTintToRgb(rgb, localTint));
+      return applyTintToRgb(this._resolveBaseRgb(name, entry), localTint);
     }
-
     if (entry.kind === "tint") {
       const effectiveTint = (normalizeTint(entry.tint) * localTint) / 100;
-      const parent = this._resolveBase(entry.parentName);
-      if (!parent) {
-        return rgbToHex(applyTintToRgb(cmykToRgb(this._defaultColor), effectiveTint));
-      }
-      const rgb = this._resolveBaseRgb(entry.parentName, parent);
-      return rgbToHex(applyTintToRgb(rgb, effectiveTint));
+      return this._resolveRgb(entry.parentName, effectiveTint, visited);
     }
 
     const factor = localTint / 100;
@@ -497,7 +530,7 @@ export class ColorResolver {
       rgb: this._componentRgb(comp.name, comp.type),
       tintPct: normalizeTint(comp.tint) * factor,
     }));
-    return rgbToHex(blendSubtractiveInksToRgb(inks));
+    return blendSubtractiveInksToRgb(inks);
   }
 
   /**
@@ -600,6 +633,9 @@ export class ColorResolver {
         ...(swatch.inkType !== undefined ? { inkType: swatch.inkType } : {}),
         ...(swatch.solidity !== undefined ? { solidity: swatch.solidity } : {}),
         ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+        ...(options.overprint === true
+          ? { overprintMode: options.inkManager?.defaultOverprintMode ?? 1 }
+          : {}),
       };
     }
 
@@ -646,6 +682,34 @@ export class ColorResolver {
   }
 
   /**
+   * 별색 성분 이름의 Base 스와치와 누적 Tint 계수를 재귀 해석한다.
+   *
+   * Mixed Ink 성분이 Tint 체인을 참조할 때 최종 Base의 메타데이터와
+   * 체인 Tint 곱을 보존하기 위한 헬퍼다. 순환 체인은 undefined로 종료한다.
+   *
+   * @param name - 별색 Base 또는 Tint 스와치 이름
+   * @param visited - 순환 방어용 방문 집합
+   * @returns Base 스와치와 누적 Tint 계수(0–1) 또는 undefined
+   * @throws 없음
+   */
+  private _resolveSpotBaseAndTint(
+    name: string,
+    visited: Set<string> = new Set(),
+  ): { base: BaseColorSwatch; tintFactor: number } | undefined {
+    const entry = this._resolveEntry(name);
+    if (!entry) return undefined;
+    if (entry.kind === "base") return { base: entry, tintFactor: 1 };
+    if (entry.kind !== "tint" || visited.has(name)) return undefined;
+    visited.add(name);
+    const parent = this._resolveSpotBaseAndTint(entry.parentName, visited);
+    if (!parent) return undefined;
+    return {
+      base: parent.base,
+      tintFactor: parent.tintFactor * (normalizeTint(entry.tint) / 100),
+    };
+  }
+
+  /**
    * Mixed Ink 스와치의 PrintColorSpec을 만든다.
    *
    * @param swatch - MixedInkColorSwatch
@@ -666,12 +730,15 @@ export class ColorResolver {
       alternate?: SpotAlternateSpec;
       solidity?: number;
     }> = swatch.components.map((comp) => {
-      const base = comp.type === "spot" ? this._resolveBase(comp.name) : undefined;
+      const resolved = comp.type === "spot"
+        ? this._resolveSpotBaseAndTint(comp.name)
+        : undefined;
+      const base = resolved?.base;
       const resolvedName = comp.type === "spot" ? (base?.spotName ?? comp.name) : comp.name;
       return {
         name: resolvedName,
         type: comp.type,
-        tint: normalizeTint(comp.tint) * tintFactor,
+        tint: normalizeTint(comp.tint) * tintFactor * (resolved?.tintFactor ?? 1),
         ...(base !== undefined ? { alternate: buildAlternateSpec(base) } : {}),
         ...(base?.solidity !== undefined ? { solidity: base.solidity } : {}),
       };

@@ -31,11 +31,17 @@ const resolveOutlineOverprintActive = (
 ): boolean => {
   const outlineEm = inlineStyle?.outline ?? effective?.outline ?? 0;
   if (outlineEm <= 0) return false;
-  const outlineOverprint =
-    inlineStyle?.outlineColorOverprint ??
-    effective?.outlineColorOverprint ??
-    inlineStyle?.colorOverprint ??
-    effective?.colorOverprint;
+  const hasExplicitOutlineColor =
+    (inlineStyle?.outlineColor !== undefined && inlineStyle.outlineColor !== '')
+    || (effective?.outlineColor !== undefined && effective.outlineColor !== '');
+  const outlineOverprint = hasExplicitOutlineColor
+    ? (inlineStyle?.outlineColorOverprint ?? effective?.outlineColorOverprint)
+    : (
+      inlineStyle?.outlineColorOverprint
+      ?? effective?.outlineColorOverprint
+      ?? inlineStyle?.colorOverprint
+      ?? effective?.colorOverprint
+    );
   return outlineOverprint === true;
 };
 
@@ -837,8 +843,20 @@ export class LayoutColumnElement extends HTMLElement {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
       const outlineEm = inlineStyle.outline ?? effective?.outline ?? 0;
       if (outlineEm > 0) {
-        const outlineColorName = inlineStyle.outlineColor ?? inlineStyle.color ?? effective?.outlineColor ?? effective?.color ?? '';
-        const outlineTint = inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? inlineStyle.colorTint ?? effective?.colorTint;
+        const explicitOutlineColor =
+          (inlineStyle.outlineColor !== undefined && inlineStyle.outlineColor !== ''
+            ? inlineStyle.outlineColor
+            : undefined)
+          ?? (effective?.outlineColor !== undefined && effective.outlineColor !== ''
+            ? effective.outlineColor
+            : undefined);
+        const hasExplicitOutlineColor = explicitOutlineColor !== undefined;
+        const outlineColorName = hasExplicitOutlineColor
+          ? explicitOutlineColor
+          : (inlineStyle.color ?? effective?.color ?? '');
+        const outlineTint = hasExplicitOutlineColor
+          ? (inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? 100)
+          : (inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? inlineStyle.colorTint ?? effective?.colorTint);
         const outlineCssColor = outlineColorName !== ''
           ? ColorRegistry.getInstance().getCSSColor(outlineColorName, outlineTint)
           : '';

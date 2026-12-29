@@ -800,4 +800,57 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(synced.inkManager?.inks?.SpotX?.aliasTo).toBe('ProcessBlue');
     expect(synced.inkManager?.inks?.SpotY?.aliasTo).toBe('Cyan');
   });
+
+  it('removes reserved aliasTo targets even when merged inks contain the same key', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      inkManager: {
+        inks: {
+          All: { solidity: 0.5 },
+          SpotB: { aliasTo: 'All', solidity: 0.7 },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      inkManager: undefined,
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    expect(synced.inkManager?.inks?.SpotB).toEqual({ solidity: 0.7 });
+    expect(synced.inkManager?.inks?.All).toEqual({ solidity: 0.5 });
+  });
+
+  it('excludes PDF reserved names from valid color alias targets even when defined in colors', () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      colors: {
+        ...sourceDoc().colors,
+        All: {
+          kind: 'base',
+          colorType: 'spot',
+          colorModel: 'cmyk',
+          cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        },
+        None: {
+          kind: 'base',
+          colorType: 'spot',
+          colorModel: 'cmyk',
+          cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        },
+      },
+      inkManager: {
+        inks: {
+          SpotX: { aliasTo: 'All', solidity: 0.6 },
+          SpotY: { aliasTo: 'None', solidity: 0.4 },
+        },
+      },
+    };
+    const { document: synced } = synchronizeBookDocument(
+      source,
+      { ...targetDoc(), inkManager: undefined },
+      {},
+    );
+    expect(synced.inkManager?.inks?.SpotX).toEqual({ solidity: 0.6 });
+    expect(synced.inkManager?.inks?.SpotY).toEqual({ solidity: 0.4 });
+  });
 });

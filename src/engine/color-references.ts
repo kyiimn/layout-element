@@ -31,6 +31,7 @@ import type {
 } from "@/types";
 import {
   PDF_PROCESS_COLORANT_NAMES,
+  PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
@@ -43,6 +44,7 @@ const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlin
 const NON_SPOT_INK_KEYS: ReadonlySet<string> = new Set<string>([
   ...SYSTEM_SWATCH_NAMES,
   ...PDF_PROCESS_COLORANT_NAMES,
+  ...PDF_RESERVED_SPOT_NAMES,
 ]);
 
 /**
@@ -76,7 +78,9 @@ const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
  * @throws 없음
  */
 const isProtectedSwatchName = (name: string): boolean =>
-  SYSTEM_SWATCH_NAMES.has(name) || PDF_PROCESS_COLORANT_NAMES.has(name);
+  SYSTEM_SWATCH_NAMES.has(name)
+  || PDF_PROCESS_COLORANT_NAMES.has(name)
+  || PDF_RESERVED_SPOT_NAMES.has(name);
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
 type NameMapper = (name: string) => string;
@@ -612,6 +616,83 @@ const cleanupMixedInksAfterReplacement = (
       degenerateKeys.has(name) ? targetName : name;
     visitDocumentColorSlots(doc, degenerateMapper);
   }
+
+  if (targetIsProcess) {
+    cleanupMixedInkGroupsAfterReplacement(doc, targetName);
+  }
+};
+
+/**
+ * 프로세스 스와치 치환 후 Mixed Ink Group의 `type: "spot"` 잔류를 정리한다.
+ *
+ * - PDF 프로세스 원색(`Cyan`/`Magenta`/`Yellow`/`Black`)으로 치환된 spot 잉크는
+ *   `type: "process"`로 재분류하고 동일 이름 중복을 병합한다.
+ * - 일반 복합 CMYK 프로세스 스와치로 치환된 spot 잉크는 그룹에서 제거한다.
+ * - 정리 결과 유효한 spot 잉크가 하나도 남지 않은 그룹은 제거한다.
+ *
+ * @param doc - 변이 대상 문서 사본
+ * @param targetName - 프로세스 치환 대상 색상 이름
+ * @returns 없음 (제자리 변이)
+ * @throws 없음
+ */
+const cleanupMixedInkGroupsAfterReplacement = (
+  doc: DocumentData,
+  targetName: string,
+): void => {
+  const groups = doc.mixedInkGroups;
+  if (!groups || groups.length === 0) return;
+
+  const nextGroups: typeof groups = [];
+  let changed = false;
+  for (const group of groups) {
+    let groupChanged = false;
+    const nextInks: typeof group.inks = [];
+    const processByName = new Map<string, (typeof group.inks)[number]>();
+    for (const ink of group.inks) {
+      if (ink.type === "process") {
+        const existing = processByName.get(ink.name);
+        if (!existing) processByName.set(ink.name, ink);
+        nextInks.push(ink);
+        continue;
+      }
+      if (ink.name !== targetName) {
+        nextInks.push(ink);
+        continue;
+      }
+      groupChanged = true;
+      if (PDF_PROCESS_COLORANT_NAMES.has(ink.name)) {
+        if (processByName.has(ink.name)) continue;
+        const converted = { ...ink, type: "process" as const };
+        processByName.set(converted.name, converted);
+        nextInks.push(converted);
+      }
+      // Composite CMYK process swatches cannot remain as spot inks in a group.
+    }
+    if (groupChanged) {
+      changed = true;
+      // Merge duplicate process entries introduced by spot → process conversion.
+      const deduped: typeof group.inks = [];
+      const seenProcess = new Set<string>();
+      for (const ink of nextInks) {
+        if (ink.type === "process") {
+          if (seenProcess.has(ink.name)) continue;
+          seenProcess.add(ink.name);
+        }
+        deduped.push(ink);
+      }
+      const hasSpot = deduped.some((ink) => ink.type === "spot");
+      if (!hasSpot) continue;
+      group.inks = deduped;
+    }
+    nextGroups.push(group);
+  }
+
+  if (!changed) return;
+  if (nextGroups.length === 0) {
+    delete doc.mixedInkGroups;
+  } else {
+    doc.mixedInkGroups = nextGroups;
+  }
 };
 
 /**
@@ -629,6 +710,7 @@ const collectAffectedMixedInkKeys = (
   const affected = new Set<string>();
   if (!doc.colors) return affected;
   for (const [key, entry] of Object.entries(doc.colors)) {
+    if (entry === undefined) continue;
     const normalized = normalizeSwatchEntry(entry);
     if (normalized.kind !== "mixed-ink") continue;
     if (normalized.components.some((comp) => comp.type === "spot" && sourceNames.has(comp.name))) {
@@ -879,6 +961,7 @@ export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): 
   const refs = new Set<string>();
   if (!set) return refs;
   for (const entry of Object.values(set)) {
+    if (entry === undefined) continue;
     const normalized = normalizeSwatchEntry(entry);
     if (normalized.kind === "tint") {
       if (normalized.parentName !== "") refs.add(normalized.parentName);
@@ -904,6 +987,7 @@ export const normalizeColorSetEntries = (
   const result: Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> = {};
   if (!set) return result;
   for (const [key, entry] of Object.entries(set)) {
+    if (entry === undefined) continue;
     result[key] = normalizeSwatchEntry(entry);
   }
   return result;

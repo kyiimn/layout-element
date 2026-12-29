@@ -180,6 +180,7 @@ export type PrintColorSpec =
       inkType?: InkType;
       solidity?: number;
       overprint?: boolean;
+      overprintMode?: 0 | 1;
     }
   | {
       kind: 'devicen';

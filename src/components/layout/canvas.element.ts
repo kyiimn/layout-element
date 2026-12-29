@@ -106,9 +106,15 @@ const resolveRunPaintColor = (
   const colorName = inline?.color ?? ts.color ?? inherit.color ?? "";
   const colorTint = inline?.colorTint ?? ts.colorTint ?? inherit.colorTint ?? 100;
   if (kind === "color") return { name: colorName, tint: colorTint };
-  const outlineName = inline?.outlineColor ?? inline?.color ?? ts.outlineColor ?? ts.color ?? inherit.outlineColor ?? inherit.color ?? colorName;
-  const outlineTint = inline?.outlineColorTint ?? ts.outlineColorTint ?? inherit.outlineColorTint ?? colorTint;
-  return { name: outlineName, tint: outlineTint };
+  const explicitOutline =
+    (inline?.outlineColor !== undefined && inline.outlineColor !== "" ? inline.outlineColor : undefined)
+    ?? (ts.outlineColor !== undefined && ts.outlineColor !== "" ? ts.outlineColor : undefined)
+    ?? (inherit.outlineColor !== undefined && inherit.outlineColor !== "" ? inherit.outlineColor : undefined);
+  if (explicitOutline !== undefined) {
+    const outlineTint = inline?.outlineColorTint ?? ts.outlineColorTint ?? inherit.outlineColorTint ?? 100;
+    return { name: explicitOutline, tint: outlineTint };
+  }
+  return { name: colorName, tint: colorTint };
 };
 
 /**

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   CMYKColorSet,
+  ColorSwatchEntry,
   DocumentData,
   EndnoteOptions,
   FrameData,
@@ -10,9 +11,11 @@ import type {
 } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import {
+  collectSwatchInternalReferences,
   countSwatchReferences,
   findUnusedSwatches,
   mergeColorsInDocumentData,
+  normalizeColorSetEntries,
   renameColorInDocumentData,
   replaceColorInDocumentData,
 } from "./color-references";
@@ -292,6 +295,7 @@ const expectAllReferences = (
   name: string,
   expectSwatchDag = true,
   expectInkManager = true,
+  expectMixedInkGroups = true,
 ): void => {
   expectStyleName(doc.textStyle as Record<string, unknown>, name);
   expectStyleName(doc.pages?.[0]?.textStyle as Record<string, unknown>, name);
@@ -354,7 +358,9 @@ const expectAllReferences = (
         : undefined,
     ).toBe(name);
   }
-  expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe(name);
+  if (expectMixedInkGroups) {
+    expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe(name);
+  }
   if (expectInkManager) {
     expect(Object.keys(doc.inkManager?.inks ?? {})).toContain(name);
     expect(doc.inkManager?.inks?.[name]?.aliasTo).toBeUndefined();
@@ -391,7 +397,8 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(countSwatchReferences(result, "SpotA")).toBe(0);
     expect(result.colors?.["TintA"] && "parentName" in result.colors["TintA"] ? result.colors["TintA"].parentName : undefined).toBe("ProcessRed");
     expect(result.colors?.["MixA"]).toBeUndefined();
-    expectAllReferences(result, "ProcessRed", false, false);
+    expect(result.mixedInkGroups).toBeUndefined();
+    expectAllReferences(result, "ProcessRed", false, false, false);
     expect(result.inkManager?.inks?.["ProcessRed"]).toBeUndefined();
   });
 
@@ -447,7 +454,7 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(countSwatchReferences(merged, "TintA")).toBe(0);
     expect(merged.textStyle.color).toBe("ProcessRed");
     expect(merged.pages?.[0]?.children?.[0]?.backgroundColor).toBe("ProcessRed");
-    expect(merged.mixedInkGroups?.[0]?.inks[0]?.name).toBe("ProcessRed");
+    expect(merged.mixedInkGroups).toBeUndefined();
     expect(merged.inkManager?.inks?.["ProcessRed"]?.aliasTo).toBeUndefined();
   });
 
@@ -915,5 +922,97 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(
       replaceColorInDocumentData(baseDoc, "SpotA", "Cyan").inkManager?.inks?.SpotX?.aliasTo,
     ).toBe("Cyan");
+  });
+
+  it("skips undefined swatch entries instead of throwing across rewrites", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...makeColorSet(),
+      Broken: undefined as unknown as ColorSwatchEntry,
+    };
+
+    expect(collectSwatchInternalReferences(doc.colors).has("SpotA")).toBe(true);
+    expect(collectSwatchInternalReferences(doc.colors).has("Broken")).toBe(false);
+    const normalized = normalizeColorSetEntries(doc.colors);
+    expect("Broken" in normalized).toBe(false);
+    expect(normalized.SpotA?.kind).toBe("base");
+
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "ProcessRed");
+    expect(replaced.colors?.["MixA"]).toBeUndefined();
+    expect(replaced.textStyle.color).toBe("ProcessRed");
+
+    const merged = mergeColorsInDocumentData(doc, ["SpotA"], "ProcessRed");
+    expect(merged.colors?.["MixA"]).toBeUndefined();
+    expect(merged.textStyle.color).toBe("ProcessRed");
+  });
+
+  it("protects PDF reserved spot names and never migrates ink overrides onto them", () => {
+    for (const reserved of ["All", "None"]) {
+      const doc = makeDoc();
+      doc.inkManager = { inks: { SpotA: { printingOrder: 1, solidity: 0.7 } } };
+
+      const replaced = replaceColorInDocumentData(doc, "SpotA", reserved);
+      expect(replaced.textStyle.color).toBe(reserved);
+      expect(Object.prototype.hasOwnProperty.call(replaced.inkManager?.inks ?? {}, reserved)).toBe(false);
+      expect(replaced.inkManager?.inks).toBeUndefined();
+
+      const merged = mergeColorsInDocumentData(doc, ["SpotA"], reserved);
+      expect(merged.textStyle.color).toBe(reserved);
+      expect(Object.prototype.hasOwnProperty.call(merged.inkManager?.inks ?? {}, reserved)).toBe(false);
+      expect(merged.inkManager?.inks).toBeUndefined();
+
+      expect(() => renameColorInDocumentData(doc, reserved, "Renamed")).toThrow(/protected/);
+      expect(() => renameColorInDocumentData(doc, "SpotA", reserved)).toThrow(/protected/);
+      expect(() => replaceColorInDocumentData(doc, reserved, "SpotA")).toThrow(/protected/);
+      expect(() => mergeColorsInDocumentData(doc, [reserved], "SpotA")).toThrow(/protected/);
+    }
+  });
+
+  it("reclassifies or removes mixedInkGroups spot entries replaced by process inks", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      SpotB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 255, k: 0 },
+        spotName: "PANTONE SpotB",
+      },
+      ProcessRed: { c: 255, m: 0, y: 0, k: 0 },
+    };
+    doc.mixedInkGroups = [
+      {
+        id: "group-ramp",
+        name: "Ramp",
+        inks: [
+          { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+          { name: "SpotA", type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+          { name: "SpotB", type: "spot", initialPct: 30, repeat: 2, incrementPct: 5 },
+        ],
+      },
+      {
+        id: "group-single",
+        name: "Single",
+        inks: [
+          { name: "SpotA", type: "spot", initialPct: 10, repeat: 2, incrementPct: 5 },
+        ],
+      },
+    ];
+
+    const cyan = replaceColorInDocumentData(doc, "SpotA", "Cyan");
+    expect(cyan.mixedInkGroups).toHaveLength(1);
+    expect(cyan.mixedInkGroups?.[0]?.inks).toEqual([
+      { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+      { name: "SpotB", type: "spot", initialPct: 30, repeat: 2, incrementPct: 5 },
+    ]);
+
+    const composite = mergeColorsInDocumentData(doc, ["SpotA"], "ProcessRed");
+    expect(composite.mixedInkGroups).toHaveLength(1);
+    expect(composite.mixedInkGroups?.[0]?.inks).toEqual([
+      { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+      { name: "SpotB", type: "spot", initialPct: 30, repeat: 2, incrementPct: 5 },
+    ]);
+    expect(composite.mixedInkGroups?.[0]?.inks.some((ink) => ink.name === "ProcessRed")).toBe(false);
   });
 });

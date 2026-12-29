@@ -758,9 +758,10 @@ export class ImageEngine {
       height: height,
     };
 
+    const colorizeColor = data.colorizeColor;
     const colorizeColorSpec: PrintColorSpec | undefined =
-      data.colorizeColor !== undefined && resources?.colorRegistry !== undefined
-        ? resources.colorRegistry.getPrintColorSpec(data.colorizeColor, {
+      colorizeColor !== undefined && colorizeColor !== "" && resources?.colorRegistry !== undefined
+        ? resources.colorRegistry.getPrintColorSpec(colorizeColor, {
             ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
             ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
             isTextOrLine: false,
