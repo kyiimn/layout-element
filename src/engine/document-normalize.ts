@@ -47,6 +47,7 @@ import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 const logger = createLogger("DocumentNormalize");
 
 const MAX_AREA_PERCENT_UNLIMITED = 100;
+const FORBIDDEN_INK_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
  * 명명 스타일 레지스트리 입력을 정규화한다 (omit-when-empty + name 중복 치유).
@@ -1069,6 +1070,7 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
   if (candidate.inks !== undefined && typeof candidate.inks === "object" && !Array.isArray(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
+      if (FORBIDDEN_INK_KEYS.has(key)) continue;
       if (typeof rawValue !== "object" || rawValue === null) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =
@@ -1076,6 +1078,7 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
         && value.aliasTo !== ""
         && value.aliasTo !== key
         && !INVALID_ALIAS_TARGETS.has(value.aliasTo)
+        && !FORBIDDEN_INK_KEYS.has(value.aliasTo)
           ? value.aliasTo
           : undefined;
       const printingOrder =

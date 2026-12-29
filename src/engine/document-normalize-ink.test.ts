@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DocumentData, FrameData, PageData } from "@/types";
+import type { DocumentData, FrameData, InkManagerConfig, PageData } from "@/types";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import { normalizeDocumentData } from "./document-normalize";
 
@@ -349,5 +349,18 @@ describe("normalizeDocumentData — strict Ink Manager field normalization (WU-1
       }),
     );
     expect(normalized.inkManager).toEqual({ allSpotsToProcess: false });
+  });
+
+  it("blocks prototype-polluting ink keys and alias targets (WU-12.1-06)", () => {
+    const inks = JSON.parse(
+      '{"__proto__":{"solidity":0.5},"constructor":{"solidity":0.5},"prototype":{"solidity":0.5},"Pantone 485C":{"solidity":0.8},"BadAlias":{"aliasTo":"__proto__","solidity":0.3},"BadCtorAlias":{"aliasTo":"constructor"}}',
+    ) as NonNullable<InkManagerConfig["inks"]>;
+    const normalized = normalizeDocumentData(makeDoc({ inkManager: { inks } }));
+    const normalizedInks = normalized.inkManager?.inks;
+    expect(Object.getPrototypeOf(normalizedInks)).toBe(Object.prototype);
+    expect(normalizedInks).toEqual({
+      "Pantone 485C": { solidity: 0.8 },
+      BadAlias: { solidity: 0.3 },
+    });
   });
 });
