@@ -551,10 +551,7 @@ describe("ColorResolver mixed ink spot component recursion (WU-P8-06)", () => {
     }
 
     const cycleSpec = engine.getPrintColorSpec("MixedWithTintChainCycle");
-    expect(cycleSpec.kind).toBe("devicen");
-    if (cycleSpec.kind === "devicen") {
-      expect(cycleSpec.colorants[0]).toEqual({ name: "CycleTint", type: "spot", tint: 50 });
-    }
+    expect(cycleSpec).toEqual({ kind: "none" });
   });
 });
 
@@ -683,21 +680,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
           ]),
         ),
       );
-      const spec = engine.getPrintColorSpec(name);
-      expect(spec.kind).toBe("devicen");
-      if (spec.kind === "devicen") {
-        const colorant = spec.colorants[0];
-        expect(colorant).toEqual({
-          name:
-            name === "MixedProcessBase"
-              ? "ProcessBase"
-              : name === "MixedProcessTint"
-                ? "ProcessTint"
-                : "NestedInk",
-          type: "spot",
-          tint: expectedTint,
-        });
-      }
+      expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
     }
   });
 
@@ -723,20 +706,33 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       },
     });
 
-    expect(engine.getPrintColorSpec("MixedRegistration")).toEqual({
-      kind: "devicen",
-      colorants: [{ name: "[Registration]", type: "spot", tint: 40 }],
-    });
+    expect(engine.getPrintColorSpec("MixedRegistration")).toEqual({ kind: "none" });
     expect(engine.get("MixedRegistration")).toEqual({ c: 0, m: 0, y: 0, k: 102 });
     expect(engine.getCSSColor("MixedRegistration")).toBe(
       rgbToHex(
         blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 40 }]),
       ),
     );
-    expect(engine.getPrintColorSpec("MixedCustomRegistration")).toEqual({
-      kind: "devicen",
-      colorants: [{ name: "RegistrationCustom", type: "spot", tint: 25 }],
-    });
+    expect(engine.getPrintColorSpec("MixedCustomRegistration")).toEqual({ kind: "none" });
+  });
+
+  it("resolves canonical system swatches ahead of document overrides", () => {
+    const clean = ColorRegistryEngineImpl.create();
+    clean.init({});
+    const overridden = ColorRegistryEngineImpl.create();
+    const names = ["[Black]", "[Registration]", "[Paper]", "[None]"];
+    overridden.init(Object.fromEntries(names.map((name) => [name, {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      spotName: "Fake",
+    }])));
+    for (const name of names) {
+      expect(overridden.getPrintColorSpec(name)).toEqual(clean.getPrintColorSpec(name));
+      expect(overridden.get(name)).toEqual(clean.get(name));
+      expect(overridden.getCSSColor(name)).toEqual(clean.getCSSColor(name));
+    }
   });
 
   it("rejects system swatch overrides referenced as mixed-ink spot components", () => {
@@ -756,10 +752,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       },
     });
 
-    expect(engine.getPrintColorSpec("MixedBlackOverride")).toEqual({
-      kind: "devicen",
-      colorants: [{ name: "[Black]", type: "spot", tint: 80 }],
-    });
+    expect(engine.getPrintColorSpec("MixedBlackOverride")).toEqual({ kind: "none" });
     expect(engine.get("MixedBlackOverride")).toEqual({ c: 0, m: 0, y: 0, k: 204 });
     expect(engine.getCSSColor("MixedBlackOverride")).toBe(
       rgbToHex(

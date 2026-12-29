@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { resolveTextOutlineOverprintActive, resolveTextRunPaintColor } from "./text-color-inheritance";
+
+describe("text run paint inheritance", () => {
+  it("resolves inline, paragraph and inherited paint in priority order", () => {
+    const inherit = { color: "Inherited", colorTint: 30 };
+    const style = { color: "Paragraph", colorTint: 50 };
+    expect(resolveTextRunPaintColor({ color: "Inline", colorTint: 120 }, style, inherit, "color"))
+      .toEqual({ name: "Inline", tint: 100 });
+    expect(resolveTextRunPaintColor({ colorTint: NaN }, style, inherit, "color"))
+      .toEqual({ name: "Paragraph", tint: 50 });
+    expect(resolveTextRunPaintColor(undefined, {}, inherit, "color"))
+      .toEqual({ name: "Inherited", tint: 30 });
+  });
+
+  it("inherits fill tint and overprint only for an implicit outline color", () => {
+    const fill = { outline: 1, color: "Fill", colorTint: 25, colorOverprint: true };
+    expect(resolveTextRunPaintColor(undefined, fill, {}, "outline")).toEqual({ name: "Fill", tint: 25 });
+    expect(resolveTextRunPaintColor({ outlineColor: "Outline" }, fill, {}, "outline"))
+      .toEqual({ name: "Outline", tint: 100 });
+    expect(resolveTextRunPaintColor({ outlineColorTint: 15 }, fill, {}, "outline"))
+      .toEqual({ name: "Fill", tint: 15 });
+    expect(resolveTextOutlineOverprintActive(fill, undefined)).toBe(true);
+    expect(resolveTextOutlineOverprintActive(fill, { outlineColor: "Outline" })).toBe(false);
+    expect(resolveTextOutlineOverprintActive(fill, { outlineColorOverprint: false })).toBe(false);
+    expect(resolveTextOutlineOverprintActive(fill, { outline: 0 })).toBe(false);
+  });
+});

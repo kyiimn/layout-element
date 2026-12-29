@@ -1,3 +1,4 @@
+import { resolveTextRunPaintColor } from "./text-color-inheritance";
 import {
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
@@ -5603,13 +5604,9 @@ export class TextFrameEngine {
     const lmfs = lineMaxFontSize ?? fs;
     const fontName = this._charFontName(inlineStyle) ?? "";
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
-    const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
-    const outlineColorName = ol > 0
-      ? (explicitOutlineColor !== '' ? explicitOutlineColor : (inlineStyle?.color ?? this.effectiveTextStyle.color!))
-      : '';
-    const outlineTint = explicitOutlineColor !== ''
-      ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
-      : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
+    const { name, tint: outlineTint } =
+      resolveTextRunPaintColor(inlineStyle, this.effectiveTextStyle, {}, "outline");
+    const outlineColorName = ol > 0 ? name : '';
     return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}`;
   }
 
@@ -5631,10 +5628,6 @@ export class TextFrameEngine {
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
-    const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
-    const outlineColorName = ol > 0
-      ? (explicitOutlineColor !== '' ? explicitOutlineColor : (inlineStyle?.color ?? this.effectiveTextStyle.color!))
-      : '';
     const cacheKey = this._charStyleKey(char, inlineStyle, lineMaxFontSize);
     const cached = this._charOuterStyleCache.get(cacheKey);
     if (cached) return cached;
@@ -5653,9 +5646,8 @@ export class TextFrameEngine {
 
     if (ol > 0) {
       const colorRegistry = this._resources.colorRegistry;
-      const outlineTint = explicitOutlineColor !== ''
-        ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
-        : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
+      const { name: outlineColorName, tint: outlineTint } =
+        resolveTextRunPaintColor(inlineStyle, this.effectiveTextStyle, {}, "outline");
       const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
@@ -5821,13 +5813,8 @@ export class TextFrameEngine {
 
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
     if (ol > 0) {
-      const explicitOutlineColor = firstNonEmpty(inlineStyle?.outlineColor, this.effectiveTextStyle.outlineColor);
-      const outlineColorName = explicitOutlineColor !== ''
-        ? explicitOutlineColor
-        : (inlineStyle?.color ?? this.effectiveTextStyle.color!);
-      const outlineTint = explicitOutlineColor !== ''
-        ? firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint], 100)
-        : firstFinite([inlineStyle?.outlineColorTint, this.effectiveTextStyle.outlineColorTint, inlineStyle?.colorTint, this.effectiveTextStyle.colorTint], 100);
+      const { name: outlineColorName, tint: outlineTint } =
+        resolveTextRunPaintColor(inlineStyle, this.effectiveTextStyle, {}, "outline");
       const outlineCssColor = outlineColorName !== '' ? this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }

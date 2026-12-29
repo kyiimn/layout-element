@@ -98,7 +98,8 @@ const visitStyle = (style: Partial<TextStyle> | Partial<TextInlineStyle> | undef
   for (const field of STYLE_COLOR_FIELDS) {
     const value = (style as Record<string, unknown>)[field];
     if (typeof value === "string" && value !== "") {
-      (style as Record<string, unknown>)[field] = mapper(value);
+      const next = mapper(value);
+      if (next !== value) (style as Record<string, unknown>)[field] = next;
     }
   }
 };
@@ -153,7 +154,8 @@ const visitTextFrame = (tf: TextFrameData, mapper: NameMapper): void => {
   visitParagraphBlocks(tf.paragraphs, mapper);
   visitInlineContent(tf.content, mapper);
   if (tf.columnRule && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
-    tf.columnRule.color = mapper(tf.columnRule.color);
+    const next = mapper(tf.columnRule.color);
+    if (next !== tf.columnRule.color) tf.columnRule.color = next;
   }
 };
 
@@ -180,7 +182,8 @@ const visitLegacyText = (td: TextData, mapper: NameMapper): void => {
  */
 const visitImage = (image: ImageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
   if (typeof image.colorizeColor === "string" && image.colorizeColor !== "") {
-    image.colorizeColor = mapper(image.colorizeColor);
+    const next = mapper(image.colorizeColor);
+    if (next !== image.colorizeColor) image.colorizeColor = next;
   }
   onImage?.(image);
 };
@@ -200,10 +203,12 @@ const visitTableCell = (
   onImage?: (image: ImageData) => void,
 ): void => {
   if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
-    cell.backgroundColor = mapper(cell.backgroundColor);
+    const next = mapper(cell.backgroundColor);
+    if (next !== cell.backgroundColor) cell.backgroundColor = next;
   }
   if (typeof cell.diagonalColor === "string" && cell.diagonalColor !== "") {
-    cell.diagonalColor = mapper(cell.diagonalColor);
+    const next = mapper(cell.diagonalColor);
+    if (next !== cell.diagonalColor) cell.diagonalColor = next;
   }
   if (cell.children) {
     for (const child of cell.children) visitFrame(child, mapper, onImage);
@@ -224,14 +229,16 @@ const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: Imag
     for (const row of table.borders.h ?? []) {
       for (const face of row) {
         if (typeof face.color === "string" && face.color !== "") {
-          (face as { color: string }).color = mapper(face.color);
+          const next = mapper(face.color);
+          if (next !== face.color) (face as { color: string }).color = next;
         }
       }
     }
     for (const row of table.borders.v ?? []) {
       for (const face of row) {
         if (typeof face.color === "string" && face.color !== "") {
-          (face as { color: string }).color = mapper(face.color);
+          const next = mapper(face.color);
+          if (next !== face.color) (face as { color: string }).color = next;
         }
       }
     }
@@ -252,13 +259,16 @@ const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: Imag
  */
 const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
   if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
-    frame.backgroundColor = mapper(frame.backgroundColor);
+    const next = mapper(frame.backgroundColor);
+    if (next !== frame.backgroundColor) frame.backgroundColor = next;
   }
   if (typeof frame.borderColor === "string" && frame.borderColor !== "") {
-    frame.borderColor = mapper(frame.borderColor);
+    const next = mapper(frame.borderColor);
+    if (next !== frame.borderColor) frame.borderColor = next;
   }
   if (frame.lineStyle && typeof frame.lineStyle.strokeColor === "string" && frame.lineStyle.strokeColor !== "") {
-    frame.lineStyle.strokeColor = mapper(frame.lineStyle.strokeColor);
+    const next = mapper(frame.lineStyle.strokeColor);
+    if (next !== frame.lineStyle.strokeColor) frame.lineStyle.strokeColor = next;
   }
   const children = frame.children;
   if (!children) return;
@@ -318,7 +328,10 @@ const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
     const rule = record[key];
     if (typeof rule === "object" && rule !== null && typeof (rule as { color?: unknown }).color === "string") {
       const color = (rule as { color: string }).color;
-      if (color !== "") (rule as { color: string }).color = mapper(color);
+      if (color !== "") {
+        const next = mapper(color);
+        if (next !== color) (rule as { color: string }).color = next;
+      }
     }
   }
 };
@@ -351,6 +364,7 @@ const visitDocumentColorSlots = (
   doc: DocumentData,
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
+  readOnly = false,
 ): void => {
   visitStyle(doc.textStyle, mapper);
 
@@ -373,12 +387,18 @@ const visitDocumentColorSlots = (
   for (const group of doc.mixedInkGroups ?? []) {
     for (const ink of group.inks) {
       if (ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
-        ink.name = mapper(ink.name);
+        const next = mapper(ink.name);
+        if (next !== ink.name) ink.name = next;
       }
     }
   }
 
-  if (doc.inkManager?.inks) {
+  if (doc.inkManager?.inks && readOnly) {
+    for (const [key, value] of Object.entries(doc.inkManager.inks)) {
+      if (key !== "") mapper(key);
+      if (typeof value.aliasTo === "string" && value.aliasTo !== "") mapper(value.aliasTo);
+    }
+  } else if (doc.inkManager?.inks) {
     const entries = Object.entries(doc.inkManager.inks).map(([key, value]) => ({
       key,
       nextKey: key !== "" ? mapper(key) : key,
@@ -432,12 +452,14 @@ const visitDocumentColorSlots = (
       if (typeof entry !== "object" || entry === null || !("kind" in entry)) continue;
       if (entry.kind === "tint") {
         if (typeof entry.parentName === "string" && entry.parentName !== "") {
-          entry.parentName = mapper(entry.parentName);
+          const next = mapper(entry.parentName);
+          if (next !== entry.parentName) entry.parentName = next;
         }
       } else if (entry.kind === "mixed-ink") {
         for (const comp of entry.components) {
           if (comp.type === "spot" && typeof comp.name === "string" && comp.name !== "") {
-            comp.name = mapper(comp.name);
+            const next = mapper(comp.name);
+            if (next !== comp.name) comp.name = next;
           }
         }
       }
@@ -875,28 +897,11 @@ export const mergeColorsInDocumentData = (
  */
 export const countSwatchReferences = (doc: DocumentData, name: string): number => {
   let count = 0;
-  visitDocumentColorSlots(structuredClone(doc), (candidate) => {
+  visitDocumentColorSlots(doc, (candidate) => {
     if (candidate === name) count += 1;
     return candidate;
-  });
+  }, undefined, true);
   return count;
-};
-
-/**
- * 문서 내 이미지의 `placedSpotInks` 이름 집합을 수집한다.
- *
- * @param doc - 문서 데이터
- * @returns 배치 이미지 별색 이름 집합
- * @throws 없음
- */
-const collectPlacedSpotInkNames = (doc: DocumentData): Set<string> => {
-  const names = new Set<string>();
-  visitDocumentColorSlots(structuredClone(doc), (name) => name, (image) => {
-    for (const info of image.placedSpotInks ?? []) {
-      if (typeof info.spotName === "string" && info.spotName !== "") names.add(info.spotName);
-    }
-  });
-  return names;
 };
 
 /**
@@ -913,11 +918,15 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
   const colors = doc.colors;
   if (!colors) return [];
   const used = new Set<string>();
-  visitDocumentColorSlots(structuredClone(doc), (name) => {
+  const placedSpotNames = new Set<string>();
+  visitDocumentColorSlots(doc, (name) => {
     if (name !== "") used.add(name);
     return name;
-  });
-  const placedSpotNames = collectPlacedSpotInkNames(doc);
+  }, (image) => {
+    for (const info of image.placedSpotInks ?? []) {
+      if (typeof info.spotName === "string" && info.spotName !== "") placedSpotNames.add(info.spotName);
+    }
+  }, true);
 
   return Object.keys(colors).filter((name) => {
     if (SYSTEM_SWATCH_NAMES.has(name)) return false;

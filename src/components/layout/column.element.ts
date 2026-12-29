@@ -1,3 +1,4 @@
+import { resolveTextOutlineOverprintActive } from "@/engine";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
@@ -10,40 +11,8 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
-import type { TextStyle } from "@/types/style/text-style.type";
 
 const HOST_STYLE_ID = '__layout_host_style__';
-
-/**
- * 유효 외곽선 오버프린트 활성 여부를 판정한다.
- *
- * 외곽선이 실제로 존재(> 0)할 때만 오버프린트를 적용하며, 인라인 오버라이드가
- * effective 스타일보다 우선한다.
- *
- * @param effective - 문단 effective 텍스트 스타일
- * @param inlineStyle - 인라인 런 스타일 오버라이드
- * @returns 외곽선 오버프린트가 활성화되면 true
- * @throws 없음
- */
-const resolveOutlineOverprintActive = (
-  effective: TextStyle | undefined,
-  inlineStyle: TextInlineStyle | undefined,
-): boolean => {
-  const outlineEm = inlineStyle?.outline ?? effective?.outline ?? 0;
-  if (outlineEm <= 0) return false;
-  const hasExplicitOutlineColor =
-    (inlineStyle?.outlineColor !== undefined && inlineStyle.outlineColor !== '')
-    || (effective?.outlineColor !== undefined && effective.outlineColor !== '');
-  const outlineOverprint = hasExplicitOutlineColor
-    ? (inlineStyle?.outlineColorOverprint ?? effective?.outlineColorOverprint)
-    : (
-      inlineStyle?.outlineColorOverprint
-      ?? effective?.outlineColorOverprint
-      ?? inlineStyle?.colorOverprint
-      ?? effective?.colorOverprint
-    );
-  return outlineOverprint === true;
-};
 
 /**
  * 인라인 스타일의 변경 감지용 키. 정의된 필드만 `key=value`로 직렬화한다.
@@ -793,7 +762,7 @@ export class LayoutColumnElement extends HTMLElement {
     const effective = this.model?.effectiveTextStyle;
     if (!inlineStyle) {
       const fillOverprintActive = effective?.colorOverprint === true;
-      const outlineOverprintActive = resolveOutlineOverprintActive(effective, undefined);
+      const outlineOverprintActive = resolveTextOutlineOverprintActive(effective, undefined);
       if (fillOverprintActive || outlineOverprintActive) {
         charEl.setAttribute('data-overprint', 'true');
       } else {
@@ -865,7 +834,7 @@ export class LayoutColumnElement extends HTMLElement {
         charEl.style.webkitTextStroke = '';
       }
     }
-    const outlineOverprintActive = resolveOutlineOverprintActive(effective, inlineStyle);
+    const outlineOverprintActive = resolveTextOutlineOverprintActive(effective, inlineStyle);
     if (fillOverprintActive || outlineOverprintActive) {
       charEl.setAttribute('data-overprint', 'true');
     } else {

@@ -507,6 +507,18 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(unused).not.toContain("[None]");
   });
 
+  it("reads reference counts and placed inks from a deeply frozen document", () => {
+    const freeze = (value: unknown): void => {
+      if (typeof value !== "object" || value === null || Object.isFrozen(value)) return;
+      Object.freeze(value);
+      for (const child of Object.values(value)) freeze(child);
+    };
+    const doc = makeDoc();
+    freeze(doc);
+    expect(countSwatchReferences(doc, "SpotA")).toBe(55);
+    expect(findUnusedSwatches(doc)).toEqual(["ProcessRed", "TintA", "MixA", "Unused"]);
+  });
+
   it("counts references across all path classes", () => {
     const doc = makeDoc();
     // 9개 스타일 묶음(doc/page/master/style/story-paragraph/story-run/tf/tf-paragraph/tf-run) × 4필드

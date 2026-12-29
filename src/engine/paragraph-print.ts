@@ -1,3 +1,4 @@
+import { resolveTextRunPaintColor, resolveTextOutlineOverprint } from "./text-color-inheritance";
 /**
  * TextFrameEngine print 데이터 빌더 — 모듈 함수.
  *
@@ -153,9 +154,9 @@ export function buildTextFramePrintPostData(
         const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
         const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
-        const mColorName = firstNonEmpty(mStyle.color, textStyle?.color, inheritStyle?.color);
+        const { name: mColorName, tint: mColorTint } =
+          resolveTextRunPaintColor(mStyle, textStyle, inheritStyle ?? {}, "color");
         const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : FALLBACK_BLACK_CMYK;
-        const mColorTint = firstFinite([mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
         const mColorOverprint = firstDefinedBoolean([mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
         const mColorSpec = resolvePrintColorSpec(colorRegistry, mColorName, {
           tint: mColorTint,
@@ -167,16 +168,10 @@ export function buildTextFramePrintPostData(
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
-        const mExplicitOutlineColor = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor);
-        const mHasExplicitOutlineColor = mExplicitOutlineColor !== '';
-        const mOutlineColorName = mHasExplicitOutlineColor ? mExplicitOutlineColor : mColorName;
+        const { name: mOutlineColorName, tint: mOutlineTint } =
+          resolveTextRunPaintColor(mStyle, textStyle, inheritStyle ?? {}, "outline");
         const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : FALLBACK_BLACK_CMYK;
-        const mOutlineTint = mHasExplicitOutlineColor
-          ? firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint], 100)
-          : firstFinite([mStyle.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, mStyle.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
-        const mOutlineOverprint = mHasExplicitOutlineColor
-          ? firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint])
-          : firstDefinedBoolean([mStyle.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, mStyle.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
+        const mOutlineOverprint = resolveTextOutlineOverprint(mStyle, textStyle, inheritStyle ?? {});
         const mOutlineColorSpec = resolvePrintColorSpec(colorRegistry, mOutlineColorName, {
           tint: mOutlineTint,
           ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
@@ -273,15 +268,9 @@ export function buildTextFramePrintPostData(
             ?? textStyle?.fontStyle
             ?? inheritStyle?.fontStyle
             ?? DEFAULT_FONT_STYLE;
-          const colorName = firstNonEmpty(
-            inlineStyle?.color,
-            textStyle?.color,
-            inheritStyle?.color,
-          );
-          const cmyk = colorName !== ''
-            ? colorRegistry.get(colorName)
-            : FALLBACK_BLACK_CMYK;
-          const colorTint = firstFinite([inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint], 100);
+          const { name: colorName, tint: colorTint } =
+            resolveTextRunPaintColor(inlineStyle, textStyle, inheritStyle ?? {}, "color");
+          const cmyk = colorName !== '' ? colorRegistry.get(colorName) : FALLBACK_BLACK_CMYK;
           const colorOverprint = firstDefinedBoolean([inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint]);
           const colorSpec = resolvePrintColorSpec(colorRegistry, colorName, {
             tint: colorTint,
@@ -294,27 +283,12 @@ export function buildTextFramePrintPostData(
             ?? textStyle?.outline
             ?? inheritStyle?.outline
             ?? DEFAULT_OUTLINE;
-          const explicitOutlineColor = firstNonEmpty(
-            inlineStyle?.outlineColor,
-            textStyle?.outlineColor,
-            inheritStyle?.outlineColor,
-          );
-          const hasExplicitOutlineColor = explicitOutlineColor !== '';
-          const outlineColorName = hasExplicitOutlineColor ? explicitOutlineColor : colorName;
+          const { name: outlineColorName, tint: outlineTint } =
+            resolveTextRunPaintColor(inlineStyle, textStyle, inheritStyle ?? {}, "outline");
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
             : FALLBACK_BLACK_CMYK;
-          const outlineTint = hasExplicitOutlineColor
-            ? firstFinite([inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint], 100)
-            : firstFinite(
-              [inlineStyle?.outlineColorTint, textStyle?.outlineColorTint, inheritStyle?.outlineColorTint, inlineStyle?.colorTint, textStyle?.colorTint, inheritStyle?.colorTint],
-              100,
-            );
-          const outlineOverprint = hasExplicitOutlineColor
-            ? firstDefinedBoolean([inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint])
-            : firstDefinedBoolean(
-              [inlineStyle?.outlineColorOverprint, textStyle?.outlineColorOverprint, inheritStyle?.outlineColorOverprint, inlineStyle?.colorOverprint, textStyle?.colorOverprint, inheritStyle?.colorOverprint],
-            );
+          const outlineOverprint = resolveTextOutlineOverprint(inlineStyle, textStyle, inheritStyle ?? {});
           const outlineColorSpec = resolvePrintColorSpec(colorRegistry, outlineColorName, {
             tint: outlineTint,
             ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),

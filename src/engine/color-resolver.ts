@@ -27,6 +27,7 @@ import {
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
 } from "@/types";
+import { normalizeTint as normalizeTintOverride } from "@/utils/normalize-tint";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -199,10 +200,7 @@ export const isSystemSwatchName = (name: string): boolean => SYSTEM_SWATCH_NAMES
  * @returns 0–100 범위의 Tint
  * @throws 없음
  */
-const normalizeTint = (tint: number | undefined): number => {
-  if (tint === undefined || !Number.isFinite(tint)) return 100;
-  return Math.max(0, Math.min(100, tint));
-};
+const normalizeTint = (tint: number | undefined): number => normalizeTintOverride(tint) ?? 100;
 
 /**
  * CMYK 채널을 Tint 퍼센트로 스케일링한다 (0–255 범위, 소수 유지).
@@ -340,17 +338,6 @@ export class ColorResolver {
    * @throws 없음
    */
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
-    if (Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
-      const raw = this._colorSet[name];
-      if (raw !== undefined) {
-        const cached = this._normalizedCache.get(name);
-        if (cached !== undefined) return cached;
-        const normalized = normalizeSwatchEntry(raw);
-        this._normalizedCache.set(name, normalized);
-        return normalized;
-      }
-      // raw === undefined이면 시스템 스와치 폴백으로 자연스럽게 이어진다.
-    }
     if (SYSTEM_SWATCH_NAMES.has(name)) {
       const cached = this._normalizedCache.get(name);
       if (cached !== undefined) return cached;
@@ -359,6 +346,16 @@ export class ColorResolver {
       if (fallback !== undefined) {
         this._normalizedCache.set(name, fallback);
         return fallback;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
+      const raw = this._colorSet[name];
+      if (raw !== undefined) {
+        const cached = this._normalizedCache.get(name);
+        if (cached !== undefined) return cached;
+        const normalized = normalizeSwatchEntry(raw);
+        this._normalizedCache.set(name, normalized);
+        return normalized;
       }
     }
     return undefined;
@@ -740,24 +737,24 @@ export class ColorResolver {
       solidity?: number;
     }> = [];
     for (const comp of swatch.components) {
-      if (
-        comp.type === "spot" &&
-        (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER)
+      const tint = normalizeTint(comp.tint) * tintFactor;
+      if (comp.type === "spot") {
+        const resolved = this._resolveSpotBaseAndTint(comp.name);
+        if (resolved === undefined) continue;
+        const { base, baseName, tintFactor: chainTintFactor } = resolved;
+        colorants.push({
+          name: base.spotName ?? baseName,
+          type: "spot",
+          tint: tint * chainTintFactor,
+          alternate: buildAlternateSpec(base),
+          ...(base.solidity !== undefined ? { solidity: base.solidity } : {}),
+        });
+      } else if (
+        comp.type === "process" &&
+        Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)
       ) {
-        continue;
+        colorants.push({ name: comp.name, type: "process", tint });
       }
-      const resolved = comp.type === "spot"
-        ? this._resolveSpotBaseAndTint(comp.name)
-        : undefined;
-      const base = resolved?.base;
-      const resolvedName = comp.type === "spot" ? (base?.spotName ?? comp.name) : comp.name;
-      colorants.push({
-        name: resolvedName,
-        type: comp.type,
-        tint: normalizeTint(comp.tint) * tintFactor * (resolved?.tintFactor ?? 1),
-        ...(base !== undefined ? { alternate: buildAlternateSpec(base) } : {}),
-        ...(base?.solidity !== undefined ? { solidity: base.solidity } : {}),
-      });
     }
     if (colorants.length === 0) {
       return { kind: "none" };
