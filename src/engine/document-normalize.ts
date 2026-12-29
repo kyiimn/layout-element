@@ -43,7 +43,11 @@ import {
 import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
-import { normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
+import {
+  isValidMixedInkSpotComponent,
+  normalizeSpotColorantName,
+  sanitizeSwatchForSerialization,
+} from "./color-resolver";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 const logger = createLogger("DocumentNormalize");
@@ -161,7 +165,12 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
     if (FORBIDDEN_INK_KEYS.has(name)) continue;
     if (name.trim() === "") continue;
     if (typeof entry !== "object" || entry === null) continue;
-    result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
+    try {
+      result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
+    } catch {
+      // 비유한 CMYK 등 손상된 스와치 엔트리는 정규화 단계에서 안전하게 소거한다.
+      continue;
+    }
   }
   return Object.keys(result).length > 0 ? result : undefined;
 }
@@ -1031,7 +1040,10 @@ const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
   "Black",
 ]);
 
-const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined => {
+const normalizeMixedInkGroups = (
+  raw: unknown,
+  colors?: CMYKColorSet,
+): MixedInkGroupDef[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const result: MixedInkGroupDef[] = [];
   const seenIds = new Set<string>();
@@ -1043,11 +1055,13 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
       candidate.id !== candidate.id.trim() ||
       seenIds.has(candidate.id) ||
       typeof candidate.name !== "string" || candidate.name.trim().length === 0 ||
-      !Array.isArray(candidate.inks)
+      !Array.isArray(candidate.inks) ||
+      candidate.inks.length > MAX_DEVICEN_CHANNELS
     ) {
       continue;
     }
     const seenInkKeys = new Set<string>();
+    const seenResolvedSpotNames = new Set<string>();
     const inks = candidate.inks.filter(
       (ink): ink is MixedInkGroupDef["inks"][number] => {
         if (
@@ -1072,11 +1086,22 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
         }
         const inkKey = `${ink.type}:${ink.name}`;
         if (seenInkKeys.has(inkKey)) return false;
+        if (ink.type === "spot" && colors !== undefined) {
+          if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
+          const target = colors[ink.name];
+          const resolvedName = (
+            target && typeof target === "object" && "kind" in target && target.kind === "base" && target.spotName
+              ? target.spotName
+              : ink.name
+          ).trim().toLowerCase();
+          if (seenResolvedSpotNames.has(resolvedName)) return false;
+          seenResolvedSpotNames.add(resolvedName);
+        }
         seenInkKeys.add(inkKey);
         return true;
       },
     );
-    if (inks.length === 0 || inks.length > MAX_DEVICEN_CHANNELS) continue;
+    if (inks.length === 0) continue;
     if (!inks.some((ink) => ink.type === "spot")) continue;
     seenIds.add(candidate.id);
     result.push({
@@ -1228,7 +1253,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
-  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups);
+  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors);
   const normalizedInkManager = normalizeInkManager(raw.inkManager);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {

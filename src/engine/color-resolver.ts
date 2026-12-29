@@ -71,7 +71,16 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
   [...PDF_PROCESS_COLORANT_NAMES].map((name) => name.toLowerCase()),
 );
 
+// Note (W2-L2): Remaining ISO 32000-1 Table 2 delimiters `( ) < > [ ] { } %` and
+// internal spaces are intentionally allowed here and escaped as `#XX` by
+// `encodePdfSpotName` when serialized to a PDF Name token.
 const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
+
+const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
   typeof cmyk === "object" &&
@@ -245,6 +254,8 @@ export const isValidMixedInkSpotComponent = (
   if (
     typeof componentName !== "string" ||
     componentName.trim().length === 0 ||
+    componentName !== componentName.trim() ||
+    FORBIDDEN_SWATCH_KEYS.has(componentName) ||
     SYSTEM_SWATCH_NAMES.has(componentName)
   ) {
     return false;
@@ -622,10 +633,17 @@ export class ColorResolver {
       return { r: 255, g: 255, b: 255 };
     }
     if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
-      const rgb = labD50ToSrgb(swatch.lab);
-      return { r: rgb.r, g: rgb.g, b: rgb.b };
+      if (
+        Number.isFinite(swatch.lab.l) &&
+        Number.isFinite(swatch.lab.a) &&
+        Number.isFinite(swatch.lab.b)
+      ) {
+        const rgb = labD50ToSrgb(swatch.lab);
+        return { r: rgb.r, g: rgb.g, b: rgb.b };
+      }
+      return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : { r: 0, g: 0, b: 0 };
     }
-    return cmykToRgb(swatch.cmyk);
+    return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : { r: 0, g: 0, b: 0 };
   }
 
   /**
@@ -655,46 +673,56 @@ export class ColorResolver {
   private _collectMergedMixedInkComponents(
     entry: MixedInkColorSwatch,
     scaleTint: number,
-    visited: Set<string>,
-  ): {
-    process: Map<string, number>;
-    spots: Map<string, { base: BaseColorSwatch; baseName: string; tint: number }>;
-  } {
+  ): Array<
+    | { type: "process"; name: string; tint: number }
+    | { type: "spot"; base: BaseColorSwatch; baseName: string; tint: number }
+  > {
     const factor = normalizeTint(scaleTint) / 100;
-    const process = new Map<string, number>();
-    const spots = new Map<string, { base: BaseColorSwatch; baseName: string; tint: number }>();
+    const ordered: Array<
+      | { type: "process"; name: string; tint: number }
+      | { type: "spot"; base: BaseColorSwatch; baseName: string; tint: number }
+    > = [];
+    const indexByKey = new Map<string, number>();
 
     for (const comp of entry.components) {
       const compTint = normalizeTint(comp.tint) * factor;
       if (comp.type === "process") {
         if (!Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)) continue;
-        const prev = process.get(comp.name) ?? 0;
-        process.set(comp.name, combineSubtractiveTintPercent(prev, compTint));
+        const key = `process:${comp.name}`;
+        const idx = indexByKey.get(key);
+        if (idx !== undefined) {
+          ordered[idx]!.tint = combineSubtractiveTintPercent(ordered[idx]!.tint, compTint);
+        } else {
+          indexByKey.set(key, ordered.length);
+          ordered.push({ type: "process", name: comp.name, tint: compTint });
+        }
         continue;
       }
       if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
         continue;
       }
-      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
+      const resolved = this._resolveSpotBaseAndTint(comp.name);
       if (!resolved) continue;
       const normalizedSpotName = normalizeSpotColorantName(
         resolved.base.spotName ?? resolved.baseName,
       );
       if (normalizedSpotName === null) continue;
-      const key = normalizedSpotName.toLowerCase();
+      const key = `spot:${normalizedSpotName.toLowerCase()}`;
       const addedTint = compTint * resolved.tintFactor;
-      const existing = spots.get(key);
-      if (existing !== undefined) {
-        existing.tint = combineSubtractiveTintPercent(existing.tint, addedTint);
+      const idx = indexByKey.get(key);
+      if (idx !== undefined) {
+        ordered[idx]!.tint = combineSubtractiveTintPercent(ordered[idx]!.tint, addedTint);
       } else {
-        spots.set(key, {
+        indexByKey.set(key, ordered.length);
+        ordered.push({
+          type: "spot",
           base: resolved.base,
           baseName: resolved.baseName,
           tint: addedTint,
         });
       }
     }
-    return { process, spots };
+    return ordered;
   }
 
   private _resolveCmyk(name: string, scaleTint: number, visited: Set<string>): CMYKColor {
@@ -718,17 +746,18 @@ export class ColorResolver {
       return this._resolveCmyk(entry.parentName, nextTint, visited);
     }
 
-    const { process, spots } = this._collectMergedMixedInkComponents(entry, scaleTint, visited);
+    const ordered = this._collectMergedMixedInkComponents(entry, scaleTint);
     let result: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
-    for (const [procName, procTint] of process) {
-      const primary = PROCESS_COLORANT_CMYK[procName];
-      if (primary) {
-        result = combineCmykSubtractive(result, scaleCmykRounded(primary, procTint));
+    for (const item of ordered) {
+      if (item.type === "process") {
+        const primary = PROCESS_COLORANT_CMYK[item.name];
+        if (primary) {
+          result = combineCmykSubtractive(result, scaleCmykRounded(primary, item.tint));
+        }
+      } else {
+        const source = hasValidCmyk(item.base.cmyk) ? item.base.cmyk : this._defaultColor;
+        result = combineCmykSubtractive(result, scaleCmykRounded(source, item.tint));
       }
-    }
-    for (const spot of spots.values()) {
-      const source = hasValidCmyk(spot.base.cmyk) ? spot.base.cmyk : this._defaultColor;
-      result = combineCmykSubtractive(result, scaleCmykRounded(source, spot.tint));
     }
     return result;
   }
@@ -779,19 +808,20 @@ export class ColorResolver {
       return this._resolveRgb(entry.parentName, effectiveTint, visited);
     }
 
-    const { process, spots } = this._collectMergedMixedInkComponents(entry, localTint, visited);
+    const ordered = this._collectMergedMixedInkComponents(entry, localTint);
     const inks: Array<{ rgb: { r: number; g: number; b: number }; tintPct: number }> = [];
-    for (const [procName, procTint] of process) {
-      const primary = PROCESS_COLORANT_RGB[procName];
-      if (primary !== undefined) {
-        inks.push({ rgb: primary, tintPct: procTint });
+    for (const item of ordered) {
+      if (item.type === "process") {
+        const primary = PROCESS_COLORANT_RGB[item.name];
+        if (primary !== undefined) {
+          inks.push({ rgb: primary, tintPct: item.tint });
+        }
+      } else {
+        inks.push({
+          rgb: this._resolveBaseRgb(item.baseName, item.base),
+          tintPct: item.tint,
+        });
       }
-    }
-    for (const spot of spots.values()) {
-      inks.push({
-        rgb: this._resolveBaseRgb(spot.baseName, spot.base),
-        tintPct: spot.tint,
-      });
     }
     return blendSubtractiveInksToRgb(inks);
   }
@@ -966,31 +996,19 @@ export class ColorResolver {
    */
   private _resolveSpotBaseAndTint(
     name: string,
-    visited: Set<string> = new Set(),
   ): { base: BaseColorSwatch; baseName: string; tintFactor: number } | undefined {
     if (!isValidMixedInkSpotComponent(this._colorSet, name)) return undefined;
     const entry = this._resolveEntry(name);
-    if (!entry) return undefined;
-    if (entry.kind === "base") {
-      const effectiveSpotName = entry.spotName ?? name;
-      if (
-        entry.colorType !== "spot" ||
-        entry.systemRole !== undefined ||
-        isReservedSpotColorantName(effectiveSpotName)
-      ) {
-        return undefined;
-      }
-      return { base: entry, baseName: name, tintFactor: 1 };
+    if (!entry || entry.kind !== "base") return undefined;
+    const effectiveSpotName = entry.spotName ?? name;
+    if (
+      entry.colorType !== "spot" ||
+      entry.systemRole !== undefined ||
+      isReservedSpotColorantName(effectiveSpotName)
+    ) {
+      return undefined;
     }
-    if (entry.kind !== "tint" || visited.has(name)) return undefined;
-    visited.add(name);
-    const parent = this._resolveSpotBaseAndTint(entry.parentName, visited);
-    if (!parent) return undefined;
-    return {
-      base: parent.base,
-      baseName: parent.baseName,
-      tintFactor: parent.tintFactor * (normalizeTint(entry.tint) / 100),
-    };
+    return { base: entry, baseName: name, tintFactor: 1 };
   }
 
   /**

@@ -110,6 +110,15 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
 
   it('filters invalid mixedInkGroups entries in normalizeDocumentData (P1-L6, WU-P16-03)', () => {
     const doc = normalizeDocumentData({
+      colors: {
+        SpotValid: {
+          kind: 'base',
+          colorType: 'spot',
+          colorModel: 'cmyk',
+          cmyk: { c: 0, m: 255, y: 255, k: 0 },
+          spotName: 'PANTONE 185 C',
+        },
+      },
       mixedInkGroups: [
         {
           id: '  ',
@@ -138,7 +147,7 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
           ],
         },
       ],
-    } as Parameters<typeof normalizeDocumentData>[0]);
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
 
     expect(doc.mixedInkGroups).toHaveLength(1);
     expect(doc.mixedInkGroups?.[0]?.inks.map((i) => i.name)).toEqual(['Cyan', 'SpotValid']);
@@ -146,6 +155,15 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
 
   it('filters duplicate group.id, padded ink.name, and ramps > 100% (WU-P15.1-01 / P15-L2)', () => {
     const doc = normalizeDocumentData({
+      colors: {
+        SpotOK: {
+          kind: 'base',
+          colorType: 'spot',
+          colorModel: 'cmyk',
+          cmyk: { c: 0, m: 255, y: 255, k: 0 },
+          spotName: 'PANTONE 485 C',
+        },
+      },
       mixedInkGroups: [
         {
           id: 'dup',
@@ -166,7 +184,7 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
           ],
         },
       ],
-    } as Parameters<typeof normalizeDocumentData>[0]);
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
 
     expect(doc.mixedInkGroups).toHaveLength(1);
     expect(doc.mixedInkGroups?.[0]?.name).toBe('First');
@@ -227,5 +245,67 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
       spotName: 'LabArr',
     } as unknown as ColorSwatchEntry) as Record<string, unknown>;
     expect('lab' in cleanedLabArr).toBe(false);
+  });
+
+  it('isolates non-finite CMYK RangeError in normalizeColorSet without crashing (WU-P17-01 / W2-H1)', () => {
+    const doc = normalizeDocumentData({
+      pages: [],
+      colors: {
+        BadNaN: { c: Number.NaN, m: 0, y: 0, k: 0 },
+        Empty: {} as unknown as ColorSwatchEntry,
+        Good: { c: 0, m: 255, y: 0, k: 0 },
+      },
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
+    expect(doc.colors).toEqual({ Good: { c: 0, m: 255, y: 0, k: 0 } });
+  });
+
+  it('rejects forbidden/padded keys in isValidMixedInkSpotComponent and pre-filters 17-ink & duplicate spotName groups (WU-P17-02 / W2-M1)', () => {
+    const colors: CMYKColorSet = {
+      SpotA: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: 'BrandRed' },
+      SpotB: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: 'brandred' },
+    };
+    expect(isValidMixedInkSpotComponent(colors, 'constructor')).toBe(false);
+    expect(isValidMixedInkSpotComponent(colors, ' SpotA ')).toBe(false);
+    const doc = normalizeDocumentData({
+      colors,
+      mixedInkGroups: [
+        {
+          id: 'tooMany',
+          name: 'Seventeen',
+          inks: Array.from({ length: 17 }, (_, i) => ({
+            name: i === 0 ? 'SpotA' : `Missing${i}`,
+            type: 'spot' as const,
+            initialPct: 10,
+            repeat: 0,
+            incrementPct: 0,
+          })),
+        },
+        {
+          id: 'dupSpot',
+          name: 'DupSpot',
+          inks: [
+            { name: 'SpotA', type: 'spot', initialPct: 10, repeat: 0, incrementPct: 0 },
+            { name: 'SpotB', type: 'spot', initialPct: 20, repeat: 0, incrementPct: 0 },
+          ],
+        },
+      ],
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
+    expect(doc.mixedInkGroups).toHaveLength(1);
+    expect(doc.mixedInkGroups?.[0]?.inks.map((i) => i.name)).toEqual(['SpotA']);
+  });
+
+  it('falls back safely when Lab coordinates are non-finite in getCSSColor (WU-P17-03 / W2-M2)', () => {
+    const resolver = new ColorResolver();
+    resolver.init({
+      BadLab: {
+        kind: 'base',
+        colorType: 'spot',
+        colorModel: 'lab',
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        lab: { l: Number.NaN, a: 0, b: 0 },
+        spotName: 'BadLab',
+      },
+    });
+    expect(() => resolver.getCSSColor('BadLab')).not.toThrow();
   });
 });
