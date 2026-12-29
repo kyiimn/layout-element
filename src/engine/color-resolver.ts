@@ -82,13 +82,17 @@ const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
+const isValidCmykByte = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 255;
+
 const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
   typeof cmyk === "object" &&
   cmyk !== null &&
-  typeof (cmyk as CMYKColor).c === "number" && Number.isFinite((cmyk as CMYKColor).c) &&
-  typeof (cmyk as CMYKColor).m === "number" && Number.isFinite((cmyk as CMYKColor).m) &&
-  typeof (cmyk as CMYKColor).y === "number" && Number.isFinite((cmyk as CMYKColor).y) &&
-  typeof (cmyk as CMYKColor).k === "number" && Number.isFinite((cmyk as CMYKColor).k);
+  !Array.isArray(cmyk) &&
+  isValidCmykByte((cmyk as CMYKColor).c) &&
+  isValidCmykByte((cmyk as CMYKColor).m) &&
+  isValidCmykByte((cmyk as CMYKColor).y) &&
+  isValidCmykByte((cmyk as CMYKColor).k);
 
 const ALLOWED_TINT_SWATCH_KEYS: ReadonlySet<string> = new Set([
   "kind",
@@ -226,7 +230,7 @@ const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
  * @throws 없음
  */
 export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor => {
-  if (typeof entry !== "object" || entry === null) return false;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
   if ("kind" in entry && entry.kind !== undefined) return false;
   const candidate = entry as Partial<CMYKColor>;
   return (
@@ -306,7 +310,13 @@ export const isValidMixedInkSpotComponent = (
  */
 export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSwatchEntry => {
   if (isLegacyCmykColor(entry)) {
-    return { c: entry.c, m: entry.m, y: entry.y, k: entry.k };
+    const { c, m, y, k } = entry;
+    if (!hasValidCmyk(entry)) {
+      throw new RangeError(
+        `sanitizeSwatchForSerialization requires finite CMYK channels in 0–255, got (${String(c)}, ${String(m)}, ${String(y)}, ${String(k)})`,
+      );
+    }
+    return { c, m, y, k };
   }
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
     throw new RangeError("Swatch entry must be a non-null plain object");
@@ -315,7 +325,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     const candidate = entry as Partial<CMYKColor>;
     if (!hasValidCmyk(candidate)) {
       throw new RangeError(
-        `sanitizeSwatchForSerialization requires finite CMYK channels, got (${String(candidate.c)}, ${String(candidate.m)}, ${String(candidate.y)}, ${String(candidate.k)})`,
+        `sanitizeSwatchForSerialization requires finite CMYK channels in 0–255, got (${String(candidate.c)}, ${String(candidate.m)}, ${String(candidate.y)}, ${String(candidate.k)})`,
       );
     }
     return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
@@ -359,10 +369,10 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
 
   const rawRecord = entry as unknown as Record<string, unknown>;
   if (entry.cmyk !== undefined && !hasValidCmyk(entry.cmyk)) {
-    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values");
+    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
   }
   if (entry.colorModel !== "lab" && entry.cmyk === undefined) {
-    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values");
+    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
   }
   if (entry.colorModel === "lab" && entry.lab === undefined) {
     throw new RangeError("Lab base swatch requires a finite lab value");

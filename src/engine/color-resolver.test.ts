@@ -7,7 +7,7 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
-import { normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
+import { isLegacyCmykColor, normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
   applyTintToRgb,
@@ -599,6 +599,27 @@ describe("sanitizeSwatchForSerialization parity hardening (P21-T03)", () => {
         spotName: "BadSolidity",
       }),
     ).toThrow(RangeError);
+  });
+
+  it("rejects array-shaped legacy CMYK and out-of-range CMYK channels (P23-T02)", () => {
+    const arrayCmyk = Object.assign([], { c: 0, m: 0, y: 0, k: 0 }) as unknown as ColorSwatchEntry;
+    expect(isLegacyCmykColor(arrayCmyk)).toBe(false);
+    expect(() => sanitizeSwatchForSerialization({ c: -1, m: 0, y: 0, k: 0 })).toThrow(RangeError);
+    expect(() => sanitizeSwatchForSerialization({ c: 0, m: 256, y: 0, k: 0 })).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 300, k: 0 },
+      }),
+    ).toThrow(RangeError);
+    expect(sanitizeSwatchForSerialization({ c: 0, m: 255, y: 0, k: 255 })).toEqual({
+      c: 0,
+      m: 255,
+      y: 0,
+      k: 255,
+    });
   });
 });
 
