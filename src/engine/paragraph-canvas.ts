@@ -34,6 +34,8 @@ export type DrawRunStyleRef = {
   /** 문단 단위 폴백 소스 (paint 시점 해석용) */
   textFrame: {
     textStyle: import("@/types").TextStyle;
+    /** Optional lower layer after textStyle (footnote: frame declared style). */
+    fallbackTextStyle?: import("@/types").TextStyle;
     inheritStyle: import("./types").InheritStyle | undefined;
   };
 };
@@ -383,7 +385,7 @@ export function buildTextFrameDrawList(
   const columnWidths = engine.columnWidths;
   const gaps = engine.gaps;
   const inheritStyle = engine.inheritStyle;
-  const textStyle = engine.textStyle;
+  const textStyle = engine.declaredTextStyle;
   const defaultLineHeightMm = engine.baseLineHeight;
   const paragraphStyleRef = { textStyle, inheritStyle };
   // 이전 drawList의 라인 명령 위치 맵 — (colIdx, lineIdx) → LineSpan (⑧).
@@ -623,6 +625,7 @@ export function buildTextFrameDrawList(
   const fnParagraphStyleRef = glyphAreas.length > 0
     ? {
         textStyle: engine.resolveFootnoteEffectiveStyles().textStyle,
+        fallbackTextStyle: engine.declaredTextStyle,
         inheritStyle: engine.inheritStyle,
       }
     : paragraphStyleRef;

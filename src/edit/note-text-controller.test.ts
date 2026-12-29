@@ -2814,6 +2814,45 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     docEl.remove();
   });
 
+  it("IME 조합 밑줄 색상은 공백 underlineColor를 무시하고 SSOT decoration paint를 사용한다 (WU-14-22)", async () => {
+    await ColorRegistry.getInstance().init({
+      K100: { c: 0, m: 0, y: 0, k: 255 },
+    });
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = ColorRegistry.getInstance().getCSSColor("K100", 30);
+    const expected = probe.style.backgroundColor;
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        {
+          id: "fn-1",
+          content: [{
+            content: "가나다",
+            textInlineStyle: {
+              color: "K100",
+              colorTint: 50,
+              underlineColor: "   ",
+              underlineColorTint: 30,
+            },
+          }],
+        },
+      ],
+    };
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "라");
+    const root = tfEl.shadowRoot ?? tfEl;
+    const underlines = root.querySelectorAll<HTMLElement>("[data-footnote-composition='fn-1']");
+    expect(underlines.length).toBeGreaterThan(0);
+    expect(underlines[0]?.style.backgroundColor).toBe(expected);
+    expect(underlines[0]?.style.backgroundColor).not.toBe("rgb(128, 128, 128)");
+    textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    docEl.remove();
+  });
+
   it("선택된 원자 토큰(텍스트 변수) 위에서 IME 조합 시작 후 취소해도 토큰이 복원된다", () => {
     const { docEl, manager, tfEl } = setup({}, ["앞"]);
     docEl.data = {

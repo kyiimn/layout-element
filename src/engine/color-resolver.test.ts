@@ -244,6 +244,42 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
     }
   });
 
+  it("merges duplicate resolved mixed-ink spotName colorants subtractively (WU-14-20)", () => {
+    engine.init({
+      SpotSameA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE Same",
+      },
+      SpotSameB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE Same",
+      },
+      MixDuplicate: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotSameA", type: "spot", tint: 50 },
+          { name: "SpotSameB", type: "spot", tint: 50 },
+        ],
+      },
+    });
+    const spec = engine.getPrintColorSpec("MixDuplicate");
+    expect(spec.kind).toBe("devicen");
+    if (spec.kind === "devicen") {
+      expect(spec.colorants).toHaveLength(1);
+      expect(spec.colorants[0]).toMatchObject({
+        name: "PANTONE Same",
+        type: "spot",
+        tint: 75,
+      });
+    }
+  });
+
   it("uses spotName as the DeviceN colorant name for mixed ink spot components", async () => {
     const extendedColors: CMYKColorSet = {
       ...colorSet,

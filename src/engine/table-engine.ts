@@ -1255,7 +1255,7 @@ export class TableEngine {
         fontLoader: footnoteArea.resources.fontLoader,
         ...(footnoteArea.resources.inkManager !== undefined ? { inkManager: footnoteArea.resources.inkManager } : {}),
         fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
-        fallbackTextStyle: footnoteArea.metricsEngine.textStyle,
+        fallbackTextStyle: footnoteArea.metricsEngine.declaredTextStyle,
         fallbackInheritStyle: footnoteArea.metricsEngine.inheritStyle,
         frameEffectiveText: footnoteArea.metricsEngine.effectiveTextStyle,
         widthRatio: footnoteArea.metricsEngine.widthRatio,

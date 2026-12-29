@@ -529,9 +529,10 @@ export class LayoutCanvasElement extends HTMLElement {
     const rs = cmd.runStyle;
     const inline = rs.inlineStyle;
     const ts: TextStyle = rs.textFrame.textStyle ?? {};
+    const fallbackStyle = rs.textFrame.fallbackTextStyle;
     const inherit = (rs.textFrame.inheritStyle ?? {}) as Partial<InheritStyle>;
 
-    const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? inherit.fontFamily;
+    const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? fallbackStyle?.fontFamily ?? inherit.fontFamily;
     let parsedFont: ReturnType<FontLoader['getParsedFont']> = null;
     try {
       parsedFont = fontLoader.getParsedFont(fontFamilyName || undefined);
@@ -539,11 +540,15 @@ export class LayoutCanvasElement extends HTMLElement {
       parsedFont = null;
     }
 
-    const paintedColor = resolveTextRunPaintColor(inline, ts, inherit, "color");
+    const resolvePaint = (kind: "color" | "outline") =>
+      fallbackStyle !== undefined
+        ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
+        : resolveTextRunPaintColor(inline, ts, inherit, kind);
+    const paintedColor = resolvePaint("color");
     const fontSizeMm = cmd.fontSizeMm;
-    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
+    const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
     const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolveTextRunPaintColor(inline, ts, inherit, "outline") : null;
+    const outlinePaint = ol > 0 ? resolvePaint("outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill && paintedColor.name !== ''
@@ -556,8 +561,8 @@ export class LayoutCanvasElement extends HTMLElement {
     const baselinePx = (frameTopMm + ascentMm) * ppm;
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
-    const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? inherit.fontWeight ?? 400;
-    const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? inherit.fontStyle ?? 'normal';
+    const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? fallbackStyle?.fontWeight ?? inherit.fontWeight ?? 400;
+    const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? fallbackStyle?.fontStyle ?? inherit.fontStyle ?? 'normal';
 
     const path = parsedFont ? glyphPathOf(parsedFont, cmd.char, fontWeight) : null;
 
@@ -632,9 +637,10 @@ export class LayoutCanvasElement extends HTMLElement {
     const rs = cmd.runStyle;
     const inline = rs.inlineStyle;
     const ts: TextStyle = rs.textFrame.textStyle ?? {};
+    const fallbackStyle = rs.textFrame.fallbackTextStyle;
     const inherit = (rs.textFrame.inheritStyle ?? {}) as Partial<InheritStyle>;
 
-    const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? inherit.fontFamily;
+    const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? fallbackStyle?.fontFamily ?? inherit.fontFamily;
     let family = 'sans-serif';
     try {
       family = fontFamilyName ? fontLoaderGetFamily(fontFamilyName) : fontLoaderGetFamily(undefined);
@@ -642,14 +648,18 @@ export class LayoutCanvasElement extends HTMLElement {
       // 폰트 로더 미준비 — 기본 폰트(sans-serif)로 그리고 폰트별 게이트가 재페인트를 담당한다.
     }
     const fontSizeMm = cmd.fontSizeMm;
-    const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? inherit.fontWeight ?? 400;
-    const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? inherit.fontStyle ?? 'normal';
+    const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? fallbackStyle?.fontWeight ?? inherit.fontWeight ?? 400;
+    const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? fallbackStyle?.fontStyle ?? inherit.fontStyle ?? 'normal';
     const fontSizePx = fontSizeMm * ppm;
 
-    const paintedColor = resolveTextRunPaintColor(inline, ts, inherit, "color");
-    const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
+    const resolvePaint = (kind: "color" | "outline") =>
+      fallbackStyle !== undefined
+        ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
+        : resolveTextRunPaintColor(inline, ts, inherit, kind);
+    const paintedColor = resolvePaint("color");
+    const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
     const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolveTextRunPaintColor(inline, ts, inherit, "outline") : null;
+    const outlinePaint = ol > 0 ? resolvePaint("outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill && paintedColor.name !== ''
@@ -799,8 +809,9 @@ export class LayoutCanvasElement extends HTMLElement {
   private _fontsReadyFor(engine: TextFrameEngine, fontLoader: FontLoader): boolean {
     if (!fontLoader.ready) return false;
     const families = new Set<string>();
-    const collect = (rs: { inlineStyle?: { fontFamily?: string } | undefined; textFrame: { textStyle: { fontFamily?: string }; inheritStyle?: { fontFamily?: string } | undefined } }) => {
-      const f = rs.inlineStyle?.fontFamily ?? rs.textFrame.textStyle.fontFamily ?? rs.textFrame.inheritStyle?.fontFamily;
+    const collect = (rs: { inlineStyle?: { fontFamily?: string } | undefined; textFrame: { textStyle: { fontFamily?: string }; fallbackTextStyle?: { fontFamily?: string } | undefined; inheritStyle?: { fontFamily?: string } | undefined } }) => {
+      const f = rs.inlineStyle?.fontFamily ?? rs.textFrame.textStyle.fontFamily
+        ?? rs.textFrame.fallbackTextStyle?.fontFamily ?? rs.textFrame.inheritStyle?.fontFamily;
       if (f) families.add(f);
     };
     for (const c of engine.drawList.chars) collect(c.runStyle);

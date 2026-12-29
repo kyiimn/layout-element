@@ -855,7 +855,12 @@ export const mergeColorsInDocumentData = (
   sourceNames: string[],
   targetName: string,
 ): DocumentData => {
-  const sourceSet = new Set(sourceNames.filter((name) => name !== targetName));
+  if (FORBIDDEN_INK_KEYS.has(targetName)) {
+    throw new Error(`Invalid target swatch name "${targetName}"`);
+  }
+  const sourceSet = new Set(
+    sourceNames.filter((name) => name !== targetName && !FORBIDDEN_INK_KEYS.has(name)),
+  );
   for (const name of sourceSet) {
     if (isProtectedSwatchName(name)) {
       throw new Error(`Cannot merge protected swatch "${name}" as a source`);
@@ -883,6 +888,7 @@ export const mergeColorsInDocumentData = (
     }
     const next: CMYKColorSet = {};
     for (const [key, value] of Object.entries(original)) {
+      if (FORBIDDEN_INK_KEYS.has(key)) continue;
       if (key === targetName) {
         next[key] = value;
         targetInserted = true;
@@ -1022,6 +1028,7 @@ export const normalizeColorSetEntries = (
   const result: Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> = {};
   if (!set) return result;
   for (const [key, entry] of Object.entries(set)) {
+    if (FORBIDDEN_INK_KEYS.has(key)) continue;
     if (entry === undefined) continue;
     result[key] = normalizeSwatchEntry(entry);
   }

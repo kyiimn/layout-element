@@ -316,6 +316,37 @@ describe("normalizeDocumentData — inherited >=100 tint override (WU-11.1-02)",
   });
 });
 
+describe("normalizeDocumentData — blank ink keys (WU-14-23)", () => {
+  it("drops empty and whitespace-only color and ink-manager keys", () => {
+    const raw = {
+      id: "doc-blank-ink",
+      name: "doc",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      colors: {
+        "": { c: 0, m: 0, y: 0, k: 0 },
+        "   ": { c: 0, m: 0, y: 0, k: 0 },
+        Valid: { c: 0, m: 0, y: 0, k: 255 },
+      },
+      inkManager: {
+        inks: {
+          "": { solidity: 0.5 },
+          " \t ": { solidity: 0.6 },
+          Valid: { solidity: 0.7 },
+        },
+      },
+      pages: [],
+    } as unknown as import("@/types").DocumentData;
+    const normalized = normalizeDocumentData(raw);
+    expect(normalized.colors && Object.keys(normalized.colors)).toEqual(["Valid"]);
+    expect(normalized.inkManager?.inks && Object.keys(normalized.inkManager.inks)).toEqual(["Valid"]);
+  });
+});
+
 describe("normalizeDocumentData — strict Ink Manager field normalization (WU-12-15)", () => {
   it("drops invalid types/enums and clamps finite solidity", () => {
     const normalized = normalizeDocumentData(

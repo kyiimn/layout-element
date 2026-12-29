@@ -157,6 +157,7 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   const result: CMYKColorSet = {};
   for (const [name, entry] of entries) {
     if (FORBIDDEN_INK_KEYS.has(name)) continue;
+    if (name.trim() === "") continue;
     if (typeof entry !== "object" || entry === null) continue;
     result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
   }
@@ -1072,6 +1073,7 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
       if (FORBIDDEN_INK_KEYS.has(key)) continue;
+      if (key.trim() === "") continue;
       if (typeof rawValue !== "object" || rawValue === null) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =

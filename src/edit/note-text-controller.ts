@@ -1,4 +1,5 @@
 import { RIGHT_INDENT_TAB_CHAR, Z_INDEX_NOTE_CURSOR } from "@/constants";
+import { resolveTextDecorationPaint } from "@/engine";
 import { resolveCssColorName } from "@/utils";
 import {
   deleteRangeFromRunMap,
@@ -549,13 +550,8 @@ export class NoteTextController implements EditableTextSurface {
         hasHost: () => this._hostFrame !== null,
         insertionColor: (offset) => {
           const style = this.getInsertionStyle(offset);
-          const colorName = style.underlineColor !== undefined && style.underlineColor !== ""
-            ? style.underlineColor
-            : (style.color ?? "");
-          const colorTint = style.underlineColor !== undefined && style.underlineColor !== ""
-            ? (style.underlineColorTint ?? 100)
-            : (style.underlineColorTint ?? style.colorTint);
-          return resolveCssColorName(colorName, colorTint);
+          const paint = resolveTextDecorationPaint(style, undefined, {}, "underline");
+          return resolveCssColorName(paint.name, paint.tint);
         },
         pendingStyle: () => this._manager.pendingNextStyle,
       },

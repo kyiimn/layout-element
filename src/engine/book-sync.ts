@@ -380,6 +380,7 @@ const planInkManager = (
   const mergedInks: Record<string, SpotInkOverride> = {};
   for (const [inkName, rawValue] of Object.entries(target?.inks ?? {})) {
     if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
+    if (inkName.trim() === "") continue;
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
     const cleaned = omitUndefinedFields(value);
@@ -387,6 +388,7 @@ const planInkManager = (
   }
   for (const [inkName, rawValue] of Object.entries(source.inks ?? {})) {
     if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
+    if (inkName.trim() === "") continue;
     const value: SpotInkOverride | undefined = rawValue;
     if (value === undefined) continue;
     const cleaned = omitUndefinedFields(value);

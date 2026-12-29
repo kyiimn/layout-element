@@ -769,7 +769,10 @@ export class ColorResolver {
   }
 
   /**
-   * Mixed Ink 스와치의 PrintColorSpec을 만든다.
+   * Mixed Ink 스와치의 PrintColorSpec을 만든다. 서로 다른 컴포넌트가 동일한
+   * 최종 색판명(`spotName`)으로 해석되면 가산 합산이 아닌 감산(투명도 합성)
+   * 공식 `100 * (1 - (1 - t1/100)(1 - t2/100))`으로 병합해 DeviceN 색판명
+   * 중복과 CMYK 환산 오차를 함께 차단한다.
    *
    * @param swatch - MixedInkColorSwatch
    * @param options - 해석 옵션
@@ -789,13 +792,28 @@ export class ColorResolver {
       alternate?: SpotAlternateSpec;
       solidity?: number;
     }> = [];
+    const combineCoverage = (existingTint: number, addedTint: number): number => {
+      const a = clampTintPercent(existingTint) / 100;
+      const b = clampTintPercent(addedTint) / 100;
+      return 100 * (1 - (1 - a) * (1 - b));
+    };
+    const addColorant = (colorant: (typeof colorants)[number]): void => {
+      const existing = colorants.find(
+        (candidate) => candidate.name === colorant.name && candidate.type === colorant.type,
+      );
+      if (existing !== undefined) {
+        existing.tint = combineCoverage(existing.tint, colorant.tint);
+        return;
+      }
+      colorants.push(colorant);
+    };
     for (const comp of swatch.components) {
       const tint = normalizeTint(comp.tint) * tintFactor;
       if (comp.type === "spot") {
         const resolved = this._resolveSpotBaseAndTint(comp.name);
         if (resolved === undefined) continue;
         const { base, baseName, tintFactor: chainTintFactor } = resolved;
-        colorants.push({
+        addColorant({
           name: base.spotName ?? baseName,
           type: "spot",
           tint: tint * chainTintFactor,
@@ -806,7 +824,7 @@ export class ColorResolver {
         comp.type === "process" &&
         Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)
       ) {
-        colorants.push({ name: comp.name, type: "process", tint });
+        addColorant({ name: comp.name, type: "process", tint });
       }
     }
     if (colorants.length === 0) {

@@ -596,6 +596,20 @@ describe("spot color engine wiring", () => {
         overprint: true,
       },
     });
+    // WU-14-19: canvas runStyle carries declared textStyle for body and an
+    // explicit declared fallback layer for footnote glyphs.
+    const tfEngine = docEngine.pageEngines[0]
+      ?.collectVisibleTextFrameEngines()
+      .find((engine) => engine.data.id === "tf-fn");
+    if (!tfEngine) throw new Error("tf-fn engine missing");
+    const fnChar = tfEngine.drawList.chars.find(
+      (cmd) => cmd.runStyle.textFrame.fallbackTextStyle !== undefined,
+    );
+    expect(fnChar?.runStyle.textFrame.fallbackTextStyle).toEqual(tfEngine.declaredTextStyle);
+    const bodyChar = tfEngine.drawList.chars.find(
+      (cmd) => cmd.runStyle.textFrame.fallbackTextStyle === undefined,
+    );
+    expect(bodyChar?.runStyle.textFrame.textStyle).toEqual(tfEngine.declaredTextStyle);
   });
 
   it("auto-overprints [Black] 100% text in printPostData", async () => {

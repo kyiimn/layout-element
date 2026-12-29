@@ -137,3 +137,32 @@ describe("master canvas merge preserves document ink model (WU-13-08)", () => {
     expect("mixedInkGroups" in merged).toBe(false);
   });
 });
+
+describe("mergeMasterCanvasData legacy master textStyle (WU-14-23)", () => {
+  it("preserves the master textStyle when merging canvas edits", () => {
+    const fullDoc: DocumentData = {
+      id: "doc-master-ts",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      masters: [{
+        id: "m1",
+        prefix: "A",
+        name: "Master",
+        textStyle: { color: "SpotA", colorTint: 40, colorOverprint: true },
+        pages: [{ id: "m1p1", width: 210, height: 297, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] }],
+      }],
+      pages: [],
+    };
+    const canvasData = {
+      ...fullDoc,
+      masters: [],
+      pages: [{ id: "m1p1", masterId: "m1", width: 210, height: 297, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] }],
+    };
+    const merged = mergeMasterCanvasData(fullDoc, "m1", canvasData);
+    expect(merged.masters?.[0]?.textStyle).toEqual({ color: "SpotA", colorTint: 40, colorOverprint: true });
+  });
+});

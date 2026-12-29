@@ -1605,6 +1605,7 @@ export const mergeMasterCanvasData = (
       prefix: m.prefix,
       name: m.name,
       ...(m.basedOnMasterId !== undefined && { basedOnMasterId: m.basedOnMasterId }),
+      ...(m.textStyle !== undefined ? { textStyle: m.textStyle } : {}),
       pages: cleanedSlots,
       ...(canvasData.lockups && canvasData.lockups.length > 0 && { lockups: canvasData.lockups }),
     };

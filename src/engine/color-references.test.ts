@@ -1147,4 +1147,25 @@ describe("color-references prototype-key defense (WU-13-09)", () => {
     expect(renamed.textStyle.color).toBe("toString");
     expect(Object.prototype.hasOwnProperty.call(renamed.colors ?? {}, "toString")).toBe(false);
   });
+
+  it("drops forbidden keys in mergeColorsInDocumentData and normalizeColorSetEntries (WU-14-21)", () => {
+    const doc = makeDoc();
+    doc.colors = JSON.parse(
+      '{"__proto__":{"c":0,"m":0,"y":0,"k":100},"constructor":{"c":0,"m":0,"y":0,"k":100},"prototype":{"c":0,"m":0,"y":0,"k":100},"SpotA":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0}}}',
+    ) as CMYKColorSet;
+    expect(() => mergeColorsInDocumentData(doc, ["SpotA"], "__proto__")).toThrow(/Invalid target swatch name/);
+    const merged = mergeColorsInDocumentData(doc, ["SpotA", "__proto__", "constructor", "prototype"], "SpotB");
+    const colors = merged.colors ?? {};
+    expect(Object.getPrototypeOf(colors)).toBe(Object.prototype);
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      expect(Object.prototype.hasOwnProperty.call(colors, key)).toBe(false);
+    }
+    expect(colors.SpotB).toBeDefined();
+
+    const normalized = normalizeColorSetEntries(doc.colors);
+    expect(Object.getPrototypeOf(normalized)).toBe(Object.prototype);
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      expect(Object.prototype.hasOwnProperty.call(normalized, key)).toBe(false);
+    }
+  });
 });
