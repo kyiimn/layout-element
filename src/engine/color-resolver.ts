@@ -107,6 +107,42 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
   return entry as NormalizedColorSwatch;
 };
 
+
+/**
+ * Mixed Ink의 spot 성분 이름이 유효한지 판정한다.
+ * Base 별색 또는 그 Tint 체인만 허용하며, 다른 Mixed Ink/Process/시스템/
+ * 예약 색상/순환 체인은 거부한다.
+ */
+export const isValidMixedInkSpotComponent = (
+  colors: CMYKColorSet | undefined,
+  componentName: string,
+): boolean => {
+  if (!colors) return false;
+  let name = componentName;
+  const visited = new Set<string>();
+  while (true) {
+    if (typeof name !== "string" || name === "" || visited.has(name) ||
+        SYSTEM_SWATCH_NAMES.has(name)) {
+      return false;
+    }
+    visited.add(name);
+    if (!Object.prototype.hasOwnProperty.call(colors, name)) return false;
+    const raw = colors[name];
+    if (raw === undefined) return false;
+    const entry = normalizeSwatchEntry(raw);
+    if (entry.kind === "base") {
+      const effectiveSpotName = entry.spotName ?? name;
+      return (
+        entry.colorType === "spot" &&
+        entry.systemRole === undefined &&
+        !isReservedSpotColorantName(effectiveSpotName)
+      );
+    }
+    if (entry.kind !== "tint") return false;
+    name = entry.parentName;
+  }
+};
+
 /**
  * 문서 직렬화 시 기본값·불필요 키를 정리한다 (SC-D1 / I1).
  *
@@ -569,10 +605,7 @@ export class ColorResolver {
 
     const visitKey = `name:${name}`;
     if (visited.has(visitKey)) {
-      return {
-        kind: "process",
-        cmyk: scaleCmyk(this._defaultColor, normalizeTint(options.tint)),
-      };
+      return this._resolveProcessSpec(this._defaultColor, normalizeTint(options.tint), options);
     }
     visited.add(visitKey);
 
@@ -707,7 +740,7 @@ export class ColorResolver {
     name: string,
     visited: Set<string> = new Set(),
   ): { base: BaseColorSwatch; baseName: string; tintFactor: number } | undefined {
-    if (SYSTEM_SWATCH_NAMES.has(name)) return undefined;
+    if (!isValidMixedInkSpotComponent(this._colorSet, name)) return undefined;
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
     if (entry.kind === "base") {
@@ -830,7 +863,9 @@ export class ColorResolver {
       return this._isSpotInternal(entry.parentName, visited);
     }
     return entry.components.some(
-      (comp) => comp.type === "spot" && this._isSpotInternal(comp.name, new Set(visited)),
+      (comp) =>
+        comp.type === "spot" &&
+        isValidMixedInkSpotComponent(this._colorSet, comp.name),
     );
   }
 

@@ -160,7 +160,7 @@ import {
   createNoParentError,
 } from "./types";
 import { _LRU } from "./lru-engine";
-import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
+import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstDefinedBoolean, firstNonEmpty, firstTint, styleShallowEqual } from "./paragraph-text-utils";
 import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
@@ -3237,11 +3237,11 @@ export class TextFrameEngine {
             const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
             const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
             const ulTint = hasExplicitUlColor
-              ? firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
-              : firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              ? firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
+              : firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
             const blTint = hasExplicitBlColor
-              ? firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
-              : firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              ? firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
+              : firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
             const ulOverprint = hasExplicitUlColor
               ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
               : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);
@@ -6352,11 +6352,11 @@ export class TextFrameEngine {
             const ulColorName = hasExplicitUlColor ? explicitUlColor : firstNonEmpty(inlineStyle?.color, eff.color);
             const blColorName = hasExplicitBlColor ? explicitBlColor : firstNonEmpty(inlineStyle?.color, eff.color);
             const ulTint = hasExplicitUlColor
-              ? firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
-              : firstFinite([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              ? firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint], 100)
+              : firstTint([inlineStyle?.underlineColorTint, eff.underlineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
             const blTint = hasExplicitBlColor
-              ? firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
-              : firstFinite([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
+              ? firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint], 100)
+              : firstTint([inlineStyle?.breaklineColorTint, eff.breaklineColorTint, inlineStyle?.colorTint, eff.colorTint], 100);
             const ulOverprint = hasExplicitUlColor
               ? firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint])
               : firstDefinedBoolean([inlineStyle?.underlineColorOverprint, eff.underlineColorOverprint, inlineStyle?.colorOverprint, eff.colorOverprint]);

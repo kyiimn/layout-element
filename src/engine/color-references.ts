@@ -34,7 +34,7 @@ import {
   PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
-import { isLegacyCmykColor, normalizeSwatchEntry } from "./color-resolver";
+import { isLegacyCmykColor, isValidMixedInkSpotComponent, normalizeSwatchEntry } from "./color-resolver";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
@@ -618,8 +618,7 @@ const cleanupMixedInksAfterReplacement = (
     const hasSpot = components.some(
       (comp) =>
         comp.type === "spot" &&
-        Object.prototype.hasOwnProperty.call(colors, comp.name) &&
-        colors[comp.name] !== undefined,
+        isValidMixedInkSpotComponent(colors, comp.name),
     );
 
     if (components.length === 0 || !hasSpot) {
@@ -729,12 +728,21 @@ const collectAffectedMixedInkKeys = (
 ): Set<string> => {
   const affected = new Set<string>();
   if (!doc.colors) return affected;
-  for (const [key, entry] of Object.entries(doc.colors)) {
-    if (entry === undefined) continue;
-    const normalized = normalizeSwatchEntry(entry);
-    if (normalized.kind !== "mixed-ink") continue;
-    if (normalized.components.some((comp) => comp.type === "spot" && sourceNames.has(comp.name))) {
-      affected.add(key);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [key, entry] of Object.entries(doc.colors)) {
+      if (entry === undefined || affected.has(key)) continue;
+      const normalized = normalizeSwatchEntry(entry);
+      if (normalized.kind !== "mixed-ink") continue;
+      if (normalized.components.some(
+        (comp) =>
+          comp.type === "spot" &&
+          (sourceNames.has(comp.name) || affected.has(comp.name)),
+      )) {
+        affected.add(key);
+        changed = true;
+      }
     }
   }
   return affected;

@@ -177,3 +177,80 @@ describe("normalizeDocumentData — Ink Manager & overprint hardening (WU-P8-07)
     expect(normalized.footnoteOptions?.continuationRuleAbove.overprint).toBe(false);
   });
 });
+
+describe("normalizeDocumentData — non-finite tint SSOT (WU-11-05)", () => {
+  const makeDocWith = (extra: Partial<DocumentData> = {}): DocumentData => ({
+    width: 210,
+    height: 297,
+    columns: 1,
+    gap: 0,
+    paragraphStyle: {},
+    textStyle: {},
+    pages: [{
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: { colorTint: Number.NaN, outlineColorTint: Number.POSITIVE_INFINITY },
+      children: [{
+        type: "frame",
+        id: "f-tint",
+        left: 0,
+        top: 0,
+        width: 10,
+        height: 10,
+        backgroundTint: Number.NaN,
+        borderTint: Number.POSITIVE_INFINITY,
+        lineStyle: { strokeTint: Number.NaN },
+        children: [],
+      }],
+    }],
+    ...extra,
+  });
+
+  it("turns explicit non-finite tint fields into 0 instead of omitting them", () => {
+    const normalized = normalizeDocumentData(makeDocWith());
+    const page = normalized.pages[0]!;
+    expect(page.textStyle?.colorTint).toBe(0);
+    expect(page.textStyle?.outlineColorTint).toBe(0);
+    const frame = page.children![0]!;
+    expect(frame.backgroundTint).toBe(0);
+    expect(frame.borderTint).toBe(0);
+    expect(frame.lineStyle?.strokeTint).toBe(0);
+  });
+
+  it("turns non-finite image/columnRule/table/note tint values into 0", () => {
+    const normalized = normalizeDocumentData({
+      ...makeDocWith(),
+      pages: [{
+        width: 210, height: 297, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {},
+        children: [
+          {
+            type: "frame", id: "tf", left: 0, top: 0, width: 10, height: 10,
+            children: {
+              type: "text-frame", id: "tf1", column: [4, 4], gap: [1],
+              columnRule: { width: 0.5, color: "SpotA", tint: Number.NaN },
+            },
+          },
+          {
+            type: "frame", id: "imgf", left: 0, top: 0, width: 10, height: 10,
+            children: { type: "image", id: "img", dpi: 300, url: "a.png", colorizeTint: Number.NaN },
+          },
+        ],
+      }],
+      footnoteOptions: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, color: "SpotA", tint: Number.POSITIVE_INFINITY },
+      },
+    });
+    const children = normalized.pages[0]!.children!;
+    const tf = children[0]!.children;
+    if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
+    expect(tf.columnRule?.tint).toBe(0);
+    const img = children[1]!.children;
+    if (!img || Array.isArray(img) || img.type !== "image") throw new Error("expected image");
+    expect(img.colorizeTint).toBe(0);
+    expect(normalized.footnoteOptions?.ruleAbove.tint).toBe(0);
+  });
+});

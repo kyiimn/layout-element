@@ -13,6 +13,7 @@
  */
 
 import type { TextInlineStyle, TextPartData, TextLineData } from "@/types";
+import { clampTintPercent } from "./tint";
 
 /**
  * 두 인라인 스타일이 필드 단위로 동일한지 비교한다.
@@ -143,6 +144,21 @@ export const firstNonEmptyColorName = (
  * @returns 첫 유효 숫자 또는 기본값
  * @throws 없음
  */
+/**
+ * 첫 정의된 tint를 SSOT 계약으로 클램핑한다(명시적 비유한 값 → 0).
+ *
+ * @param values - 우선순위 순 tint/undefined 목록
+ * @param fallback - 모두 미지정일 때 기본값
+ * @returns 클램핑된 tint
+ * @throws 없음
+ */
+export function firstTint(values: (number | undefined)[], fallback: number): number {
+  for (const value of values) {
+    if (value !== undefined) return clampTintPercent(value);
+  }
+  return fallback;
+}
+
 export function firstFinite(values: (number | undefined)[], fallback: number): number {
   for (const value of values) {
     if (value !== undefined && Number.isFinite(value)) return value;

@@ -1052,3 +1052,23 @@ describe("color-references — mixedInkGroups cleanup without colors (WU-P8.1-12
     expect(second.mixedInkGroups).toBeUndefined();
   });
 });
+
+describe("color-references nested mixed-ink cleanup (WU-11-06)", () => {
+  it("removes mixed inks whose only spot component is a nested mixed ink after replacement", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      InnerMix: {
+        kind: "mixed-ink",
+        components: [{ name: "SpotA", type: "spot", tint: 100 }],
+      },
+      OuterNested: {
+        kind: "mixed-ink",
+        components: [{ name: "InnerMix", type: "spot", tint: 100 }],
+      },
+    };
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "ProcessRed");
+    expect(replaced.colors?.InnerMix).toBeUndefined();
+    expect(replaced.colors?.OuterNested).toBeUndefined();
+  });
+});

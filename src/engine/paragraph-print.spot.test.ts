@@ -123,6 +123,56 @@ describe("footnote print outline and decoration inheritance (WU-10-01/02)", () =
     });
   });
 
+  it("uses fill spot paint for footnote outline color/spec when outlineColor is omitted (WU-11-03)", () => {
+    const registry = makeRegistry();
+    const parts = buildFootnotePrintParts({
+      glyphAreas: [glyphArea({})],
+      absLeftMm: 0,
+      absTopMm: 0,
+      absTransform: undefined,
+      colorRegistry: registry,
+      fontLoader: { getFontFamily: (name?: string) => name ?? "sans-serif" },
+      fnEffText: { color: "PANTONE 185 C", outline: 0.05 },
+      fallbackTextStyle: {},
+      fallbackInheritStyle: {},
+      frameEffectiveText: {},
+      widthRatio: 1,
+      spaceRatio: 0.5,
+    });
+    const char = parts.chars[0]!;
+    expect(char.outlineColor).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+    expect(char.outlineColorSpec).toMatchObject({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+    });
+  });
+
+  it("keeps an explicit outlineColor spot independent from the footnote fill spot (WU-11-03)", () => {
+    const registry = makeRegistry();
+    const parts = buildFootnotePrintParts({
+      glyphAreas: [glyphArea({})],
+      absLeftMm: 0,
+      absTopMm: 0,
+      absTransform: undefined,
+      colorRegistry: registry,
+      fontLoader: { getFontFamily: (name?: string) => name ?? "sans-serif" },
+      fnEffText: {
+        color: "PANTONE 185 C",
+        outline: 0.05,
+        outlineColor: "PANTONE 300 C",
+      },
+      fallbackTextStyle: {},
+      fallbackInheritStyle: {},
+      frameEffectiveText: {},
+      widthRatio: 1,
+      spaceRatio: 0.5,
+    });
+    expect(parts.chars[0]!.outlineColorSpec).toMatchObject({
+      kind: "spot",
+      spotName: "PANTONE 300 C",
+    });
+  });
+
   it("allows inline outline:false to disable inherited footnote outline", () => {
     const registry = makeRegistry();
     const parts = buildFootnotePrintParts({

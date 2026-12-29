@@ -29,6 +29,7 @@ import {
   resolveEffectiveCornerRadii,
 } from "./corner-radius";
 import { normalizeFrameShape } from "./ellipse-geometry";
+import { normalizeOptionalTint } from "./tint";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
@@ -435,17 +436,12 @@ export class FrameEngine {
     for (const key of ["backgroundTint", "borderTint"] as const) {
       if (!(key in out)) continue;
       const value = out[key];
-      if (typeof value !== "number" || !Number.isFinite(value)) {
+      const normalized = normalizeOptionalTint(value);
+      if (normalized === undefined) {
         delete out[key];
         changed = true;
-        continue;
-      }
-      const clamped = Math.max(0, Math.min(100, value));
-      if (clamped === 100) {
-        delete out[key];
-        changed = true;
-      } else if (clamped !== value) {
-        out[key] = clamped;
+      } else if (normalized !== value) {
+        out[key] = normalized;
         changed = true;
       }
     }

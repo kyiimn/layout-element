@@ -38,6 +38,7 @@ import {
   type TextInlineStyle,
   type TextStyle,
 } from "@/types";
+import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import { sanitizeSwatchForSerialization } from "./color-resolver";
@@ -494,8 +495,14 @@ const cleanStyleColorDefaults = <T extends object>(
   for (const field of STYLE_TINT_FIELDS) {
     if (!(field in record)) continue;
     const value = record[field];
-    if (value === undefined || (stripDefaultTint && value === COLOR_TINT_DEFAULT)) {
+    const normalized = normalizeOptionalTint(value);
+    if (normalized === undefined) {
+      // Preserve an explicit 100 override in inherited layers; omit it only
+      // for the root style or when the field is undefined/invalid/>100.
+      if (!stripDefaultTint && value === COLOR_TINT_DEFAULT) continue;
       delete ensure()[field];
+    } else if (normalized !== value) {
+      ensure()[field] = normalized;
     }
   }
   for (const field of STYLE_OVERPRINT_FIELDS) {
@@ -573,11 +580,15 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   let columnRule = tf.columnRule;
   if (columnRule) {
     const record = columnRule as unknown as Record<string, unknown>;
-    const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
+    const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
+    const changedTint = "tint" in record && nextTint !== record.tint;
     const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
-      if (changedTint) delete nextRule.tint;
+      if (changedTint) {
+        if (nextTint === undefined) delete nextRule.tint;
+        else nextRule.tint = nextTint;
+      }
       if (changedOverprint) delete nextRule.overprint;
       columnRule = nextRule as unknown as typeof columnRule;
     }
@@ -610,9 +621,15 @@ const cleanImageColorDefaults = (image: ImageData): ImageData => {
   const record = image as unknown as Record<string, unknown>;
   let changed = false;
   const out: Record<string, unknown> = { ...record };
-  if ("colorizeTint" in out && (out.colorizeTint === undefined || out.colorizeTint === COLOR_TINT_DEFAULT)) {
-    delete out.colorizeTint;
-    changed = true;
+  if ("colorizeTint" in out) {
+    const normalized = normalizeOptionalTint(out.colorizeTint);
+    if (normalized === undefined) {
+      delete out.colorizeTint;
+      changed = true;
+    } else if (normalized !== out.colorizeTint) {
+      out.colorizeTint = normalized;
+      changed = true;
+    }
   }
   if ("colorizeOverprint" in out && typeof out.colorizeOverprint !== "boolean") {
     delete out.colorizeOverprint;
@@ -636,8 +653,14 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
   const out: Record<string, unknown> = { ...(cell as unknown as Record<string, unknown>) };
   let changed = false;
   for (const field of ["backgroundTint", "diagonalTint"] as const) {
-    if (field in out && (out[field] === undefined || out[field] === COLOR_TINT_DEFAULT)) {
+    if (!(field in out)) continue;
+    const value = out[field];
+    const normalized = normalizeOptionalTint(value);
+    if (normalized === undefined) {
       delete out[field];
+      changed = true;
+    } else if (normalized !== value) {
+      out[field] = normalized;
       changed = true;
     }
   }
@@ -672,11 +695,15 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
   if (table.borders) {
     const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
       const record = face as unknown as Record<string, unknown>;
-      const changedTint = "tint" in record && (record.tint === undefined || record.tint === COLOR_TINT_DEFAULT);
+      const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
+      const changedTint = "tint" in record && nextTint !== record.tint;
       const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
       if (!changedTint && !changedOverprint) return face;
       const out = { ...record };
-      if (changedTint) delete out.tint;
+      if (changedTint) {
+        if (nextTint === undefined) delete out.tint;
+        else out.tint = nextTint;
+      }
       if (changedOverprint) delete out.overprint;
       return out as unknown as import("@/types").BorderFace;
     };
@@ -727,8 +754,14 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
   const out: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>) };
   let changed = false;
   for (const field of ["backgroundTint", "borderTint"] as const) {
-    if (field in out && (out[field] === undefined || out[field] === COLOR_TINT_DEFAULT)) {
+    if (!(field in out)) continue;
+    const value = out[field];
+    const normalized = normalizeOptionalTint(value);
+    if (normalized === undefined) {
       delete out[field];
+      changed = true;
+    } else if (normalized !== value) {
+      out[field] = normalized;
       changed = true;
     }
   }
@@ -740,11 +773,15 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
   }
   if (frame.lineStyle) {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
-    const changedTint = "strokeTint" in ls && (ls.strokeTint === undefined || ls.strokeTint === COLOR_TINT_DEFAULT);
+    const nextTint = "strokeTint" in ls ? normalizeOptionalTint(ls.strokeTint) : undefined;
+    const changedTint = "strokeTint" in ls && nextTint !== ls.strokeTint;
     const changedOverprint = "strokeOverprint" in ls && typeof ls.strokeOverprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextLs = { ...ls };
-      if (changedTint) delete nextLs.strokeTint;
+      if (changedTint) {
+        if (nextTint === undefined) delete nextLs.strokeTint;
+        else nextLs.strokeTint = nextTint;
+      }
       if (changedOverprint) delete nextLs.strokeOverprint;
       changed = true;
       if (Object.keys(nextLs).length === 0) delete out.lineStyle;
@@ -841,11 +878,15 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
     const rule = out[key];
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
-    const changedTint = "tint" in r && (r.tint === undefined || r.tint === COLOR_TINT_DEFAULT);
+    const nextTint = "tint" in r ? normalizeOptionalTint(r.tint) : undefined;
+    const changedTint = "tint" in r && nextTint !== r.tint;
     const changedOverprint = "overprint" in r && typeof r.overprint !== "boolean";
     if (!changedTint && !changedOverprint) continue;
     const nextRule = { ...r };
-    if (changedTint) delete nextRule.tint;
+    if (changedTint) {
+      if (nextTint === undefined) delete nextRule.tint;
+      else nextRule.tint = nextTint;
+    }
     if (changedOverprint) delete nextRule.overprint;
     out[key] = nextRule;
     changed = true;

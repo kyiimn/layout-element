@@ -208,3 +208,25 @@ describe('FrameData.opacity — engine serialization & printPostData', () => {
     expect('opacity' in frameEngine.extractData).toBe(false);
   });
 });
+
+describe('FrameData non-finite tint normalization (WU-11-05)', () => {
+  it('turns NaN/Infinity backgroundTint and borderTint into 0', async () => {
+    const page = await makePage([
+      {
+        type: 'frame',
+        id: 'f-tint-nonfinite',
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 20,
+        height: 20,
+        backgroundTint: Number.NaN,
+        borderTint: Number.POSITIVE_INFINITY,
+        children: [],
+      },
+    ]);
+    const frame = page.extractData.children![0]!;
+    expect(frame.backgroundTint).toBe(0);
+    expect(frame.borderTint).toBe(0);
+  });
+});

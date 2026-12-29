@@ -555,6 +555,41 @@ describe("ColorResolver mixed ink spot component recursion (WU-P8-06)", () => {
   });
 });
 
+describe("ColorResolver cyclic overprint and nested mixed-ink contract (WU-11-04)", () => {
+  it("preserves overprint options on cyclic tint-chain fallback", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      CycleA: { kind: "tint", parentName: "CycleB", tint: 50 },
+      CycleB: { kind: "tint", parentName: "CycleA", tint: 50 },
+    });
+    const spec = engine.getPrintColorSpec("CycleA", { overprint: true });
+    expect(spec).toMatchObject({ kind: "process", overprint: true, overprintMode: 1 });
+  });
+
+  it("rejects nested mixed-ink spot components consistently in isSpot and PrintColorSpec", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      BaseSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      InnerMixed: {
+        kind: "mixed-ink",
+        components: [{ name: "BaseSpot", type: "spot", tint: 100 }],
+      },
+      OuterMixed: {
+        kind: "mixed-ink",
+        components: [{ name: "InnerMixed", type: "spot", tint: 100 }],
+      },
+    });
+    expect(engine.isSpot("InnerMixed")).toBe(true);
+    expect(engine.isSpot("OuterMixed")).toBe(false);
+    expect(engine.getPrintColorSpec("OuterMixed")).toEqual({ kind: "none" });
+  });
+});
+
 describe("ColorResolver spot PrintColorSpec overprintMode (WU-P8-09)", () => {
   it("emits the ink manager defaultOverprintMode for overprinted spots", () => {
     const engine = ColorRegistryEngineImpl.create();

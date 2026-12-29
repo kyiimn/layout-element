@@ -35,22 +35,13 @@ import type {
   TextInlineData,
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
-import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName } from "./paragraph-text-utils";
+import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName, firstTint } from "./paragraph-text-utils";
 import { resolveTextRunPaintColor, resolveTextOutlineOverprint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 import { lineSpaceAfterMm } from "./style-resolver";
 import { DEFAULT_COLOR_CMYK } from "./color-resolver";
-import { clampTintPercent } from "./tint";
-
-/** 첫 정의된 tint를 SSOT 계약으로 클램핑한다(명시적 비유한 값 → 0). */
-const firstTint = (values: Array<number | undefined>, fallback: number): number => {
-  for (const value of values) {
-    if (value !== undefined) return clampTintPercent(value);
-  }
-  return fallback;
-};
 
 /** print 빌더가 소비하는 최소 색상 레지스트리 계약. */
 type PrintColorRegistry = {
@@ -564,9 +555,14 @@ export function buildFootnotePrintParts(args: {
       for (const glyph of gBlock.glyphs) {
         const ist = glyph.inlineStyle;
         const chFs = glyph.fontSizeMm;
-        const chColName = firstNonEmptyColorName(ist?.color, defaultFnColor) ?? '';
+        const { name: chColName, tint: chTint } = resolveTextRunPaintColor(
+          ist,
+          fnEffText,
+          fallbackTextStyle ?? {},
+          "color",
+          fallbackInheritStyle,
+        );
         const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
-        const chTint = firstTint([ist?.colorTint, defaultFnTint], 100);
         const chOverprint = firstDefinedBoolean([ist?.colorOverprint, defaultFnOverprint]);
         const chColorSpec = resolvePrintColorSpec(colorRegistry, chColName, {
           tint: chTint,
@@ -590,14 +586,18 @@ export function buildFootnotePrintParts(args: {
           "outline",
           fallbackInheritStyle,
         );
-        const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
+        // Fill and outline must resolve the exact same effective color name
+        // when outlineColor is omitted; otherwise outline falls back to K100
+        // while outlineColor (cmyk) uses the fill color.
+        const effectiveOlColorName = chOlColorName !== '' ? chOlColorName : chColName;
+        const chOlCmyk = effectiveOlColorName !== '' ? colorRegistry.get(effectiveOlColorName) : chCmyk;
         const chOlOverprint = resolveTextOutlineOverprint(
           ist,
           fnEffText,
           fallbackTextStyle ?? {},
           fallbackInheritStyle,
         );
-        const chOlColorSpec = resolvePrintColorSpec(colorRegistry, chOlColorName, {
+        const chOlColorSpec = resolvePrintColorSpec(colorRegistry, effectiveOlColorName, {
           tint: chOlTint,
           ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),
           isTextOrLine: true,

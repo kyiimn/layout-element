@@ -16,7 +16,7 @@ import {
 import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTextWrap } from "./overlap-engine";
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
-import { clampUnitTint } from "./tint";
+import { clampTintPercent, normalizeOptionalTint } from "./tint";
 
 export type RgbaData = {
   data: Uint8Array;
@@ -43,7 +43,7 @@ export const colorizeGrayscalePixels = (
   tintPct: number,
 ): Uint8Array => {
   const out = new Uint8Array(rgba.length);
-  const tint = clampUnitTint(tintPct);
+  const tint = clampTintPercent(tintPct) / 100;
   const spotR = Math.max(0, Math.min(255, spotRgb.r));
   const spotG = Math.max(0, Math.min(255, spotRgb.g));
   const spotB = Math.max(0, Math.min(255, spotRgb.b));
@@ -832,16 +832,13 @@ const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
   const fx = normalizeImageFlip(rawFx);
   const fy = normalizeImageFlip(rawFy);
   const rot = normalizeImageRotation(rawRot);
-  const colorizeTint =
-    typeof rawColorizeTint === "number" && Number.isFinite(rawColorizeTint)
-      ? Math.max(0, Math.min(100, rawColorizeTint))
-      : undefined;
+  const colorizeTint = normalizeOptionalTint(rawColorizeTint);
   return {
     ...rest,
     ...(fx !== undefined ? { flipX: fx } : {}),
     ...(fy !== undefined ? { flipY: fy } : {}),
     ...(rot !== undefined ? { rotation: rot } : {}),
-    ...(colorizeTint !== undefined && colorizeTint !== 100 ? { colorizeTint } : {}),
+    ...(colorizeTint !== undefined ? { colorizeTint } : {}),
     ...(typeof rawColorizeOverprint === "boolean" ? { colorizeOverprint: rawColorizeOverprint } : {}),
     ...(rawPlacedSpotInks !== undefined && rawPlacedSpotInks.length > 0
       ? { placedSpotInks: rawPlacedSpotInks }

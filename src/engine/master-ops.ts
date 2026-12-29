@@ -1000,9 +1000,18 @@ export const mergeFrameLayoutFromMaster = (
   syncOptionalFrameField(next, masterFrame, "borderLeftWidth");
   syncOptionalFrameField(next, masterFrame, "borderStyle");
   syncOptionalFrameField(next, masterFrame, "borderColor");
+  syncOptionalFrameField(next, masterFrame, "borderTint");
+  syncOptionalFrameField(next, masterFrame, "borderOverprint");
   syncOptionalFrameField(next, masterFrame, "backgroundColor");
+  syncOptionalFrameField(next, masterFrame, "backgroundTint");
+  syncOptionalFrameField(next, masterFrame, "backgroundOverprint");
   syncOptionalFrameField(next, masterFrame, "backgroundOpacity");
   syncOptionalFrameField(next, masterFrame, "opacity");
+  if (masterFrame.lineStyle !== undefined) {
+    next.lineStyle = { ...masterFrame.lineStyle };
+  } else {
+    delete next.lineStyle;
+  }
 
   if (masterFrame.visible === false) {
     next.visible = false;

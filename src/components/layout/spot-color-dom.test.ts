@@ -173,7 +173,7 @@ describe("spot color DOM component regressions", () => {
     image.data = { ...base, colorizeTint: 150 };
     expect(image.colorizeTint).toBeUndefined();
     image.data = { ...base, colorizeTint: Number.POSITIVE_INFINITY };
-    expect(image.colorizeTint).toBeUndefined();
+    expect(image.colorizeTint).toBe(0);
     image.data = { ...base, colorizeTint: -5 };
     expect(image.colorizeTint).toBe(0);
     image.data = { ...base, colorizeTint: 45 };
@@ -238,7 +238,7 @@ describe("spot color DOM component regressions", () => {
     expect(frame.backgroundOverprint).toBe(true);
 
     frame.data = { ...base, backgroundTint: Number.NaN };
-    expect(frame.backgroundTint).toBeUndefined();
+    expect(frame.backgroundTint).toBe(0);
   });
 
   it("normalizes td set data backgroundTint and diagonalTint consistently", async () => {
@@ -255,7 +255,7 @@ describe("spot color DOM component regressions", () => {
 
     td.data = { ...base, backgroundTint: -5, diagonalTint: Number.NaN };
     expect(td.backgroundTint).toBe(0);
-    expect(td.diagonalTint).toBeUndefined();
+    expect(td.diagonalTint).toBe(0);
 
     td.data = { ...base, diagonalTint: 60 };
     expect(td.diagonalTint).toBe(60);
