@@ -12,7 +12,16 @@ export type TextColorLayer = {
   outlineColor?: string;
   outlineColorTint?: number;
   outlineColorOverprint?: boolean;
+  underlineColor?: string;
+  underlineColorTint?: number;
+  underlineColorOverprint?: boolean;
+  breaklineColor?: string;
+  breaklineColorTint?: number;
+  breaklineColorOverprint?: boolean;
 };
+
+/** 장식선 종류. */
+export type TextDecorationKind = "underline" | "breakline";
 
 /** 결합 해석된 텍스트 run의 페인트 계약. */
 export type ResolvedTextPaint = {
@@ -31,7 +40,7 @@ export type ResolvedTextPaint = {
  */
 const findWinningColorIndex = (
   layers: ReadonlyArray<TextColorLayer | undefined>,
-  key: "color" | "outlineColor",
+  key: "color" | "outlineColor" | "underlineColor" | "breaklineColor",
 ): number => {
   for (let i = 0; i < layers.length; i += 1) {
     const v = layers[i]?.[key];
@@ -123,6 +132,70 @@ export const resolveTextRunPaint = (
 };
 
 /**
+ * 장식선(밑줄/취소선)의 색상·tint·overprint를 레이어 결합 규칙으로 해석한다.
+ * 명시적 장식 색상이 없으면 본문 색상 결정 레이어 이하의 장식 tint/overprint만 적용한다.
+ *
+ * @param inline - 인라인 스타일 레이어
+ * @param declaredTextStyle - 문단/프레임 선언 텍스트 스타일 레이어
+ * @param inherit - 상속 스타일 레이어
+ * @param kind - 장식선 종류
+ * @param fallbackInherit - 최하위 폴백 상속 레이어
+ * @returns 결합 해석된 장식선 페인트
+ * @throws 없음
+ */
+export const resolveTextDecorationPaint = (
+  inline: TextInlineStyle | undefined,
+  declaredTextStyle: TextStyle | undefined,
+  inherit: Partial<InheritStyle>,
+  kind: TextDecorationKind,
+  fallbackInherit?: InheritFallback,
+): ResolvedTextPaint => {
+  const colorKey = kind === "underline" ? "underlineColor" : "breaklineColor";
+  const tintKey = kind === "underline" ? "underlineColorTint" : "breaklineColorTint";
+  const opKey = kind === "underline" ? "underlineColorOverprint" : "breaklineColorOverprint";
+  const layers: ReadonlyArray<TextColorLayer | undefined> = [
+    inline,
+    declaredTextStyle,
+    inherit,
+    fallbackInherit,
+  ];
+  const decoIdx = findWinningColorIndex(layers, colorKey);
+  if (decoIdx >= 0) {
+    const bound = decoIdx + 1;
+    return {
+      name: layers[decoIdx]?.[colorKey]?.trim() ?? "",
+      tint: resolveChainedTint(
+        layers.slice(0, bound).map((layer) => layer?.[tintKey]),
+        100,
+      ),
+      overprint: firstDefinedBoolean(
+        layers.slice(0, bound).map((layer) => layer?.[opKey]),
+      ),
+    };
+  }
+  const basePaint = resolveTextRunPaint(
+    inline,
+    declaredTextStyle,
+    inherit,
+    "color",
+    fallbackInherit,
+  );
+  const baseColorIdx = findWinningColorIndex(layers, "color");
+  const baseBound = baseColorIdx >= 0 ? baseColorIdx + 1 : layers.length;
+  return {
+    name: basePaint.name,
+    tint: resolveChainedTint(
+      layers.slice(0, baseBound).map((layer) => layer?.[tintKey]),
+      basePaint.tint,
+    ),
+    overprint:
+      firstDefinedBoolean(
+        layers.slice(0, baseBound).map((layer) => layer?.[opKey]),
+      ) ?? basePaint.overprint,
+  };
+};
+
+/**
  * 텍스트 run의 색상 이름과 tint를 해석한다(기존 하위 호환 API).
  *
  * @param inline - 인라인 스타일 레이어
@@ -171,14 +244,16 @@ export const resolveTextOutlineOverprint = (
 /**
  * 외곽선 overprint가 활성인지 판정한다.
  *
- * @param effective - 유효 문단/프레임 텍스트 스타일
+ * @param declaredOrEffective - 선언 또는 유효 문단/프레임 텍스트 스타일
  * @param inlineStyle - 인라인 스타일
+ * @param inherit - 상속 스타일 레이어
  * @returns 외곽선이 있고 overprint가 true이면 true
  * @throws 없음
  */
 export const resolveTextOutlineOverprintActive = (
-  effective: TextStyle | undefined,
+  declaredOrEffective: TextStyle | undefined,
   inlineStyle: TextInlineStyle | undefined,
+  inherit: Partial<InheritStyle> = {},
 ): boolean =>
-  (inlineStyle?.outline ?? effective?.outline ?? 0) > 0 &&
-  resolveTextOutlineOverprint(inlineStyle, effective, {}) === true;
+  (inlineStyle?.outline ?? declaredOrEffective?.outline ?? inherit.outline ?? 0) > 0 &&
+  resolveTextOutlineOverprint(inlineStyle, declaredOrEffective, inherit) === true;

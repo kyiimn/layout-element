@@ -854,6 +854,27 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(synced.inkManager?.inks?.SpotY).toEqual({ solidity: 0.4 });
   });
 
+  it("skips forbidden color-map keys during book color synchronization (WU-13.1-08)", () => {
+    const source: DocumentData = {
+      ...sourceDoc(),
+      colors: JSON.parse(
+        '{"__proto__":{"c":0,"m":0,"y":0,"k":100},"SpotA":{"c":0,"m":255,"y":0,"k":0}}',
+      ) as NonNullable<DocumentData["colors"]>,
+    };
+    const target: DocumentData = {
+      ...targetDoc(),
+      colors: JSON.parse(
+        '{"constructor":{"c":0,"m":0,"y":0,"k":100},"SpotA":{"c":0,"m":255,"y":0,"k":0}}',
+      ) as NonNullable<DocumentData["colors"]>,
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, {});
+    const colors = synced.colors ?? {};
+    expect(Object.getPrototypeOf(colors)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(colors, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(colors, "constructor")).toBe(false);
+    expect(colors.SpotA).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+  });
+
   it("skips __proto__/constructor/prototype ink keys and uses own-property lookup (WU-13-09)", () => {
     const source: DocumentData = {
       ...sourceDoc(),

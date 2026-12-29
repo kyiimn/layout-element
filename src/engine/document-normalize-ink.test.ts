@@ -178,6 +178,21 @@ describe("normalizeDocumentData — Ink Manager & overprint hardening (WU-P8-07)
   });
 });
 
+describe("normalizeDocumentData — forbidden color-map keys (WU-13.1-08)", () => {
+  it("drops __proto__/constructor/prototype swatch keys and preserves valid colors", () => {
+    const colors = JSON.parse(
+      '{"__proto__":{"c":0,"m":0,"y":0,"k":100},"constructor":{"c":0,"m":0,"y":0,"k":100},"prototype":{"c":0,"m":0,"y":0,"k":100},"SpotA":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0}}}',
+    ) as NonNullable<DocumentData["colors"]>;
+    const normalized = normalizeDocumentData(makeDoc({ colors }));
+    const result = normalized.colors ?? {};
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(result, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result, "constructor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result, "prototype")).toBe(false);
+    expect(result.SpotA).toBeDefined();
+  });
+});
+
 describe("normalizeDocumentData — non-finite tint SSOT (WU-11-05)", () => {
   const makeDocWith = (extra: Partial<DocumentData> = {}): DocumentData => ({
     width: 210,

@@ -488,6 +488,9 @@ const renameColorSetKey = (
   from: string,
   to: string,
 ): CMYKColorSet | undefined => {
+  if (FORBIDDEN_INK_KEYS.has(to)) {
+    throw new Error(`Invalid target swatch name "${to}"`);
+  }
   if (!colors || !Object.prototype.hasOwnProperty.call(colors, from) || from === to) return colors;
   if (Object.prototype.hasOwnProperty.call(colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
@@ -495,6 +498,7 @@ const renameColorSetKey = (
   const next: CMYKColorSet = {};
   const sourceEntry = colors[from];
   for (const [key, value] of Object.entries(colors)) {
+    if (FORBIDDEN_INK_KEYS.has(key)) continue;
     if (key === from) {
       next[to] = sourceEntry as ColorSwatchEntry;
       continue;

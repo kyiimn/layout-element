@@ -1,4 +1,4 @@
-import { resolveTextOutlineOverprintActive } from "@/engine";
+import { resolveTextRunPaint } from "@/engine";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
@@ -11,6 +11,7 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
+import type { InheritStyle } from "@/types";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -759,10 +760,15 @@ export class LayoutColumnElement extends HTMLElement {
    * ```
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
-    const effective = this.model?.effectiveTextStyle;
+    const declared = this.model?.declaredTextStyle;
+    const inherit: Partial<InheritStyle> = this.model?.inheritStyle ?? {};
+    const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
+    const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
+    const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
+    const fillOverprintActive = fillPaint.overprint === true;
+    const outlineOverprintActive = outlineEm > 0 && outlinePaint.overprint === true;
+
     if (!inlineStyle) {
-      const fillOverprintActive = effective?.colorOverprint === true;
-      const outlineOverprintActive = resolveTextOutlineOverprintActive(effective, undefined);
       if (fillOverprintActive || outlineOverprintActive) {
         charEl.setAttribute('data-overprint', 'true');
       } else {
@@ -784,18 +790,10 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.color !== undefined ||
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
-    let fillOverprintActive = false;
     if (hasColorOverride) {
-      const colorName = inlineStyle.color ?? effective?.color ?? '';
-      const colorTint = inlineStyle.colorTint ?? effective?.colorTint;
-      const colorOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
-      charEl.style.color = colorName !== ''
-        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
+      charEl.style.color = fillPaint.name !== ''
+        ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
         : '';
-      fillOverprintActive = colorOverprint === true;
-    } else {
-      const effectiveFillOverprint = inlineStyle.colorOverprint ?? effective?.colorOverprint;
-      fillOverprintActive = effectiveFillOverprint === true;
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== this.model!.fontSize) {
       charEl.style.fontSize = `${inlineStyle.fontSize}mm`;
@@ -810,31 +808,15 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.outlineColorOverprint !== undefined;
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
-      const outlineEm = inlineStyle.outline ?? effective?.outline ?? 0;
       if (outlineEm > 0) {
-        const explicitOutlineColor =
-          (inlineStyle.outlineColor !== undefined && inlineStyle.outlineColor !== ''
-            ? inlineStyle.outlineColor
-            : undefined)
-          ?? (effective?.outlineColor !== undefined && effective.outlineColor !== ''
-            ? effective.outlineColor
-            : undefined);
-        const hasExplicitOutlineColor = explicitOutlineColor !== undefined;
-        const outlineColorName = hasExplicitOutlineColor
-          ? explicitOutlineColor
-          : (inlineStyle.color ?? effective?.color ?? '');
-        const outlineTint = hasExplicitOutlineColor
-          ? (inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? 100)
-          : (inlineStyle.outlineColorTint ?? effective?.outlineColorTint ?? inlineStyle.colorTint ?? effective?.colorTint);
-        const outlineCssColor = outlineColorName !== ''
-          ? ColorRegistry.getInstance().getCSSColor(outlineColorName, outlineTint)
+        const outlineCssColor = outlinePaint.name !== ''
+          ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
           : '';
         charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
       } else {
         charEl.style.webkitTextStroke = '';
       }
     }
-    const outlineOverprintActive = resolveTextOutlineOverprintActive(effective, inlineStyle);
     if (fillOverprintActive || outlineOverprintActive) {
       charEl.setAttribute('data-overprint', 'true');
     } else {

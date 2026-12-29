@@ -156,6 +156,7 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   if (entries.length === 0) return undefined;
   const result: CMYKColorSet = {};
   for (const [name, entry] of entries) {
+    if (FORBIDDEN_INK_KEYS.has(name)) continue;
     if (typeof entry !== "object" || entry === null) continue;
     result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
   }

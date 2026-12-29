@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  resolveTextDecorationPaint,
   resolveTextOutlineOverprint,
   resolveTextOutlineOverprintActive,
   resolveTextRunPaint,
@@ -39,6 +40,12 @@ describe("text run paint inheritance", () => {
     expect(resolveTextOutlineOverprintActive(fill, { outlineColor: "Outline" })).toBe(false);
     expect(resolveTextOutlineOverprintActive(fill, { outlineColorOverprint: false })).toBe(false);
     expect(resolveTextOutlineOverprintActive(fill, { outline: 0 })).toBe(false);
+    expect(
+      resolveTextOutlineOverprintActive({ outline: 0.05 }, undefined, {
+        color: "SpotA",
+        colorOverprint: true,
+      }),
+    ).toBe(true);
   });
 
   it("drops lower-layer tint and overprint when a higher layer replaces the color", () => {
@@ -67,5 +74,51 @@ describe("text run paint inheritance", () => {
         "outline",
       ),
     ).toEqual({ name: "OutlineTop", tint: 55, overprint: false });
+  });
+
+  it("resolves explicit decoration paint without lower-layer tint/overprint leaks", () => {
+    expect(
+      resolveTextDecorationPaint(
+        undefined,
+        { underlineColor: "DecorTop" },
+        { underline: true, underlineColor: "DecorLow", underlineColorTint: 40, underlineColorOverprint: true },
+        "underline",
+      ),
+    ).toEqual({ name: "DecorTop", tint: 100, overprint: undefined });
+    expect(
+      resolveTextDecorationPaint(
+        { underlineColor: "DecorInline" },
+        { underlineColor: "DecorTop", underlineColorTint: 60, underlineColorOverprint: true },
+        { underline: true, underlineColor: "DecorLow", underlineColorTint: 40, underlineColorOverprint: true },
+        "underline",
+      ),
+    ).toEqual({ name: "DecorInline", tint: 100, overprint: undefined });
+    expect(
+      resolveTextDecorationPaint(
+        undefined,
+        { breaklineColor: "BreakTop" },
+        { breaklineColor: "BreakLow", breaklineColorTint: 30, breaklineColorOverprint: true },
+        "breakline",
+      ),
+    ).toEqual({ name: "BreakTop", tint: 100, overprint: undefined });
+  });
+
+  it("binds implicit decoration tint/overprint to the fill-color layer boundary", () => {
+    expect(
+      resolveTextDecorationPaint(
+        undefined,
+        { color: "FillTop" },
+        { underlineColorTint: 40, underlineColorOverprint: true },
+        "underline",
+      ),
+    ).toEqual({ name: "FillTop", tint: 100, overprint: undefined });
+    expect(
+      resolveTextDecorationPaint(
+        undefined,
+        { color: "FillTop", underlineColorTint: 70, underlineColorOverprint: false },
+        { underlineColorTint: 40, underlineColorOverprint: true },
+        "underline",
+      ),
+    ).toEqual({ name: "FillTop", tint: 70, overprint: false });
   });
 });

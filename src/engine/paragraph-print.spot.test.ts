@@ -248,6 +248,85 @@ describe("footnote print outline and decoration inheritance (WU-10-01/02)", () =
     expect(parts.decorations[0]!.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
     expect(parts.rules[0]!.colorSpec).toMatchObject({ kind: "spot", spotName: "PANTONE 300 C", tint: 100 });
   });
+
+  it("does not leak default footnote fill tint/overprint into an explicit decoration color (WU-13.1-06)", () => {
+    const registry = makeRegistry();
+    const parts = buildFootnotePrintParts({
+      glyphAreas: [glyphArea({ decoColorName: "PANTONE 300 C" })],
+      absLeftMm: 0,
+      absTopMm: 0,
+      absTransform: undefined,
+      colorRegistry: registry,
+      fontLoader: { getFontFamily: (name?: string) => name ?? "sans-serif" },
+      fnEffText: { color: "PANTONE 185 C", colorTint: 40, colorOverprint: true },
+      fallbackTextStyle: {},
+      fallbackInheritStyle: {},
+      frameEffectiveText: {},
+      widthRatio: 1,
+      spaceRatio: 0.5,
+    });
+    expect(parts.decorations[0]!.colorSpec).toMatchObject({
+      kind: "spot",
+      spotName: "PANTONE 300 C",
+      tint: 100,
+    });
+    const decoSpec = parts.decorations[0]!.colorSpec;
+    const spotSpec = decoSpec?.kind === "spot" ? decoSpec : undefined;
+    expect(spotSpec?.overprint).toBeUndefined();
+  });
+});
+
+describe("text preview outline paint layer binding (WU-13.1-07)", () => {
+  it("does not leak inherited outline tint/overprint through effectiveTextStyle preview helpers", async () => {
+    const fontLoader = FontLoaderEngineImpl.create();
+    await fontLoader.init([{ family: "sans-serif", base64Data: FONT_BASE64 }]);
+    const colorRegistry = makeRegistry();
+    const frame = {
+      type: "frame" as const,
+      id: "f-outline",
+      position: "absolute" as const,
+      left: 0,
+      top: 0,
+      width: 80,
+      height: 40,
+      children: {
+        type: "text-frame" as const,
+        id: "tf-outline",
+        content: "A",
+        textStyle: { outline: 0.05, outlineColor: "PANTONE 300 C" },
+      },
+    };
+    const page = PageEngine.create(
+      {
+        width: 120,
+        height: 120,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: {
+          fontFamily: "sans-serif",
+          fontSize: 4,
+          outline: 0.05,
+          outlineColor: "PANTONE 185 C",
+          outlineColorTint: 40,
+          outlineColorOverprint: true,
+        },
+        children: [frame],
+      },
+      fontLoader,
+      colorRegistry,
+    );
+    page.layout([frame]);
+    const engine = page.findEngineById("tf-outline") as TextFrameEngine;
+    const expectedColor = colorRegistry.getCSSColor("PANTONE 300 C", 100);
+    const leakedTintColor = colorRegistry.getCSSColor("PANTONE 300 C", 40);
+    const flat = engine.genCharStyleFlat("A", { outline: 0.05 });
+    expect(flat.webkitTextStroke).toContain(expectedColor);
+    expect(flat.webkitTextStroke).not.toContain(leakedTintColor);
+    const outer = engine.genCharStyle("A", { outline: 0.05 });
+    expect(outer.webkitTextStroke).toContain(expectedColor);
+    expect(outer.webkitTextStroke).not.toContain(leakedTintColor);
+  });
 });
 
 describe("buildTextFramePrintPostData color layer binding (WU-13-07)", () => {
@@ -267,7 +346,7 @@ describe("buildTextFramePrintPostData color layer binding (WU-13-07)", () => {
         type: "text-frame" as const,
         id: "tf-color",
         content: "가",
-        textStyle: { color: "PANTONE 300 C", underline: true },
+        textStyle: { color: "PANTONE 300 C", underline: true, underlineColor: "PANTONE 300 C" },
         paragraphs: [{
           paragraphStyle: {
             textAlign: "left" as const,
@@ -283,7 +362,16 @@ describe("buildTextFramePrintPostData color layer binding (WU-13-07)", () => {
         columns: 1,
         gap: 0,
         paragraphStyle: { lineGap: 1.25 },
-        textStyle: { fontFamily: "sans-serif", fontSize: 4, color: "PANTONE 185 C", colorTint: 40, colorOverprint: true },
+        textStyle: {
+          fontFamily: "sans-serif",
+          fontSize: 4,
+          color: "PANTONE 185 C",
+          colorTint: 40,
+          colorOverprint: true,
+          underline: true,
+          underlineColorTint: 40,
+          underlineColorOverprint: true,
+        },
         children: [frame],
       },
       fontLoader,

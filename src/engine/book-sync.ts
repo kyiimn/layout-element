@@ -296,12 +296,19 @@ const planColors = (
   const names = Object.keys(source);
   if (names.length === 0) return { events: [], next: target };
   const events: BookSyncPlanEvent[] = [];
-  const next: CMYKColorSet = target ? clone(target) : {};
+  const next: CMYKColorSet = {};
+  if (target) {
+    for (const [key, value] of Object.entries(target)) {
+      if (FORBIDDEN_INK_KEYS.has(key)) continue;
+      next[key] = clone(value);
+    }
+  }
   for (const name of names) {
+    if (FORBIDDEN_INK_KEYS.has(name)) continue;
     const sourceColor = source[name];
     if (sourceColor === undefined) continue;
     const incoming = clone(sourceColor);
-    const existing = next[name];
+    const existing = Object.prototype.hasOwnProperty.call(next, name) ? next[name] : undefined;
     if (existing === undefined) {
       next[name] = incoming;
       events.push({ category: "colors", kind: "added", key: name });

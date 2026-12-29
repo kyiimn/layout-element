@@ -1102,6 +1102,22 @@ describe("inkManager deterministic collision merge (WU-12-16)", () => {
 });
 
 describe("color-references prototype-key defense (WU-13-09)", () => {
+  it("rejects forbidden target swatch names in rename and drops forbidden source map keys (WU-13.1-08)", () => {
+    const doc = makeDoc();
+    expect(() => renameColorInDocumentData(doc, "SpotA", "__proto__")).toThrow(
+      /Invalid target swatch name/,
+    );
+    const polluted = makeDoc();
+    polluted.colors = JSON.parse(
+      '{"__proto__":{"c":0,"m":0,"y":0,"k":100},"SpotA":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0}}}',
+    ) as CMYKColorSet;
+    const renamed = renameColorInDocumentData(polluted, "SpotA", "SpotB");
+    const colors = renamed.colors ?? {};
+    expect(Object.getPrototypeOf(colors)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(colors, "__proto__")).toBe(false);
+    expect(colors.SpotB).toBeDefined();
+  });
+
   it("skips forbidden ink keys during remap and treats prototype color names as absent own properties", () => {
     const doc = makeDoc();
     doc.inkManager = {

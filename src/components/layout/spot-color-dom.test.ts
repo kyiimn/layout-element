@@ -17,6 +17,13 @@ const colorSet: CMYKColorSet = {
     cmyk: { c: 0, m: 255, y: 255, k: 0 },
     spotName: "PANTONE 185 C",
   },
+  SpotB: {
+    kind: "base",
+    colorType: "spot",
+    colorModel: "cmyk",
+    cmyk: { c: 255, m: 0, y: 0, k: 0 },
+    spotName: "PANTONE 300 C",
+  },
 };
 
 /**
@@ -310,6 +317,12 @@ describe("spot color DOM component regressions", () => {
     if (!column) throw new Error("column element missing");
     const modelOverride = {
       fontSize: 4,
+      declaredTextStyle: {
+        outline: 0.05,
+        outlineColor: "SpotA",
+        outlineColorOverprint: true,
+      },
+      inheritStyle: {},
       effectiveTextStyle: {
         outline: 0.05,
         outlineColor: "SpotA",
@@ -339,6 +352,45 @@ describe("spot color DOM component regressions", () => {
       falseOutlineOverprint.setAttribute("data-overprint", "true");
       column._applyInlineOverrides(falseOutlineOverprint, { outlineColorOverprint: false });
       expect(falseOutlineOverprint.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      if (originalModelDescriptor) {
+        Object.defineProperty(column, "model", originalModelDescriptor);
+      } else {
+        delete (column as unknown as { model?: unknown }).model;
+      }
+    }
+  });
+
+  it("does not leak inherited fill tint/overprint into an inline color override preview", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column element missing");
+    const originalModelDescriptor = Object.getOwnPropertyDescriptor(column, "model");
+    Object.defineProperty(column, "model", {
+      configurable: true,
+      value: {
+        fontSize: 4,
+        declaredTextStyle: { color: "SpotB" },
+        inheritStyle: { color: "SpotA", colorTint: 40, colorOverprint: true },
+      },
+    });
+    try {
+      const span = document.createElement("span");
+      span.setAttribute("data-overprint", "true");
+      column._applyInlineOverrides(span, { color: "SpotB" });
+      const expected = document.createElement("span");
+      expected.style.color = ColorRegistry.getInstance().getCSSColor("SpotB", 100);
+      expect(span.style.color).toBe(expected.style.color);
+      expect(span.hasAttribute("data-overprint")).toBe(false);
     } finally {
       if (originalModelDescriptor) {
         Object.defineProperty(column, "model", originalModelDescriptor);
