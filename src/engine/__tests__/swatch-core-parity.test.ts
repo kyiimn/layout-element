@@ -70,7 +70,13 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
     expect(normalizeSpotColorantName(' All ')).toBeNull();
     expect(normalizeSpotColorantName(' None ')).toBeNull();
     expect(normalizeSpotColorantName(' cyan ')).toBeNull();
-    expect(normalizeSpotColorantName('  PANTONE 185 C  ')).toBe('PANTONE 185 C');
+    // Patch 16 WU-P16-02: reject leading/trailing whitespace, control chars, and PDF delimiters
+    expect(normalizeSpotColorantName('  PANTONE 185 C  ')).toBeNull();
+    expect(normalizeSpotColorantName('Spot\x00Null')).toBeNull();
+    expect(normalizeSpotColorantName('Spot\nLine')).toBeNull();
+    expect(normalizeSpotColorantName('Spot/Slash')).toBeNull();
+    expect(normalizeSpotColorantName('Spot#Hash')).toBeNull();
+    expect(normalizeSpotColorantName('PANTONE 185 C')).toBe('PANTONE 185 C');
 
     const colors: CMYKColorSet = {
       EmptySpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: '' },
@@ -102,7 +108,7 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
     expect(() => labD50ToSrgb({ l: 50, a: 0, b: Number.NEGATIVE_INFINITY })).toThrow(RangeError);
   });
 
-  it('filters invalid mixedInkGroups entries in normalizeDocumentData (P1-L6)', () => {
+  it('filters invalid mixedInkGroups entries in normalizeDocumentData (P1-L6, WU-P16-03)', () => {
     const doc = normalizeDocumentData({
       mixedInkGroups: [
         {
@@ -111,23 +117,31 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
           inks: [{ name: 'Cyan', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 }],
         },
         {
+          id: 'proc-only',
+          name: 'ProcessOnlyDropped',
+          inks: [{ name: 'Cyan', type: 'process', initialPct: 10, repeat: 2, incrementPct: 10 }],
+        },
+        {
           id: 'g1',
           name: 'ValidGroup',
           inks: [
             { name: 'Cyan', type: 'process', initialPct: 10, repeat: 2, incrementPct: 10 },
+            { name: 'Cyan', type: 'process', initialPct: 20, repeat: 1, incrementPct: 10 },
+            { name: 'SpotValid', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
             { name: 'Orange', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 },
             { name: 'SpotA', type: 'spot', initialPct: Number.NaN, repeat: 1, incrementPct: 10 },
             { name: 'SpotB', type: 'spot', initialPct: 10, repeat: -1, incrementPct: 10 },
             { name: 'SpotC', type: 'spot', initialPct: 10, repeat: 1.5, incrementPct: 10 },
             { name: '__proto__', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
+            { name: '[Paper]', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
+            { name: 'All', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
           ],
         },
       ],
     } as Parameters<typeof normalizeDocumentData>[0]);
 
     expect(doc.mixedInkGroups).toHaveLength(1);
-    expect(doc.mixedInkGroups?.[0]?.inks).toHaveLength(1);
-    expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe('Cyan');
+    expect(doc.mixedInkGroups?.[0]?.inks.map((i) => i.name)).toEqual(['Cyan', 'SpotValid']);
   });
 
   it('filters duplicate group.id, padded ink.name, and ramps > 100% (WU-P15.1-01 / P15-L2)', () => {
@@ -138,6 +152,7 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
           name: 'First',
           inks: [
             { name: 'Cyan', type: 'process', initialPct: 10, repeat: 2, incrementPct: 20 },
+            { name: 'SpotOK', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
             { name: ' PANTONE 185 C ', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
             { name: 'SpotOver', type: 'spot', initialPct: 60, repeat: 3, incrementPct: 20 },
           ],
@@ -145,14 +160,72 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
         {
           id: 'dup',
           name: 'Second',
-          inks: [{ name: 'Magenta', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 }],
+          inks: [
+            { name: 'Magenta', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 },
+            { name: 'SpotOK', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
+          ],
         },
       ],
     } as Parameters<typeof normalizeDocumentData>[0]);
 
     expect(doc.mixedInkGroups).toHaveLength(1);
     expect(doc.mixedInkGroups?.[0]?.name).toBe('First');
-    expect(doc.mixedInkGroups?.[0]?.inks).toHaveLength(1);
-    expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe('Cyan');
+    expect(doc.mixedInkGroups?.[0]?.inks.map((i) => i.name)).toEqual(['Cyan', 'SpotOK']);
+  });
+
+  it('handles Lab spot without cmyk safely in ColorResolver without fallbackCmyk: {} (WU-P16-01 / T1-H1)', () => {
+    const sanitized = sanitizeSwatchForSerialization({
+      kind: 'base',
+      colorType: 'spot',
+      colorModel: 'lab',
+      cmyk: null,
+      lab: { l: 50, a: 20, b: 30 },
+      spotName: 'LabSpot',
+    } as unknown as ColorSwatchEntry);
+    const resolver = new ColorResolver();
+    resolver.init({ LabSpot: sanitized });
+    expect(() => resolver.get('LabSpot')).not.toThrow();
+    const spec = resolver.getPrintColorSpec('LabSpot');
+    expect(spec.kind).toBe('spot');
+    if (spec.kind === 'spot' && spec.alternate.model === 'lab') {
+      expect('fallbackCmyk' in spec.alternate).toBe(false);
+    }
+  });
+
+  it('propagates overprintMode for [Registration] and merges duplicate mixed-ink spotName numerically (WU-P16-04, WU-P16-05)', () => {
+    const resolver = new ColorResolver();
+    resolver.init({
+      Spot1: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 128, m: 0, y: 0, k: 0 }, spotName: 'SharedSpot' },
+      Spot2: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 128, m: 0, y: 0, k: 0 }, spotName: 'SharedSpot' },
+      Mix: { kind: 'mixed-ink', components: [{ name: 'Spot1', type: 'spot', tint: 60 }, { name: 'Spot2', type: 'spot', tint: 60 }] },
+    });
+    const regSpec = resolver.getPrintColorSpec('[Registration]', {
+      overprint: true,
+      inkManager: { defaultOverprintMode: 0 },
+    });
+    expect(regSpec).toMatchObject({ kind: 'registration', overprint: true, overprintMode: 0 });
+    expect(resolver.get('Mix').c).toBe(Math.round(128 * 0.84));
+  });
+
+  it('whitelists tint/mixed-ink/lab/bookRef keys and rejects non-finite CMYK in sanitizeSwatchForSerialization (WU-P16-06 / T1-M4)', () => {
+    expect(() =>
+      sanitizeSwatchForSerialization({ c: Number.NaN, m: 0, y: 0, k: 0 }),
+    ).toThrow(RangeError);
+    const cleanedTint = sanitizeSwatchForSerialization({
+      kind: 'tint',
+      parentName: 'Spot1',
+      tint: 50,
+      extra: true,
+    } as unknown as ColorSwatchEntry) as Record<string, unknown>;
+    expect('extra' in cleanedTint).toBe(false);
+    const cleanedLabArr = sanitizeSwatchForSerialization({
+      kind: 'base',
+      colorType: 'spot',
+      colorModel: 'lab',
+      cmyk: { c: 0, m: 0, y: 0, k: 0 },
+      lab: [50, 10, -20],
+      spotName: 'LabArr',
+    } as unknown as ColorSwatchEntry) as Record<string, unknown>;
+    expect('lab' in cleanedLabArr).toBe(false);
   });
 });

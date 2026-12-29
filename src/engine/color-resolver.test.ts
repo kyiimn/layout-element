@@ -184,6 +184,7 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
       kind: "registration",
       tint: 40,
       overprint: true,
+      overprintMode: 1,
     });
 
     expect(engine.getPrintColorSpec("legacyRed", { tint: 50 })).toEqual({
@@ -280,7 +281,7 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
     }
   });
 
-  it("normalizes mixed-ink spot colorant names by trim and case (WU-14.1-03)", () => {
+  it("merges mixed-ink spot colorants by case while rejecting padded spotName (WU-14.1-03 / WU-P16-02)", () => {
     engine.init({
       SpotNormA: {
         kind: "base",
@@ -294,6 +295,13 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
         colorType: "spot",
         colorModel: "cmyk",
         cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "pantone 485 c",
+      },
+      SpotPadded: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
         spotName: " pantone 485 c ",
       },
       MixNormalized: {
@@ -301,6 +309,7 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
         components: [
           { name: "SpotNormA", type: "spot", tint: 50 },
           { name: "SpotNormB", type: "spot", tint: 50 },
+          { name: "SpotPadded", type: "spot", tint: 50 },
         ],
       },
     });

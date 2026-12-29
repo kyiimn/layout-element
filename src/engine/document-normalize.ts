@@ -15,6 +15,8 @@
  */
 
 import {
+  MAX_DEVICEN_CHANNELS,
+  SYSTEM_SWATCH_NAMES,
   type CMYKColorSet,
   type DocumentData,
   type FrameData,
@@ -41,7 +43,7 @@ import {
 import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
-import { sanitizeSwatchForSerialization } from "./color-resolver";
+import { normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
 const logger = createLogger("DocumentNormalize");
@@ -1045,24 +1047,37 @@ const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined =
     ) {
       continue;
     }
+    const seenInkKeys = new Set<string>();
     const inks = candidate.inks.filter(
-      (ink): ink is MixedInkGroupDef["inks"][number] =>
-        typeof ink === "object" && ink !== null &&
-        typeof ink.name === "string" &&
-        ink.name.trim().length > 0 &&
-        ink.name === ink.name.trim() &&
-        !FORBIDDEN_INK_KEYS.has(ink.name) &&
-        (ink.type === "process" || ink.type === "spot") &&
-        (ink.type !== "process" || VALID_PROCESS_INK_NAMES.has(ink.name)) &&
-        typeof ink.initialPct === "number" &&
-        Number.isFinite(ink.initialPct) && ink.initialPct >= 0 && ink.initialPct <= 100 &&
-        typeof ink.repeat === "number" &&
-        Number.isInteger(ink.repeat) && ink.repeat >= 0 && ink.repeat <= 100 &&
-        typeof ink.incrementPct === "number" &&
-        Number.isFinite(ink.incrementPct) && ink.incrementPct >= 0 && ink.incrementPct <= 100 &&
-        ink.initialPct + ink.repeat * ink.incrementPct <= 100,
+      (ink): ink is MixedInkGroupDef["inks"][number] => {
+        if (
+          typeof ink !== "object" || ink === null ||
+          typeof ink.name !== "string" ||
+          ink.name.trim().length === 0 ||
+          ink.name !== ink.name.trim() ||
+          FORBIDDEN_INK_KEYS.has(ink.name) ||
+          (ink.type !== "process" && ink.type !== "spot") ||
+          (ink.type === "process" && !VALID_PROCESS_INK_NAMES.has(ink.name)) ||
+          (ink.type === "spot" &&
+            (SYSTEM_SWATCH_NAMES.has(ink.name) || normalizeSpotColorantName(ink.name) === null)) ||
+          typeof ink.initialPct !== "number" ||
+          !Number.isFinite(ink.initialPct) || ink.initialPct < 0 || ink.initialPct > 100 ||
+          typeof ink.repeat !== "number" ||
+          !Number.isInteger(ink.repeat) || ink.repeat < 0 || ink.repeat > 100 ||
+          typeof ink.incrementPct !== "number" ||
+          !Number.isFinite(ink.incrementPct) || ink.incrementPct < 0 || ink.incrementPct > 100 ||
+          ink.initialPct + ink.repeat * ink.incrementPct > 100
+        ) {
+          return false;
+        }
+        const inkKey = `${ink.type}:${ink.name}`;
+        if (seenInkKeys.has(inkKey)) return false;
+        seenInkKeys.add(inkKey);
+        return true;
+      },
     );
-    if (inks.length === 0) continue;
+    if (inks.length === 0 || inks.length > MAX_DEVICEN_CHANNELS) continue;
+    if (!inks.some((ink) => ink.type === "spot")) continue;
     seenIds.add(candidate.id);
     result.push({
       id: candidate.id,

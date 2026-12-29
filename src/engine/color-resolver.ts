@@ -71,20 +71,75 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
   [...PDF_PROCESS_COLORANT_NAMES].map((name) => name.toLowerCase()),
 );
 
+const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
+
+const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
+  typeof cmyk === "object" &&
+  cmyk !== null &&
+  typeof (cmyk as CMYKColor).c === "number" && Number.isFinite((cmyk as CMYKColor).c) &&
+  typeof (cmyk as CMYKColor).m === "number" && Number.isFinite((cmyk as CMYKColor).m) &&
+  typeof (cmyk as CMYKColor).y === "number" && Number.isFinite((cmyk as CMYKColor).y) &&
+  typeof (cmyk as CMYKColor).k === "number" && Number.isFinite((cmyk as CMYKColor).k);
+
+const ALLOWED_TINT_SWATCH_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "parentName",
+  "tint",
+  "description",
+]);
+const ALLOWED_MIXED_INK_SWATCH_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "components",
+  "groupId",
+  "description",
+]);
+const ALLOWED_MIXED_INK_COMPONENT_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "type",
+  "tint",
+]);
+const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
+const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
+  "bookId",
+  "bookName",
+  "code",
+  "acbVersion",
+]);
+
+const pickAllowedPlainObject = (
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+): Record<string, unknown> | undefined => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (!allowed.has(key)) continue;
+    const value = src[key];
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+};
+
 /**
- * 별색 색판명을 정규화한다. 빈 문자열·공백 전용·예약어(`All`/`None`)·
- * 프로세스 원판명(`Cyan`/`Magenta`/`Yellow`/`Black`)은 `null`을 반환한다.
+ * 별색 색판명을 정규화·검증한다. 빈 문자열·공백 전용·앞뒤 공백·제어문자(`\x00`–`\x1F`, `\x7F`)·
+ * PDF Name 구분자(`/`, `#`)·예약어(`All`/`None`)·프로세스 원판명(`Cyan`/`Magenta`/`Yellow`/`Black`)은
+ * `null`을 반환한다.
  *
  * 시스템 스와치 `[Registration]`의 `'All'`은 전용 분기에서 별도 허용한다.
  *
  * @param raw - 원본 별색 색판명
- * @returns 앞뒤 공백이 제거된 정규 별색명 또는 `null`
+ * @returns 검증된 별색명 또는 `null`
  * @throws 없음
  */
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0 || raw !== trimmed) return null;
+  if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed)) return null;
   const lower = trimmed.toLowerCase();
   if (RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower)) {
     return null;
@@ -216,7 +271,7 @@ export const isValidMixedInkSpotComponent = (
  *
  * @param entry - 스와치 엔트리
  * @returns 직렬화용 스와치 엔트리
- * @throws 없음
+ * @throws {RangeError} CMYK 채널에 비유한 수(`NaN`/`Infinity`)가 포함된 경우
  */
 export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSwatchEntry => {
   if (isLegacyCmykColor(entry)) {
@@ -227,38 +282,37 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
   if (!("kind" in entry) || entry.kind === undefined) {
     const candidate = entry as Partial<CMYKColor>;
-    return {
-      c: typeof candidate.c === "number" && Number.isFinite(candidate.c) ? candidate.c : 0,
-      m: typeof candidate.m === "number" && Number.isFinite(candidate.m) ? candidate.m : 0,
-      y: typeof candidate.y === "number" && Number.isFinite(candidate.y) ? candidate.y : 0,
-      k: typeof candidate.k === "number" && Number.isFinite(candidate.k) ? candidate.k : 0,
-    };
+    if (!hasValidCmyk(candidate)) {
+      throw new RangeError(
+        `sanitizeSwatchForSerialization requires finite CMYK channels, got (${String(candidate.c)}, ${String(candidate.m)}, ${String(candidate.y)}, ${String(candidate.k)})`,
+      );
+    }
+    return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
   }
   if (entry.kind === "tint") {
-    return { ...entry };
+    return (pickAllowedPlainObject(entry, ALLOWED_TINT_SWATCH_KEYS) ?? {
+      kind: "tint",
+      parentName: "",
+      tint: 0,
+    }) as ColorSwatchEntry;
   }
   if (entry.kind === "mixed-ink") {
-    return {
-      ...entry,
-      components: Array.isArray(entry.components)
-        ? entry.components.map((comp) =>
-            typeof comp === "object" && comp !== null ? { ...comp } : comp,
-          )
-        : [],
+    const cleaned = pickAllowedPlainObject(entry, ALLOWED_MIXED_INK_SWATCH_KEYS) ?? {
+      kind: "mixed-ink",
     };
+    cleaned.components = Array.isArray(entry.components)
+      ? entry.components
+          .map((comp) => pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS))
+          .filter((comp): comp is Record<string, unknown> => comp !== undefined)
+      : [];
+    return cleaned as unknown as ColorSwatchEntry;
   }
   if (entry.kind !== "base") {
     return { ...(entry as Record<string, unknown>) } as ColorSwatchEntry;
   }
 
   const rawRecord = entry as unknown as Record<string, unknown>;
-  const hasValidCmyk =
-    entry.cmyk !== null &&
-    typeof entry.cmyk === "object" &&
-    typeof entry.cmyk.c === "number" && Number.isFinite(entry.cmyk.c) &&
-    typeof entry.cmyk.m === "number" && Number.isFinite(entry.cmyk.m) &&
-    typeof entry.cmyk.y === "number" && Number.isFinite(entry.cmyk.y) &&
-    typeof entry.cmyk.k === "number" && Number.isFinite(entry.cmyk.k);
+  const validCmyk = hasValidCmyk(entry.cmyk);
 
   const normalizedBase: Record<string, unknown> = {};
   for (const key of Object.keys(rawRecord)) {
@@ -272,25 +326,47 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     }
     if (key === "cmyk") {
       if (entry.cmyk !== null && typeof entry.cmyk === "object") {
+        if (!hasValidCmyk(entry.cmyk)) {
+          const rawCmyk = entry.cmyk as Partial<CMYKColor>;
+          throw new RangeError(
+            `sanitizeSwatchForSerialization requires finite Base CMYK channels, got (${String(rawCmyk.c)}, ${String(rawCmyk.m)}, ${String(rawCmyk.y)}, ${String(rawCmyk.k)})`,
+          );
+        }
         normalizedBase.cmyk = {
-          c: typeof entry.cmyk.c === "number" && Number.isFinite(entry.cmyk.c) ? entry.cmyk.c : 0,
-          m: typeof entry.cmyk.m === "number" && Number.isFinite(entry.cmyk.m) ? entry.cmyk.m : 0,
-          y: typeof entry.cmyk.y === "number" && Number.isFinite(entry.cmyk.y) ? entry.cmyk.y : 0,
-          k: typeof entry.cmyk.k === "number" && Number.isFinite(entry.cmyk.k) ? entry.cmyk.k : 0,
+          c: entry.cmyk.c,
+          m: entry.cmyk.m,
+          y: entry.cmyk.y,
+          k: entry.cmyk.k,
         };
+      }
+      continue;
+    }
+    if (key === "lab") {
+      const cleanedLab = pickAllowedPlainObject(rawRecord.lab, ALLOWED_LAB_KEYS);
+      if (cleanedLab !== undefined) {
+        normalizedBase.lab = cleanedLab;
+      }
+      continue;
+    }
+    if (key === "bookRef") {
+      const cleanedBookRef = pickAllowedPlainObject(rawRecord.bookRef, ALLOWED_BOOK_REF_KEYS);
+      if (cleanedBookRef !== undefined) {
+        normalizedBase.bookRef = cleanedBookRef;
       }
       continue;
     }
     const value = rawRecord[key];
     if (value !== undefined) {
       normalizedBase[key] =
-        typeof value === "object" && value !== null ? { ...(value as Record<string, unknown>) } : value;
+        typeof value === "object" && value !== null && !Array.isArray(value)
+          ? { ...(value as Record<string, unknown>) }
+          : value;
     }
   }
 
   const base = normalizedBase as unknown as BaseColorSwatch;
   if (
-    hasValidCmyk &&
+    validCmyk &&
     base.colorType === "process" &&
     base.colorModel === "cmyk" &&
     base.lab === undefined &&
@@ -440,10 +516,13 @@ const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
     return {
       model: "lab",
       lab: { ...swatch.lab },
-      fallbackCmyk: { ...swatch.cmyk },
+      ...(hasValidCmyk(swatch.cmyk) ? { fallbackCmyk: { ...swatch.cmyk } } : {}),
     };
   }
-  return { model: "cmyk", cmyk: { ...swatch.cmyk } };
+  const safeCmyk = hasValidCmyk(swatch.cmyk)
+    ? { ...swatch.cmyk }
+    : { c: 0, m: 0, y: 0, k: 255 };
+  return { model: "cmyk", cmyk: safeCmyk };
 };
 
 /**
@@ -573,6 +652,51 @@ export class ColorResolver {
    * @returns 스케일링된 CMYK (0–255 정수)
    * @throws 없음
    */
+  private _collectMergedMixedInkComponents(
+    entry: MixedInkColorSwatch,
+    scaleTint: number,
+    visited: Set<string>,
+  ): {
+    process: Map<string, number>;
+    spots: Map<string, { base: BaseColorSwatch; baseName: string; tint: number }>;
+  } {
+    const factor = normalizeTint(scaleTint) / 100;
+    const process = new Map<string, number>();
+    const spots = new Map<string, { base: BaseColorSwatch; baseName: string; tint: number }>();
+
+    for (const comp of entry.components) {
+      const compTint = normalizeTint(comp.tint) * factor;
+      if (comp.type === "process") {
+        if (!Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)) continue;
+        const prev = process.get(comp.name) ?? 0;
+        process.set(comp.name, combineSubtractiveTintPercent(prev, compTint));
+        continue;
+      }
+      if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
+        continue;
+      }
+      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
+      if (!resolved) continue;
+      const normalizedSpotName = normalizeSpotColorantName(
+        resolved.base.spotName ?? resolved.baseName,
+      );
+      if (normalizedSpotName === null) continue;
+      const key = normalizedSpotName.toLowerCase();
+      const addedTint = compTint * resolved.tintFactor;
+      const existing = spots.get(key);
+      if (existing !== undefined) {
+        existing.tint = combineSubtractiveTintPercent(existing.tint, addedTint);
+      } else {
+        spots.set(key, {
+          base: resolved.base,
+          baseName: resolved.baseName,
+          tint: addedTint,
+        });
+      }
+    }
+    return { process, spots };
+  }
+
   private _resolveCmyk(name: string, scaleTint: number, visited: Set<string>): CMYKColor {
     if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
       return { c: 0, m: 0, y: 0, k: 0 };
@@ -586,39 +710,25 @@ export class ColorResolver {
       return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
     }
     if (entry.kind === "base") {
-      return scaleCmykRounded(entry.cmyk, normalizeTint(scaleTint));
+      const source = hasValidCmyk(entry.cmyk) ? entry.cmyk : this._defaultColor;
+      return scaleCmykRounded(source, normalizeTint(scaleTint));
     }
     if (entry.kind === "tint") {
       const nextTint = (normalizeTint(entry.tint) * normalizeTint(scaleTint)) / 100;
       return this._resolveCmyk(entry.parentName, nextTint, visited);
     }
 
-    const factor = normalizeTint(scaleTint) / 100;
+    const { process, spots } = this._collectMergedMixedInkComponents(entry, scaleTint, visited);
     let result: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
-    for (const comp of entry.components) {
-      const compTint = normalizeTint(comp.tint) * factor;
-      if (comp.type === "process") {
-        const primary = Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)
-          ? PROCESS_COLORANT_CMYK[comp.name]
-          : undefined;
-        if (primary) {
-          result = combineCmykSubtractive(result, scaleCmykRounded(primary, compTint));
-        }
-        continue;
+    for (const [procName, procTint] of process) {
+      const primary = PROCESS_COLORANT_CMYK[procName];
+      if (primary) {
+        result = combineCmykSubtractive(result, scaleCmykRounded(primary, procTint));
       }
-      if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
-        continue;
-      }
-      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
-      if (!resolved) {
-        // Missing/invalid spot components are skipped, matching
-        // _resolveMixedInkPrintSpec so screen and print stay consistent.
-        continue;
-      }
-      result = combineCmykSubtractive(
-        result,
-        scaleCmykRounded(resolved.base.cmyk, compTint * resolved.tintFactor),
-      );
+    }
+    for (const spot of spots.values()) {
+      const source = hasValidCmyk(spot.base.cmyk) ? spot.base.cmyk : this._defaultColor;
+      result = combineCmykSubtractive(result, scaleCmykRounded(source, spot.tint));
     }
     return result;
   }
@@ -669,33 +779,18 @@ export class ColorResolver {
       return this._resolveRgb(entry.parentName, effectiveTint, visited);
     }
 
-    const factor = localTint / 100;
+    const { process, spots } = this._collectMergedMixedInkComponents(entry, localTint, visited);
     const inks: Array<{ rgb: { r: number; g: number; b: number }; tintPct: number }> = [];
-    for (const comp of entry.components) {
-      if (comp.type === "process") {
-        const primary = Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_RGB, comp.name)
-          ? PROCESS_COLORANT_RGB[comp.name]
-          : undefined;
-        if (primary !== undefined) {
-          inks.push({
-            rgb: primary,
-            tintPct: normalizeTint(comp.tint) * factor,
-          });
-        }
-        continue;
+    for (const [procName, procTint] of process) {
+      const primary = PROCESS_COLORANT_RGB[procName];
+      if (primary !== undefined) {
+        inks.push({ rgb: primary, tintPct: procTint });
       }
-      if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
-        continue;
-      }
-      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
-      if (!resolved) {
-        // Missing/invalid spot components are skipped, matching
-        // _resolveMixedInkPrintSpec so screen and print stay consistent.
-        continue;
-      }
+    }
+    for (const spot of spots.values()) {
       inks.push({
-        rgb: this._resolveBaseRgb(resolved.baseName, resolved.base),
-        tintPct: normalizeTint(comp.tint) * factor * resolved.tintFactor,
+        rgb: this._resolveBaseRgb(spot.baseName, spot.base),
+        tintPct: spot.tint,
       });
     }
     return blendSubtractiveInksToRgb(inks);
@@ -780,10 +875,15 @@ export class ColorResolver {
     options: PrintColorSpecOptions,
   ): PrintColorSpec {
     if (swatch.systemRole === "registration" || name === SYSTEM_SWATCH_REGISTRATION) {
+      const resolvedOverprintMode =
+        options.overprint === true
+          ? options.inkManager?.defaultOverprintMode ?? 1
+          : undefined;
       return {
         kind: "registration",
         tint: effectiveTint,
         ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+        ...(resolvedOverprintMode !== undefined ? { overprintMode: resolvedOverprintMode } : {}),
       };
     }
     if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
@@ -1005,7 +1105,7 @@ export class ColorResolver {
       return (
         entry.colorType === "spot" &&
         entry.systemRole === undefined &&
-        !isReservedSpotColorantName(effectiveSpotName)
+        normalizeSpotColorantName(effectiveSpotName) !== null
       );
     }
     if (entry.kind === "tint") {
