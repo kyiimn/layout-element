@@ -53,15 +53,9 @@ export type InkType = 'normal' | 'opaque' | 'opaque-ignore' | 'transparent';
 /** 예약 시스템 스와치 역할 (SC-D6). */
 export type SystemSwatchRole = 'none' | 'paper' | 'black' | 'registration';
 
-/** 기본(Base) 스와치: process/spot, CMYK/Lab 원본 색 모델. */
-export type BaseColorSwatch = {
+type BaseColorSwatchCommon = {
   kind: 'base';
   colorType: 'process' | 'spot';
-  colorModel: 'cmyk' | 'lab';
-  /** 0–255. `colorModel === 'cmyk'`일 때 원본, `'lab'`일 때 ICC 변환 캐시/폴백. */
-  cmyk: CMYKColor;
-  /** D50 Lab. `colorModel === 'lab'`일 때 원본. */
-  lab?: LabColor;
   /** PDF `/Separation` 판 이름. spot 스와치에서 필수(미지정 시 스와치 키). */
   spotName?: string;
   systemRole?: SystemSwatchRole;
@@ -73,6 +67,22 @@ export type BaseColorSwatch = {
   linkedExternal?: boolean;
   description?: string;
 };
+
+/** 기본(Base) 스와치: process/spot, CMYK/Lab 원본 색 모델. */
+export type BaseColorSwatch =
+  | (BaseColorSwatchCommon & {
+      colorModel: 'cmyk';
+      /** 0–255. `colorModel === 'cmyk'`일 때 원본. */
+      cmyk: CMYKColor;
+      lab?: LabColor;
+    })
+  | (BaseColorSwatchCommon & {
+      colorModel: 'lab';
+      /** D50 Lab. `colorModel === 'lab'`일 때 원본. */
+      lab: LabColor;
+      /** 선택적 ICC 변환 캐시/폴백. */
+      cmyk?: CMYKColor;
+    });
 
 /** Tint 스와치: 단일 Base 스와치의 농도 비율 (Tint 중첩 금지). */
 export type TintColorSwatch = {

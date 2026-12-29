@@ -390,7 +390,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       continue;
     }
     if (key === "cmyk") {
-      if (validCmyk) {
+      if (validCmyk && entry.cmyk !== undefined) {
         normalizedBase.cmyk = {
           c: entry.cmyk.c,
           m: entry.cmyk.m,
