@@ -16,6 +16,7 @@ import {
 import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTextWrap } from "./overlap-engine";
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
+import { clampUnitTint } from "./tint";
 
 export type RgbaData = {
   data: Uint8Array;
@@ -42,7 +43,7 @@ export const colorizeGrayscalePixels = (
   tintPct: number,
 ): Uint8Array => {
   const out = new Uint8Array(rgba.length);
-  const tint = Number.isFinite(tintPct) ? Math.max(0, Math.min(100, tintPct)) / 100 : 1;
+  const tint = clampUnitTint(tintPct);
   const spotR = Math.max(0, Math.min(255, spotRgb.r));
   const spotG = Math.max(0, Math.min(255, spotRgb.g));
   const spotB = Math.max(0, Math.min(255, spotRgb.b));

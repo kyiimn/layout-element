@@ -40,12 +40,17 @@ import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
 
-/** 시스템/PDF 프로세스 스와치 이름 — Ink Manager 잉크 키로 이관할 수 없는 대상. */
-const NON_SPOT_INK_KEYS: ReadonlySet<string> = new Set<string>([
-  ...SYSTEM_SWATCH_NAMES,
-  ...PDF_PROCESS_COLORANT_NAMES,
-  ...PDF_RESERVED_SPOT_NAMES,
-]);
+/**
+ * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
+ *
+ * @param name - 스와치 이름
+ * @returns 보호 대상 이름이면 true
+ * @throws 없음
+ */
+const isProtectedSwatchName = (name: string): boolean =>
+  SYSTEM_SWATCH_NAMES.has(name)
+  || PDF_PROCESS_COLORANT_NAMES.has(name)
+  || PDF_RESERVED_SPOT_NAMES.has(name);
 
 /**
  * 대상 스와치 이름이 비(非)별색 잉크 키인지 판정한다.
@@ -56,7 +61,7 @@ const NON_SPOT_INK_KEYS: ReadonlySet<string> = new Set<string>([
  * @throws This function does not throw.
  */
 const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
-  if (NON_SPOT_INK_KEYS.has(name)) return true;
+  if (isProtectedSwatchName(name)) return true;
   const entry = doc.colors?.[name];
   if (entry === undefined) return false;
   const normalized = normalizeSwatchEntry(entry);
@@ -69,18 +74,6 @@ const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (entry === undefined) return false;
   return normalizeSwatchEntry(entry).kind !== "base";
 };
-
-/**
- * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
- *
- * @param name - 스와치 이름
- * @returns 보호 대상 이름이면 true
- * @throws 없음
- */
-const isProtectedSwatchName = (name: string): boolean =>
-  SYSTEM_SWATCH_NAMES.has(name)
-  || PDF_PROCESS_COLORANT_NAMES.has(name)
-  || PDF_RESERVED_SPOT_NAMES.has(name);
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
 type NameMapper = (name: string) => string;

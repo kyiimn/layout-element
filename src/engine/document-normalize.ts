@@ -918,12 +918,22 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   if (base.masters) {
     let changed = false;
     const nextMasters = base.masters.map((master) => {
+      const masterRecord = master as unknown as { textStyle?: Partial<TextStyle> };
+      const cleanedMasterTextStyle = cleanStyleColorDefaults(masterRecord.textStyle, {
+        stripDefaultTint: true,
+      });
       const nextPages = master.pages.map(cleanPageColorDefaults);
-      if (nextPages.some((p, i) => p !== master.pages[i])) {
-        changed = true;
-        return { ...master, pages: nextPages };
-      }
-      return master;
+      const pagesChanged = nextPages.some((p, i) => p !== master.pages[i]);
+      const textStyleChanged = cleanedMasterTextStyle !== masterRecord.textStyle;
+      if (!pagesChanged && !textStyleChanged) return master;
+      changed = true;
+      return {
+        ...master,
+        ...(textStyleChanged && cleanedMasterTextStyle !== undefined
+          ? { textStyle: cleanedMasterTextStyle }
+          : {}),
+        ...(pagesChanged ? { pages: nextPages } : {}),
+      };
     });
     if (changed) base.masters = nextMasters;
   }

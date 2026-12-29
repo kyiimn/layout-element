@@ -1,5 +1,5 @@
 import { CMYKColorSet, ColorMap, BaseColorSwatch, TintColorSwatch, MixedInkColorSwatch, PrintColorSpec, PrintColorSpecOptions } from "@/types";
-import { cmykToRgb, opacityToHex } from "@/engine/color-conversion";
+import { cmykToRgb, hexToRgb, opacityToHex } from "@/engine/color-conversion";
 import { ColorResolver } from "@/engine/color-resolver";
 import { createLogger } from "@/utils/logger";
 
@@ -221,16 +221,11 @@ export class ColorRegistry {
       if (raw !== undefined && typeof raw === "object" && !("kind" in raw)) {
         return { rgb: cmykToRgb(cmyk), cmyk };
       }
-      const hex = this._resolver.getCSSColor(key);
-      const parsedHex = /^#[0-9A-F]{6}$/i.test(hex) ? hex : null;
-      if (parsedHex === null) {
+      const rgb = hexToRgb(this._resolver.getCSSColor(key));
+      if (rgb === null) {
         return { rgb: cmykToRgb(cmyk), cmyk };
       }
-      const value = parseInt(parsedHex.slice(1), 16);
-      return {
-        rgb: { r: (value >> 16) & 0xff, g: (value >> 8) & 0xff, b: value & 0xff },
-        cmyk,
-      };
+      return { rgb, cmyk };
     });
     const defaultCmyk = this._resolver.defaultColor;
     entries.push({

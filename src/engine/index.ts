@@ -30,6 +30,7 @@ export * from "./frame-engine";
 export * from "./table-engine";
 export * from "./text-frame-engine";
 export * from "./paragraph-text-utils";
+export * from "./tint";
 export * from "./lru-engine";
 export * from "./paragraph-hanging";
 export * from "./paragraph-print";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveTextOutlineOverprintActive, resolveTextRunPaintColor } from "./text-color-inheritance";
+import { resolveTextOutlineOverprint, resolveTextOutlineOverprintActive, resolveTextRunPaintColor } from "./text-color-inheritance";
 
 describe("text run paint inheritance", () => {
   it("resolves inline, paragraph and inherited paint in priority order", () => {
@@ -8,7 +8,7 @@ describe("text run paint inheritance", () => {
     expect(resolveTextRunPaintColor({ color: "Inline", colorTint: 120 }, style, inherit, "color"))
       .toEqual({ name: "Inline", tint: 100 });
     expect(resolveTextRunPaintColor({ colorTint: NaN }, style, inherit, "color"))
-      .toEqual({ name: "Paragraph", tint: 50 });
+      .toEqual({ name: "Paragraph", tint: 0 });
     expect(resolveTextRunPaintColor(undefined, {}, inherit, "color"))
       .toEqual({ name: "Inherited", tint: 30 });
   });
@@ -20,6 +20,14 @@ describe("text run paint inheritance", () => {
       .toEqual({ name: "Outline", tint: 100 });
     expect(resolveTextRunPaintColor({ outlineColorTint: 15 }, fill, {}, "outline"))
       .toEqual({ name: "Fill", tint: 15 });
+    expect(resolveTextRunPaintColor({ outlineColorTint: NaN, colorTint: NaN }, fill, {}, "outline"))
+      .toEqual({ name: "Fill", tint: 0 });
+    expect(resolveTextRunPaintColor({ outlineColor: "Outline", outlineColorTint: 40 }, {}, { color: "Fill", outlineColor: "FrameOutline" }, "outline"))
+      .toEqual({ name: "Outline", tint: 40 });
+    expect(resolveTextRunPaintColor({}, {}, { color: "FrameFill" }, "outline", { color: "RootFill" }))
+      .toEqual({ name: "FrameFill", tint: 100 });
+    expect(resolveTextOutlineOverprint({}, {}, { color: "FrameFill" }, { colorOverprint: true }))
+      .toBe(true);
     expect(resolveTextOutlineOverprintActive(fill, undefined)).toBe(true);
     expect(resolveTextOutlineOverprintActive(fill, { outlineColor: "Outline" })).toBe(false);
     expect(resolveTextOutlineOverprintActive(fill, { outlineColorOverprint: false })).toBe(false);

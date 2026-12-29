@@ -15,6 +15,8 @@ import {
   type TableFootnoteAreaData,
 } from "./footnote-layout";
 import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
+import { DEFAULT_COLOR_CMYK } from "./color-resolver";
+import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
@@ -1010,8 +1012,9 @@ export class TableEngine {
       );
       for (const seg of segments) {
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
-        const edgeColorSpec = colorRegistry
-          ? colorRegistry.getPrintColorSpec(seg.color, {
+        const segColor = firstNonEmptyColorName(seg.color);
+        const edgeColorSpec = colorRegistry && segColor !== undefined
+          ? colorRegistry.getPrintColorSpec(segColor, {
               ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
               ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
               isTextOrLine: true,
@@ -1024,7 +1027,7 @@ export class TableEngine {
           y: segOrigin.y,
           length: seg.length,
           width: seg.width,
-          color: colorRegistry ? colorRegistry.get(seg.color) : { c: 0, m: 0, y: 0, k: 255 },
+          color: colorRegistry && segColor !== undefined ? colorRegistry.get(segColor) : { ...DEFAULT_COLOR_CMYK },
           ...(edgeColorSpec !== undefined ? { colorSpec: edgeColorSpec } : {}),
           style: seg.style,
           lineIndex: seg.lineIndex,
@@ -1056,12 +1059,13 @@ export class TableEngine {
         const cellAbsRect = cellEngine.absRect;
 
         const diagonals: PrintPostDiagonal[] = [];
-        if (cellData?.diagonals && cellData.diagonals.length > 0 && cellData.diagonalColor) {
-          const diagColor = colorRegistry
-            ? colorRegistry.get(cellData.diagonalColor)
-            : { c: 0, m: 0, y: 0, k: 255 };
-          const diagColorSpec = colorRegistry
-            ? colorRegistry.getPrintColorSpec(cellData.diagonalColor, {
+        if (cellData?.diagonals && cellData.diagonals.length > 0 && firstNonEmptyColorName(cellData.diagonalColor)) {
+          const diagonalColor = firstNonEmptyColorName(cellData.diagonalColor);
+          const diagColor = colorRegistry && diagonalColor !== undefined
+            ? colorRegistry.get(diagonalColor)
+            : { ...DEFAULT_COLOR_CMYK };
+          const diagColorSpec = colorRegistry && diagonalColor !== undefined
+            ? colorRegistry.getPrintColorSpec(diagonalColor, {
                 ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
                 ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
                 isTextOrLine: true,
@@ -1251,6 +1255,8 @@ export class TableEngine {
         fontLoader: footnoteArea.resources.fontLoader,
         ...(footnoteArea.resources.inkManager !== undefined ? { inkManager: footnoteArea.resources.inkManager } : {}),
         fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
+        fallbackTextStyle: footnoteArea.metricsEngine.textStyle,
+        fallbackInheritStyle: footnoteArea.metricsEngine.inheritStyle,
         frameEffectiveText: footnoteArea.metricsEngine.effectiveTextStyle,
         widthRatio: footnoteArea.metricsEngine.widthRatio,
         spaceRatio: footnoteArea.metricsEngine.spaceRatio,

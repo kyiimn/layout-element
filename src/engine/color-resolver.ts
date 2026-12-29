@@ -29,7 +29,7 @@ import {
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
 } from "@/types";
-import { normalizeTint as normalizeTintOverride } from "@/utils/normalize-tint";
+import { clampTintPercent } from "./tint";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -199,13 +199,13 @@ export const createDefaultSystemSwatches = (): Record<string, BaseColorSwatch> =
 export const isSystemSwatchName = (name: string): boolean => SYSTEM_SWATCH_NAMES.has(name);
 
 /**
- * 숫자 Tint를 0–100으로 정규화한다 (미지정/비유한수 → 100).
+ * 숫자 Tint를 0–100으로 정규화한다 (미지정 → 100, 명시적 비유한수 → 0).
  *
  * @param tint - 입력 Tint 퍼센트
  * @returns 0–100 범위의 Tint
  * @throws 없음
  */
-const normalizeTint = (tint: number | undefined): number => normalizeTintOverride(tint) ?? 100;
+const normalizeTint = (tint: number | undefined | null): number => clampTintPercent(tint);
 
 /**
  * CMYK 채널을 Tint 퍼센트로 스케일링한다 (0–255 범위, 소수 유지).
@@ -816,7 +816,12 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
-      return entry.colorType === "spot" && entry.systemRole !== "registration";
+      const effectiveSpotName = entry.spotName ?? name;
+      return (
+        entry.colorType === "spot" &&
+        entry.systemRole === undefined &&
+        !isReservedSpotColorantName(effectiveSpotName)
+      );
     }
     if (entry.kind === "tint") {
       return this._isSpotInternal(entry.parentName, visited);

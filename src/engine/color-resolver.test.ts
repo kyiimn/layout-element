@@ -947,3 +947,91 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     }
   });
 });
+
+describe("ColorResolver systemRole and non-finite tint parity (WU-10-03/04)", () => {
+  it("never classifies systemRole swatches as spot even when colorType is spot", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      RegSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "CustomReg",
+        systemRole: "registration",
+      },
+      PaperSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        spotName: "CustomPaper",
+        systemRole: "paper",
+      },
+      BlackSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "CustomBlack",
+        systemRole: "black",
+      },
+      NoneSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        spotName: "CustomNone",
+        systemRole: "none",
+      },
+      ReservedProcess: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+        spotName: "Cyan",
+      },
+      TintReserved: { kind: "tint", parentName: "ReservedProcess", tint: 50 },
+      GoodSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE 185 C",
+      },
+      TintGood: { kind: "tint", parentName: "GoodSpot", tint: 50 },
+      MixedReserved: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 100 },
+          { name: "ReservedProcess", type: "spot", tint: 50 },
+        ],
+      },
+    });
+    for (const name of ["RegSpot", "PaperSpot", "BlackSpot", "NoneSpot", "ReservedProcess", "TintReserved", "MixedReserved"]) {
+      expect(engine.isSpot(name)).toBe(false);
+    }
+    expect(engine.isSpot("GoodSpot")).toBe(true);
+    expect(engine.isSpot("TintGood")).toBe(true);
+  });
+
+  it("clamps omitted tint to 100 and explicit non-finite tint to 0", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      GoodSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE 185 C",
+      },
+    });
+    expect(engine.getPrintColorSpec("GoodSpot", { tint: undefined })).toMatchObject({ tint: 100 });
+    for (const tint of [Number.NaN, Infinity, -Infinity]) {
+      expect(engine.getPrintColorSpec("GoodSpot", { tint })).toMatchObject({ tint: 0 });
+    }
+    expect(engine.getPrintColorSpec("GoodSpot", { tint: -10 })).toMatchObject({ tint: 0 });
+    expect(engine.getPrintColorSpec("GoodSpot", { tint: 150 })).toMatchObject({ tint: 100 });
+    expect(engine.getPrintColorSpec("GoodSpot", { tint: 42.5 })).toMatchObject({ tint: 42.5 });
+  });
+});

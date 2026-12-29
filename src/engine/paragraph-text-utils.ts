@@ -118,6 +118,24 @@ export function firstNonEmpty(...values: (string | undefined)[]): string {
 }
 
 /**
+ * 비어 있지 않은(공백만 있는 문자열 제외) 첫 색상명을 반환한다.
+ *
+ * @param candidates - 우선순위 순 색상명 목록
+ * @returns trim된 첫 비어 있지 않은 색상명 또는 undefined
+ * @throws 없음
+ */
+export const firstNonEmptyColorName = (
+  ...candidates: Array<string | undefined | null>
+): string | undefined => {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
+};
+
+/**
  * 선택적 숫자 필드 체인의 첫 유효값을 반환한다.
  *
  * @param values - 우선순위 순 숫자/undefined 목록
