@@ -41,6 +41,26 @@ import {
 /** 정규화된 스와치 엔트리 유니온. */
 export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
 
+/**
+ * 감산 잉크 커버리지 합성 (`100 * (1 - (1 - a) * (1 - b))`, 단위: %).
+ *
+ * `clampTintPercent` 계약을 공유하므로 비유한값(`NaN`/`Infinity`)은 `0`으로 처리되고
+ * `[0, 100]` 범위로 클램프된다.
+ *
+ * @param existingTint - 기존 농도 (0–100)
+ * @param addedTint - 추가 농도 (0–100)
+ * @returns 합성된 농도 (0–100)
+ * @throws 없음
+ */
+export const combineSubtractiveTintPercent = (
+  existingTint: number,
+  addedTint: number,
+): number => {
+  const a = clampTintPercent(existingTint) / 100;
+  const b = clampTintPercent(addedTint) / 100;
+  return 100 * (1 - (1 - a) * (1 - b));
+};
+
 /** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
 export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
 
@@ -792,20 +812,21 @@ export class ColorResolver {
       alternate?: SpotAlternateSpec;
       solidity?: number;
     }> = [];
-    const combineCoverage = (existingTint: number, addedTint: number): number => {
-      const a = clampTintPercent(existingTint) / 100;
-      const b = clampTintPercent(addedTint) / 100;
-      return 100 * (1 - (1 - a) * (1 - b));
-    };
+    const normalizeColorantKey = (name: string, type: "process" | "spot"): string =>
+      type === "spot" ? `spot:${name.trim().toLowerCase()}` : `process:${name}`;
     const addColorant = (colorant: (typeof colorants)[number]): void => {
+      const key = normalizeColorantKey(colorant.name, colorant.type);
       const existing = colorants.find(
-        (candidate) => candidate.name === colorant.name && candidate.type === colorant.type,
+        (candidate) => normalizeColorantKey(candidate.name, candidate.type) === key,
       );
       if (existing !== undefined) {
-        existing.tint = combineCoverage(existing.tint, colorant.tint);
+        existing.tint = combineSubtractiveTintPercent(existing.tint, colorant.tint);
         return;
       }
-      colorants.push(colorant);
+      colorants.push({
+        ...colorant,
+        name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
+      });
     };
     for (const comp of swatch.components) {
       const tint = normalizeTint(comp.tint) * tintFactor;

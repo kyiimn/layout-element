@@ -24,7 +24,7 @@
 
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
-import type { TextStyle, InheritStyle } from "@/types";
+import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
@@ -48,6 +48,18 @@ const HOST_STYLE_ID = '__layout_canvas_style__';
  * 담보하기 위해 캡 4 — 200% × DPR 2 = 4가 정확히 커버된다.
  */
 const MAX_DEVICE_PIXEL_RATIO = 4;
+
+/** 텍스트 런의 채움/외곽선 색상을 해석한다 (canvas 경로·fillText 공용). */
+const resolveCanvasRunPaint = (
+  inline: TextInlineStyle | undefined,
+  ts: TextStyle,
+  fallbackStyle: TextStyle | undefined,
+  inherit: Partial<InheritStyle>,
+  kind: "color" | "outline",
+): { name: string; tint: number } =>
+  fallbackStyle !== undefined
+    ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
+    : resolveTextRunPaintColor(inline, ts, inherit, kind);
 
 /** 걸침 돌출 bleed (mm) — 행두/행말 돌출량 상한 근사(글자 폭 ≤ 라인 폭 전제). */
 const HANG_BLEED_MM = 20;
@@ -540,15 +552,11 @@ export class LayoutCanvasElement extends HTMLElement {
       parsedFont = null;
     }
 
-    const resolvePaint = (kind: "color" | "outline") =>
-      fallbackStyle !== undefined
-        ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
-        : resolveTextRunPaintColor(inline, ts, inherit, kind);
-    const paintedColor = resolvePaint("color");
+    const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const fontSizeMm = cmd.fontSizeMm;
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
     const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolvePaint("outline") : null;
+    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill && paintedColor.name !== ''
@@ -652,14 +660,10 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? fallbackStyle?.fontStyle ?? inherit.fontStyle ?? 'normal';
     const fontSizePx = fontSizeMm * ppm;
 
-    const resolvePaint = (kind: "color" | "outline") =>
-      fallbackStyle !== undefined
-        ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
-        : resolveTextRunPaintColor(inline, ts, inherit, kind);
-    const paintedColor = resolvePaint("color");
+    const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
     const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolvePaint("outline") : null;
+    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill && paintedColor.name !== ''

@@ -437,7 +437,7 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(mix && "kind" in mix && mix.kind === "mixed-ink").toBe(true);
     if (mix && "kind" in mix && mix.kind === "mixed-ink") {
       expect(mix.components).toEqual([
-        expect.objectContaining({ name: "Cyan", type: "process", tint: 70 }),
+        expect.objectContaining({ name: "Cyan", type: "process", tint: 60 }),
         expect.objectContaining({ name: "SpotB", type: "spot", tint: 10 }),
       ]);
       expect(mix.components.filter((c) => c.name === "Cyan")).toHaveLength(1);
@@ -1146,6 +1146,107 @@ describe("color-references prototype-key defense (WU-13-09)", () => {
     const renamed = replaceColorInDocumentData(protoNameDoc, "SpotA", "toString");
     expect(renamed.textStyle.color).toBe("toString");
     expect(Object.prototype.hasOwnProperty.call(renamed.colors ?? {}, "toString")).toBe(false);
+  });
+
+  it("merges duplicate mixed-ink process components subtractively (WU-14.1-01)", () => {
+    const doc = makeDoc();
+    doc.colors = {
+      ...doc.colors,
+      ProcessCyanA: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      },
+      SpotToReplace: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+        spotName: "SpotToReplace",
+      },
+      SpotKeep: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotKeep",
+      },
+      MixSub: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 60 },
+          { name: "SpotToReplace", type: "spot", tint: 60 },
+          { name: "SpotKeep", type: "spot", tint: 100 },
+        ],
+      },
+      MixEdge: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 0 },
+          { name: "SpotToReplace", type: "spot", tint: 50 },
+          { name: "SpotKeep", type: "spot", tint: 100 },
+        ],
+      },
+      MixFull: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 100 },
+          { name: "SpotToReplace", type: "spot", tint: 30 },
+          { name: "SpotKeep", type: "spot", tint: 100 },
+        ],
+      },
+    };
+    const replaced = replaceColorInDocumentData(doc, "SpotToReplace", "ProcessCyanA");
+    const mixSub = replaced.colors?.MixSub;
+    expect(mixSub && "kind" in mixSub && mixSub.kind === "mixed-ink").toBe(true);
+    if (mixSub && "kind" in mixSub && mixSub.kind === "mixed-ink") {
+      const cyan = mixSub.components.find((comp) => comp.name === "Cyan");
+      expect(cyan?.tint).toBeCloseTo(84, 5);
+    }
+    const mixEdge = replaced.colors?.MixEdge;
+    if (mixEdge && "kind" in mixEdge && mixEdge.kind === "mixed-ink") {
+      const cyan = mixEdge.components.find((comp) => comp.name === "Cyan");
+      expect(cyan?.tint).toBeCloseTo(50, 5);
+    }
+    const mixFull = replaced.colors?.MixFull;
+    if (mixFull && "kind" in mixFull && mixFull.kind === "mixed-ink") {
+      const cyan = mixFull.components.find((comp) => comp.name === "Cyan");
+      expect(cyan?.tint).toBeCloseTo(100, 5);
+    }
+  });
+
+  it("strips forbidden keys even when merge sourceSet becomes empty (WU-14.1-02)", () => {
+    const doc = makeDoc();
+    const colors: CMYKColorSet = {
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      },
+    };
+    Object.defineProperty(colors, "__proto__", {
+      value: { c: 0, m: 0, y: 0, k: 100 },
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(colors, "constructor", {
+      value: { c: 0, m: 0, y: 0, k: 100 },
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(colors, "prototype", {
+      value: { c: 0, m: 0, y: 0, k: 100 },
+      enumerable: true,
+      configurable: true,
+    });
+    doc.colors = colors;
+    const merged = mergeColorsInDocumentData(doc, ["__proto__"], "Target");
+    const keys = Object.keys(merged.colors ?? {});
+    expect(keys).not.toContain("__proto__");
+    expect(keys).not.toContain("constructor");
+    expect(keys).not.toContain("prototype");
   });
 
   it("drops forbidden keys in mergeColorsInDocumentData and normalizeColorSetEntries (WU-14-21)", () => {

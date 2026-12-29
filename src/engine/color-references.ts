@@ -34,7 +34,12 @@ import {
   PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
-import { isLegacyCmykColor, isValidMixedInkSpotComponent, normalizeSwatchEntry } from "./color-resolver";
+import {
+  combineSubtractiveTintPercent,
+  isLegacyCmykColor,
+  isValidMixedInkSpotComponent,
+  normalizeSwatchEntry,
+} from "./color-resolver";
 import { FORBIDDEN_INK_KEYS } from "./document-normalize";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
 
@@ -523,13 +528,14 @@ const removeColorSetKeys = (
   if (!colors) return colors;
   const next: CMYKColorSet = {};
   for (const [key, value] of Object.entries(colors)) {
+    if (FORBIDDEN_INK_KEYS.has(key)) continue;
     if (!removeNames.has(key)) next[key] = value;
   }
   return next;
 };
 
 /**
- * Mixed Ink 성분 목록의 중복 채널을 병합한다 (이름 기준, Tint 합산 상한 100).
+ * Mixed Ink 성분 목록의 중복 채널을 병합한다 (Tint 감산 합성: `100 * (1 - (1 - a) * (1 - b))`).
  *
  * @param components - 성분 목록
  * @returns 중복 병합된 성분 목록
@@ -541,7 +547,7 @@ const mergeMixedComponents = (components: MixedInkComponent[]): MixedInkComponen
   for (const comp of components) {
     const existing = byName.get(comp.name);
     if (existing) {
-      existing.tint = Math.min(100, existing.tint + comp.tint);
+      existing.tint = combineSubtractiveTintPercent(existing.tint, comp.tint);
       if (comp.type === "process") existing.type = "process";
     } else {
       byName.set(comp.name, { ...comp });
@@ -750,6 +756,7 @@ const collectAffectedMixedInkKeys = (
   while (changed) {
     changed = false;
     for (const [key, entry] of Object.entries(doc.colors)) {
+      if (FORBIDDEN_INK_KEYS.has(key)) continue;
       if (entry === undefined || affected.has(key)) continue;
       const normalized = normalizeSwatchEntry(entry);
       if (normalized.kind !== "mixed-ink") continue;
@@ -867,7 +874,15 @@ export const mergeColorsInDocumentData = (
     }
   }
   const clone = structuredClone(doc);
-  if (sourceSet.size === 0) return clone;
+  if (sourceSet.size === 0) {
+    if (clone.colors) {
+      const hasForbidden = Object.keys(clone.colors).some((key) => FORBIDDEN_INK_KEYS.has(key));
+      if (hasForbidden) {
+        clone.colors = removeColorSetKeys(clone.colors, new Set());
+      }
+    }
+    return clone;
+  }
 
   // 병합 전에 영향을 받는 Mixed Ink를 기록한다.
   const affectedMixed = collectAffectedMixedInkKeys(clone, sourceSet);

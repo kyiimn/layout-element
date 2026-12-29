@@ -280,6 +280,42 @@ describe("ColorResolver via ColorRegistry and ColorRegistryEngineImpl parity", (
     }
   });
 
+  it("normalizes mixed-ink spot colorant names by trim and case (WU-14.1-03)", () => {
+    engine.init({
+      SpotNormA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "PANTONE 485 C",
+      },
+      SpotNormB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: " pantone 485 c ",
+      },
+      MixNormalized: {
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotNormA", type: "spot", tint: 50 },
+          { name: "SpotNormB", type: "spot", tint: 50 },
+        ],
+      },
+    });
+    const spec = engine.getPrintColorSpec("MixNormalized");
+    expect(spec.kind).toBe("devicen");
+    if (spec.kind === "devicen") {
+      expect(spec.colorants).toHaveLength(1);
+      expect(spec.colorants[0]).toMatchObject({
+        name: "PANTONE 485 C",
+        type: "spot",
+        tint: 75,
+      });
+    }
+  });
+
   it("uses spotName as the DeviceN colorant name for mixed ink spot components", async () => {
     const extendedColors: CMYKColorSet = {
       ...colorSet,
