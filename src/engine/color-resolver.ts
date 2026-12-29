@@ -365,19 +365,6 @@ export class ColorResolver {
   }
 
   /**
-   * 이름이 Base 스와치(또는 레거시 CMYK)인지 조회한다.
-   *
-   * @param name - 스와치 이름
-   * @returns Base 스와치 또는 undefined
-   * @throws 없음
-   */
-  private _resolveBase(name: string): BaseColorSwatch | undefined {
-    const entry = this._resolveEntry(name);
-    if (!entry) return undefined;
-    return entry.kind === "base" ? entry : undefined;
-  }
-
-  /**
    * Base 스와치의 Tint 미적용 대표 RGB를 반환한다.
    *
    * @param name - 스와치 이름
@@ -397,23 +384,6 @@ export class ColorResolver {
       return { r: rgb.r, g: rgb.g, b: rgb.b };
     }
     return cmykToRgb(swatch.cmyk);
-  }
-
-  /**
-   * Mixed Ink 성분의 대표 RGB를 반환한다.
-   *
-   * @param name - 성분 이름
-   * @param type - 성분 타입
-   * @returns 대표 RGB
-   * @throws 없음
-   */
-  private _componentRgb(name: string, type: "process" | "spot"): { r: number; g: number; b: number } {
-    if (type === "process") {
-      return PROCESS_COLORANT_RGB[name] ?? { r: 0, g: 0, b: 0 };
-    }
-    const base = this._resolveBase(name);
-    if (!base) return cmykToRgb(this._defaultColor);
-    return this._resolveBaseRgb(name, base);
   }
 
   /**
@@ -526,10 +496,25 @@ export class ColorResolver {
     }
 
     const factor = localTint / 100;
-    const inks = entry.components.map((comp) => ({
-      rgb: this._componentRgb(comp.name, comp.type),
-      tintPct: normalizeTint(comp.tint) * factor,
-    }));
+    const inks = entry.components.map((comp) => {
+      if (comp.type === "process") {
+        return {
+          rgb: PROCESS_COLORANT_RGB[comp.name] ?? { r: 0, g: 0, b: 0 },
+          tintPct: normalizeTint(comp.tint) * factor,
+        };
+      }
+      const resolved = this._resolveSpotBaseAndTint(comp.name, new Set(visited));
+      if (!resolved) {
+        return {
+          rgb: cmykToRgb(this._defaultColor),
+          tintPct: normalizeTint(comp.tint) * factor,
+        };
+      }
+      return {
+        rgb: this._resolveBaseRgb(resolved.baseName, resolved.base),
+        tintPct: normalizeTint(comp.tint) * factor * resolved.tintFactor,
+      };
+    });
     return blendSubtractiveInksToRgb(inks);
   }
 
@@ -689,22 +674,26 @@ export class ColorResolver {
    *
    * @param name - 별색 Base 또는 Tint 스와치 이름
    * @param visited - 순환 방어용 방문 집합
-   * @returns Base 스와치와 누적 Tint 계수(0–1) 또는 undefined
+   * @returns Base 스와치, Base 이름, 누적 Tint 계수(0–1) 또는 undefined
    * @throws 없음
    */
   private _resolveSpotBaseAndTint(
     name: string,
     visited: Set<string> = new Set(),
-  ): { base: BaseColorSwatch; tintFactor: number } | undefined {
+  ): { base: BaseColorSwatch; baseName: string; tintFactor: number } | undefined {
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
-    if (entry.kind === "base") return { base: entry, tintFactor: 1 };
+    if (entry.kind === "base") {
+      if (entry.colorType !== "spot") return undefined;
+      return { base: entry, baseName: name, tintFactor: 1 };
+    }
     if (entry.kind !== "tint" || visited.has(name)) return undefined;
     visited.add(name);
     const parent = this._resolveSpotBaseAndTint(entry.parentName, visited);
     if (!parent) return undefined;
     return {
       base: parent.base,
+      baseName: parent.baseName,
       tintFactor: parent.tintFactor * (normalizeTint(entry.tint) / 100),
     };
   }

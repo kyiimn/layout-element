@@ -579,3 +579,92 @@ describe("ColorResolver spot PrintColorSpec overprintMode (WU-P8-09)", () => {
     }
   });
 });
+
+describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot validation (WU-P8.1-13)", () => {
+  it("resolves mixed-ink spot components through chained tints in getCSSColor", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      spotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "PANTONE 185 C",
+      },
+      tint50: { kind: "tint", parentName: "spotRed", tint: 50 },
+      tint25: { kind: "tint", parentName: "tint50", tint: 50 },
+      mixedFromTint: {
+        kind: "mixed-ink",
+        components: [
+          { name: "tint25", type: "spot", tint: 80 },
+          { name: "Cyan", type: "process", tint: 20 },
+        ],
+      },
+    });
+
+    expect(engine.getCSSColor("mixedFromTint")).toBe(
+      rgbToHex(
+        blendSubtractiveInksToRgb([
+          { rgb: { r: 255, g: 0, b: 0 }, tintPct: 20 },
+          { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
+        ]),
+      ),
+    );
+    const spec = engine.getPrintColorSpec("mixedFromTint");
+    expect(spec.kind).toBe("devicen");
+    if (spec.kind === "devicen") {
+      expect(spec.colorants[0]).toMatchObject({ name: "PANTONE 185 C", type: "spot", tint: 20 });
+    }
+  });
+
+  it("falls back safely for cyclic tint chains in mixed-ink RGB resolution", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      CycleA: { kind: "tint", parentName: "CycleB", tint: 50 },
+      CycleB: { kind: "tint", parentName: "CycleA", tint: 50 },
+      mixedCycle: {
+        kind: "mixed-ink",
+        components: [{ name: "CycleA", type: "spot", tint: 50 }],
+      },
+    });
+    expect(engine.getCSSColor("mixedCycle")).toBe(
+      rgbToHex(
+        blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 0, b: 0 }, tintPct: 50 }]),
+      ),
+    );
+  });
+
+  it("rejects process base swatches referenced as spot mixed-ink components", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      ProcessBase: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      },
+      ProcessTint: { kind: "tint", parentName: "ProcessBase", tint: 50 },
+      MixedProcessBase: {
+        kind: "mixed-ink",
+        components: [{ name: "ProcessBase", type: "spot", tint: 100 }],
+      },
+      MixedProcessTint: {
+        kind: "mixed-ink",
+        components: [{ name: "ProcessTint", type: "spot", tint: 80 }],
+      },
+    });
+
+    for (const [name, expectedTint] of [["MixedProcessBase", 100], ["MixedProcessTint", 80]] as const) {
+      const spec = engine.getPrintColorSpec(name);
+      expect(spec.kind).toBe("devicen");
+      if (spec.kind === "devicen") {
+        const colorant = spec.colorants[0];
+        expect(colorant).toEqual({
+          name: name === "MixedProcessBase" ? "ProcessBase" : "ProcessTint",
+          type: "spot",
+          tint: expectedTint,
+        });
+      }
+    }
+  });
+});

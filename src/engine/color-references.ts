@@ -558,7 +558,12 @@ const cleanupMixedInksAfterReplacement = (
   targetName: string,
 ): void => {
   const colors = doc.colors;
-  if (!colors) return;
+  if (!colors) {
+    if (PDF_PROCESS_COLORANT_NAMES.has(targetName)) {
+      cleanupMixedInkGroupsAfterReplacement(doc, targetName);
+    }
+    return;
+  }
   const targetEntry = Object.prototype.hasOwnProperty.call(colors, targetName)
     ? colors[targetName]
     : undefined;

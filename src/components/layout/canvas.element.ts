@@ -110,11 +110,12 @@ const resolveRunPaintColor = (
     (inline?.outlineColor !== undefined && inline.outlineColor !== "" ? inline.outlineColor : undefined)
     ?? (ts.outlineColor !== undefined && ts.outlineColor !== "" ? ts.outlineColor : undefined)
     ?? (inherit.outlineColor !== undefined && inherit.outlineColor !== "" ? inherit.outlineColor : undefined);
+  const explicitOutlineTint =
+    inline?.outlineColorTint ?? ts.outlineColorTint ?? inherit.outlineColorTint;
   if (explicitOutline !== undefined) {
-    const outlineTint = inline?.outlineColorTint ?? ts.outlineColorTint ?? inherit.outlineColorTint ?? 100;
-    return { name: explicitOutline, tint: outlineTint };
+    return { name: explicitOutline, tint: explicitOutlineTint ?? 100 };
   }
-  return { name: colorName, tint: colorTint };
+  return { name: colorName, tint: explicitOutlineTint ?? colorTint };
 };
 
 /**

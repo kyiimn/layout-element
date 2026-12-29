@@ -1016,3 +1016,27 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(composite.mixedInkGroups?.[0]?.inks.some((ink) => ink.name === "ProcessRed")).toBe(false);
   });
 });
+
+describe("color-references — mixedInkGroups cleanup without colors (WU-P8.1-12)", () => {
+  it("reclassifies process colorants and removes the group even when doc.colors is undefined", () => {
+    const doc = makeDoc();
+    delete doc.colors;
+    doc.mixedInkGroups = [{
+      id: "group-no-colors",
+      name: "NoColors",
+      inks: [
+        { name: "SpotA", type: "spot", initialPct: 10, repeat: 2, incrementPct: 5 },
+        { name: "SpotB", type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+      ],
+    }];
+
+    const first = replaceColorInDocumentData(doc, "SpotA", "Cyan");
+    expect(first.mixedInkGroups?.[0]?.inks).toEqual([
+      { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+      { name: "SpotB", type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+    ]);
+
+    const second = replaceColorInDocumentData(first, "SpotB", "Black");
+    expect(second.mixedInkGroups).toBeUndefined();
+  });
+});

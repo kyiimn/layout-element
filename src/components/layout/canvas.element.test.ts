@@ -299,3 +299,29 @@ describe("canvas [None] outline-only text rendering", () => {
     expect(calls).toEqual([{ op: "fill", style: spotHex }]);
   });
 });
+
+describe("canvas outlineColorTint preservation (WU-P8.1-11)", () => {
+  it("keeps explicit outlineColorTint when outlineColor is omitted", () => {
+    const canvas = new LayoutCanvasElement() as unknown as CanvasPaintHarness;
+    const { ctx, calls } = makeMockContext();
+    const colorRegistry = ColorRegistryClass.getInstance();
+
+    canvas._paintChar(
+      ctx,
+      makeCharCommand({ color: "SpotA", colorTint: 30, outline: 0.05, outlineColorTint: 70 }),
+      makeMockEngine(),
+      colorRegistry,
+      96 / 25.4,
+      0,
+    );
+
+    expect(calls).toContainEqual({
+      op: "strokeText",
+      style: colorRegistry.getCSSColor("SpotA", 70),
+    });
+    expect(calls).not.toContainEqual({
+      op: "strokeText",
+      style: colorRegistry.getCSSColor("SpotA", 30),
+    });
+  });
+});
