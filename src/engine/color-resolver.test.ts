@@ -792,6 +792,113 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     expect(engine.getPrintColorSpec("MixedFakeNone")).toEqual({ kind: "none" });
   });
 
+  it("rejects PDF-reserved swatch key names when spotName is omitted in both direct and mixed-ink specs", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      All: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+      },
+      None: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      },
+      Cyan: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      },
+      Magenta: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      },
+      Yellow: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 255, k: 0 },
+      },
+      Black: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      },
+      TintOfAll: { kind: "tint", parentName: "All", tint: 50 },
+      MixedKeyAll: {
+        kind: "mixed-ink",
+        components: [{ name: "All", type: "spot", tint: 100 }],
+      },
+      MixedKeyCyan: {
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "spot", tint: 80 }],
+      },
+      MixedKeyMagenta: {
+        kind: "mixed-ink",
+        components: [{ name: "Magenta", type: "spot", tint: 80 }],
+      },
+      MixedKeyYellow: {
+        kind: "mixed-ink",
+        components: [{ name: "Yellow", type: "spot", tint: 80 }],
+      },
+      MixedKeyBlack: {
+        kind: "mixed-ink",
+        components: [{ name: "Black", type: "spot", tint: 80 }],
+      },
+      MixedTintOfAll: {
+        kind: "mixed-ink",
+        components: [{ name: "TintOfAll", type: "spot", tint: 100 }],
+      },
+    });
+
+    expect(engine.getPrintColorSpec("All")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 255, y: 255, k: 0 },
+    });
+    expect(engine.getPrintColorSpec("None")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    });
+    expect(engine.getPrintColorSpec("Cyan")).toEqual({
+      kind: "process",
+      cmyk: { c: 255, m: 0, y: 0, k: 0 },
+    });
+    expect(engine.getPrintColorSpec("Magenta")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+    });
+    expect(engine.getPrintColorSpec("Yellow")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 0, y: 255, k: 0 },
+    });
+    expect(engine.getPrintColorSpec("Black")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    });
+    expect(engine.getPrintColorSpec("TintOfAll")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 127.5, y: 127.5, k: 0 },
+    });
+
+    for (const name of [
+      "MixedKeyAll",
+      "MixedKeyCyan",
+      "MixedKeyMagenta",
+      "MixedKeyYellow",
+      "MixedKeyBlack",
+      "MixedTintOfAll",
+    ] as const) {
+      expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
+    }
+  });
+
   it("skips [Paper] and [None] mixed-ink spot components consistently", () => {
     const engine = ColorRegistryEngineImpl.create();
     engine.init({

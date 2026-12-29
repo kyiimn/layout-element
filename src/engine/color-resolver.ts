@@ -21,6 +21,7 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import {
+  PDF_PROCESS_COLORANT_NAMES,
   PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
@@ -42,6 +43,9 @@ export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInk
 
 /** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
 export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
+
+const isReservedSpotColorantName = (name: string): boolean =>
+  PDF_RESERVED_SPOT_NAMES.has(name) || PDF_PROCESS_COLORANT_NAMES.has(name);
 
 /** CMYK K100 (0,0,0,255) 판정. */
 const isPureK100 = (cmyk: CMYKColor): boolean =>
@@ -625,9 +629,13 @@ export class ColorResolver {
     if (swatch.systemRole === "none" || name === SYSTEM_SWATCH_NONE) return { kind: "none" };
 
     if (swatch.colorType === "spot") {
+      const effectiveSpotName = swatch.spotName ?? name;
+      if (isReservedSpotColorantName(effectiveSpotName)) {
+        return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+      }
       return {
         kind: "spot",
-        spotName: swatch.spotName ?? name,
+        spotName: effectiveSpotName,
         tint: effectiveTint,
         alternate: buildAlternateSpec(swatch),
         ...(swatch.inkType !== undefined ? { inkType: swatch.inkType } : {}),
@@ -700,10 +708,11 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
     if (entry.kind === "base") {
+      const effectiveSpotName = entry.spotName ?? name;
       if (
         entry.colorType !== "spot" ||
         entry.systemRole === "registration" ||
-        (entry.spotName !== undefined && PDF_RESERVED_SPOT_NAMES.has(entry.spotName))
+        isReservedSpotColorantName(effectiveSpotName)
       ) {
         return undefined;
       }
