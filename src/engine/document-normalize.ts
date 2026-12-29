@@ -497,9 +497,12 @@ const cleanStyleColorDefaults = <T extends object>(
     const value = record[field];
     const normalized = normalizeOptionalTint(value);
     if (normalized === undefined) {
-      // Preserve an explicit 100 override in inherited layers; omit it only
-      // for the root style or when the field is undefined/invalid/>100.
-      if (!stripDefaultTint && value === COLOR_TINT_DEFAULT) continue;
+      // Preserve an explicit >= 100 finite override in inherited layers as 100.
+      if (!stripDefaultTint && typeof value === "number" &&
+          Number.isFinite(value) && value >= COLOR_TINT_DEFAULT) {
+        if (value !== COLOR_TINT_DEFAULT) ensure()[field] = COLOR_TINT_DEFAULT;
+        continue;
+      }
       delete ensure()[field];
     } else if (normalized !== value) {
       ensure()[field] = normalized;

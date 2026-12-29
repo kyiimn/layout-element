@@ -254,3 +254,49 @@ describe("normalizeDocumentData — non-finite tint SSOT (WU-11-05)", () => {
     expect(normalized.footnoteOptions?.ruleAbove.tint).toBe(0);
   });
 });
+
+describe("normalizeDocumentData — inherited >=100 tint override (WU-11.1-02)", () => {
+  it("preserves explicit colorTint 150 as clamped 100 in page/paragraph/inline layers", () => {
+    const normalized = normalizeDocumentData({
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      pages: [{
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: { color: "SpotA", colorTint: 150 },
+        children: [{
+          type: "frame",
+          id: "f1",
+          left: 0,
+          top: 0,
+          width: 20,
+          height: 20,
+          children: {
+            type: "text-frame",
+            id: "tf1",
+            textStyle: { color: "SpotA", colorTint: 150 },
+            paragraphs: [{ textStyle: { color: "SpotA", colorTint: 150 } }],
+            content: [{ content: "A", textInlineStyle: { color: "SpotA", colorTint: 150 } }],
+          },
+        }],
+      }],
+    });
+    expect(normalized.pages[0]!.textStyle?.colorTint).toBe(100);
+    const tf = normalized.pages[0]!.children![0]!.children;
+    if (!tf || Array.isArray(tf) || tf.type !== "text-frame") throw new Error("expected text-frame");
+    expect(tf.textStyle?.colorTint).toBe(100);
+    expect(tf.paragraphs?.[0]?.textStyle?.colorTint).toBe(100);
+    const inline = tf.content;
+    if (!Array.isArray(inline)) throw new Error("expected inline content");
+    const first = inline[0];
+    if (typeof first === "string" || first === undefined) throw new Error("expected inline object");
+    expect(first.textInlineStyle?.colorTint).toBe(100);
+  });
+});

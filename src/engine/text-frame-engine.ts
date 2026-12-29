@@ -161,6 +161,7 @@ import {
 } from "./types";
 import { _LRU } from "./lru-engine";
 import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstDefinedBoolean, firstNonEmpty, firstTint, styleShallowEqual } from "./paragraph-text-utils";
+import { normalizeOptionalTint } from "./tint";
 import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
@@ -250,17 +251,14 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
   const insetBottom = rule.insetBottom !== undefined && Number.isFinite(rule.insetBottom) && rule.insetBottom > 0
     ? rule.insetBottom
     : undefined;
-  const tint =
-    typeof rule.tint === "number" && Number.isFinite(rule.tint)
-      ? Math.max(0, Math.min(100, rule.tint))
-      : undefined;
+  const tint = normalizeOptionalTint(rule.tint);
   return {
     width: rule.width,
     color: rule.color,
     ...(rule.style !== undefined && rule.style !== 'solid' ? { style: rule.style } : {}),
     ...(insetTop !== undefined ? { insetTop } : {}),
     ...(insetBottom !== undefined ? { insetBottom } : {}),
-    ...(tint !== undefined && tint !== 100 ? { tint } : {}),
+    ...(tint !== undefined ? { tint } : {}),
     ...(typeof rule.overprint === 'boolean' ? { overprint: rule.overprint } : {}),
   };
 };
