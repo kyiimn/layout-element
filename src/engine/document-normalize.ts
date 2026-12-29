@@ -1022,23 +1022,40 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
  * @returns 유효 배열 또는 undefined
  * @throws 없음
  */
+const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
+  "Cyan",
+  "Magenta",
+  "Yellow",
+  "Black",
+]);
+
 const normalizeMixedInkGroups = (raw: unknown): MixedInkGroupDef[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const result: MixedInkGroupDef[] = [];
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
-    if (typeof candidate.id !== "string" || typeof candidate.name !== "string" || !Array.isArray(candidate.inks)) {
+    if (
+      typeof candidate.id !== "string" || candidate.id.trim().length === 0 ||
+      typeof candidate.name !== "string" || candidate.name.trim().length === 0 ||
+      !Array.isArray(candidate.inks)
+    ) {
       continue;
     }
     const inks = candidate.inks.filter(
       (ink): ink is MixedInkGroupDef["inks"][number] =>
         typeof ink === "object" && ink !== null &&
         typeof ink.name === "string" &&
+        ink.name.trim().length > 0 &&
+        !FORBIDDEN_INK_KEYS.has(ink.name) &&
         (ink.type === "process" || ink.type === "spot") &&
+        (ink.type !== "process" || VALID_PROCESS_INK_NAMES.has(ink.name)) &&
         typeof ink.initialPct === "number" &&
+        Number.isFinite(ink.initialPct) && ink.initialPct >= 0 && ink.initialPct <= 100 &&
         typeof ink.repeat === "number" &&
-        typeof ink.incrementPct === "number",
+        Number.isInteger(ink.repeat) && ink.repeat >= 0 && ink.repeat <= 100 &&
+        typeof ink.incrementPct === "number" &&
+        Number.isFinite(ink.incrementPct) && ink.incrementPct >= 0 && ink.incrementPct <= 100,
     );
     if (inks.length === 0) continue;
     result.push({

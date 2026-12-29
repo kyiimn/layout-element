@@ -509,7 +509,8 @@ describe("ColorResolver.isSpot recursive tint chains", () => {
 
     expect(engine.isSpot("Tint1")).toBe(true);
     expect(engine.isSpot("Tint2")).toBe(true);
-    expect(engine.isSpot("MixedNestedTint")).toBe(true);
+    // P1-L5 confirmed policy: mixed-ink spot components must be direct Base spot swatches, not tint chains
+    expect(engine.isSpot("MixedNestedTint")).toBe(false);
     expect(engine.isSpot("ProcessTint2")).toBe(false);
     expect(engine.isSpot("RegistrationTint")).toBe(false);
     expect(engine.isSpot("CycleA")).toBe(false);
@@ -613,14 +614,8 @@ describe("ColorResolver mixed ink spot component recursion (WU-P8-06)", () => {
     const spec = engine.getPrintColorSpec("MixedWithTintSpot");
     expect(spec.kind).toBe("devicen");
     if (spec.kind === "devicen") {
-      expect(spec.colorants[0]).toEqual({
-        name: "PANTONE 185 C",
-        type: "spot",
-        tint: 40,
-        alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 255, k: 0 } },
-        solidity: 0.9,
-      });
-      expect(spec.colorants[1]).toEqual({ name: "Black", type: "process", tint: 20 });
+      // P1-L5 confirmed policy: Tint components are rejected; only direct spot base swatches are allowed
+      expect(spec.colorants).toEqual([{ name: "Black", type: "process", tint: 20 }]);
     }
 
     const cycleSpec = engine.getPrintColorSpec("MixedWithTintChainCycle");
@@ -707,25 +702,16 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       },
     });
 
+    // P1-L5 confirmed policy: tint25 is rejected as a mixed-ink spot component, so only Cyan 20% remains
     const expectedHex = rgbToHex(
-      blendSubtractiveInksToRgb([
-        { rgb: { r: 255, g: 0, b: 0 }, tintPct: 20 },
-        { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
-      ]),
-    );
-    const fallbackHex = rgbToHex(
-      blendSubtractiveInksToRgb([
-        { rgb: { r: 0, g: 0, b: 0 }, tintPct: 20 },
-        { rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 },
-      ]),
+      blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 255, b: 255 }, tintPct: 20 }]),
     );
     expect(engine.getCSSColor("mixedFromTint")).toBe(expectedHex);
-    expect(engine.get("mixedFromTint")).toEqual({ c: 51, m: 51, y: 51, k: 0 });
-    expect(engine.getCSSColor("mixedFromTint")).not.toBe(fallbackHex);
+    expect(engine.get("mixedFromTint")).toEqual({ c: 51, m: 0, y: 0, k: 0 });
     const spec = engine.getPrintColorSpec("mixedFromTint");
     expect(spec.kind).toBe("devicen");
     if (spec.kind === "devicen") {
-      expect(spec.colorants[0]).toMatchObject({ name: "PANTONE 185 C", type: "spot", tint: 20 });
+      expect(spec.colorants).toEqual([{ name: "Cyan", type: "process", tint: 20 }]);
     }
   });
 

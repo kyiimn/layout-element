@@ -224,6 +224,11 @@ export function opacityToHex(opacity: number): string {
  * ```
  */
 export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } {
+  if (!Number.isFinite(lab.l) || !Number.isFinite(lab.a) || !Number.isFinite(lab.b)) {
+    throw new RangeError(
+      `labD50ToSrgb requires finite Lab coordinates, got (${String(lab.l)}, ${String(lab.a)}, ${String(lab.b)})`,
+    );
+  }
   const xyzD50 = labD50ToXyzD50(lab);
   const xyzD65 = applyMatrix3(BRADFORD_D50_TO_D65, xyzD50);
   const linear = applyMatrix3(XYZ_D65_TO_LINEAR_SRGB, xyzD65);

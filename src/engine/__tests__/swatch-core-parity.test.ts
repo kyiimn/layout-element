@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import {
+  isLegacyCmykColor,
+  isValidMixedInkSpotComponent,
+  normalizeSpotColorantName,
+  sanitizeSwatchForSerialization,
+  ColorResolver,
+} from '../color-resolver';
+import { labD50ToSrgb } from '../color-conversion';
+import { normalizeDocumentData } from '../document-normalize';
+import { INVALID_ALIAS_TARGETS } from '../ink-alias';
+import { SYSTEM_SWATCH_NAMES, type CMYKColorSet, type ColorSwatchEntry } from '../../types';
+
+describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () => {
+  it('locks INVALID_ALIAS_TARGETS and SYSTEM_SWATCH_NAMES contracts', () => {
+    expect(INVALID_ALIAS_TARGETS.has('[None]')).toBe(true);
+    expect(INVALID_ALIAS_TARGETS.has('[Paper]')).toBe(true);
+    expect(INVALID_ALIAS_TARGETS.has('[Black]')).toBe(true);
+    expect(INVALID_ALIAS_TARGETS.has('[Registration]')).toBe(true);
+    expect(INVALID_ALIAS_TARGETS.has('All')).toBe(true);
+    expect(INVALID_ALIAS_TARGETS.has('None')).toBe(true);
+    expect(SYSTEM_SWATCH_NAMES.size).toBe(4);
+  });
+
+  it('rejects non-finite legacy CMYK colors (P1-L2)', () => {
+    expect(isLegacyCmykColor({ c: 0, m: 0, y: 0, k: 255 })).toBe(true);
+    expect(isLegacyCmykColor({ c: Number.NaN, m: 0, y: 0, k: 0 })).toBe(false);
+    expect(isLegacyCmykColor({ c: Number.POSITIVE_INFINITY, m: 0, y: 0, k: 0 })).toBe(false);
+    expect(isLegacyCmykColor({ c: 0, m: Number.NEGATIVE_INFINITY, y: 0, k: 0 })).toBe(false);
+  });
+
+  it('clones non-base swatches and handles cmyk: null safely in sanitizeSwatchForSerialization (P1-L1, P1-L2)', () => {
+    const legacy = { c: 10, m: 20, y: 30, k: 40 };
+    const sanitizedLegacy = sanitizeSwatchForSerialization(legacy);
+    expect(sanitizedLegacy).toEqual(legacy);
+    expect(sanitizedLegacy).not.toBe(legacy);
+
+    const tint: ColorSwatchEntry = { kind: 'tint', parentName: 'SpotA', tint: 50 };
+    const sanitizedTint = sanitizeSwatchForSerialization(tint);
+    expect(sanitizedTint).toEqual(tint);
+    expect(sanitizedTint).not.toBe(tint);
+
+    const mix: ColorSwatchEntry = {
+      kind: 'mixed-ink',
+      components: [{ type: 'spot', name: 'SpotA', tint: 50 }],
+    };
+    const sanitizedMix = sanitizeSwatchForSerialization(mix);
+    expect(sanitizedMix).toEqual(mix);
+    expect(sanitizedMix).not.toBe(mix);
+    if ('kind' in sanitizedMix && sanitizedMix.kind === 'mixed-ink') {
+      expect(sanitizedMix.components[0]).not.toBe(mix.components[0]);
+    }
+
+    const nullCmykBase = {
+      kind: 'base',
+      colorType: 'spot',
+      colorModel: 'lab',
+      cmyk: null,
+      lab: { l: 50, a: 20, b: 30 },
+      spotName: 'PANTONE 185 C',
+    } as unknown as ColorSwatchEntry;
+    expect(() => sanitizeSwatchForSerialization(nullCmykBase)).not.toThrow();
+    const sanitizedNull = sanitizeSwatchForSerialization(nullCmykBase) as Record<string, unknown>;
+    expect('cmyk' in sanitizedNull).toBe(false);
+  });
+
+  it('normalizes and rejects empty, whitespace, and reserved spot names consistently (P1-H2, P1-M2)', () => {
+    expect(normalizeSpotColorantName('')).toBeNull();
+    expect(normalizeSpotColorantName('   ')).toBeNull();
+    expect(normalizeSpotColorantName(' All ')).toBeNull();
+    expect(normalizeSpotColorantName(' None ')).toBeNull();
+    expect(normalizeSpotColorantName(' cyan ')).toBeNull();
+    expect(normalizeSpotColorantName('  PANTONE 185 C  ')).toBe('PANTONE 185 C');
+
+    const colors: CMYKColorSet = {
+      EmptySpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: '' },
+      SpaceSpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: '   ' },
+      AllSpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: ' All ' },
+      NoneSpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: ' None ' },
+      ValidSpot: { kind: 'base', colorType: 'spot', colorModel: 'cmyk', cmyk: { c: 0, m: 255, y: 255, k: 0 }, spotName: 'PANTONE 185 C' },
+      TintOfValid: { kind: 'tint', parentName: 'ValidSpot', tint: 50 },
+    };
+
+    const resolver = new ColorResolver();
+    resolver.init(colors);
+    expect(resolver.getPrintColorSpec('EmptySpot').kind).toBe('process');
+    expect(resolver.getPrintColorSpec('SpaceSpot').kind).toBe('process');
+    expect(resolver.getPrintColorSpec('AllSpot').kind).toBe('process');
+    expect(resolver.getPrintColorSpec('NoneSpot').kind).toBe('process');
+    expect(resolver.getPrintColorSpec('ValidSpot').kind).toBe('spot');
+
+    // Direct spot base only (P1-L5)
+    expect(isValidMixedInkSpotComponent(colors, 'ValidSpot')).toBe(true);
+    expect(isValidMixedInkSpotComponent(colors, 'TintOfValid')).toBe(false);
+    expect(isValidMixedInkSpotComponent(colors, 'EmptySpot')).toBe(false);
+    expect(isValidMixedInkSpotComponent(colors, 'AllSpot')).toBe(false);
+  });
+
+  it('throws RangeError for non-finite labD50ToSrgb inputs (P1-M7)', () => {
+    expect(() => labD50ToSrgb({ l: Number.NaN, a: 0, b: 0 })).toThrow(RangeError);
+    expect(() => labD50ToSrgb({ l: 50, a: Number.POSITIVE_INFINITY, b: 0 })).toThrow(RangeError);
+    expect(() => labD50ToSrgb({ l: 50, a: 0, b: Number.NEGATIVE_INFINITY })).toThrow(RangeError);
+  });
+
+  it('filters invalid mixedInkGroups entries in normalizeDocumentData (P1-L6)', () => {
+    const doc = normalizeDocumentData({
+      mixedInkGroups: [
+        {
+          id: '  ',
+          name: 'BadId',
+          inks: [{ name: 'Cyan', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 }],
+        },
+        {
+          id: 'g1',
+          name: 'ValidGroup',
+          inks: [
+            { name: 'Cyan', type: 'process', initialPct: 10, repeat: 2, incrementPct: 10 },
+            { name: 'Orange', type: 'process', initialPct: 10, repeat: 1, incrementPct: 10 },
+            { name: 'SpotA', type: 'spot', initialPct: Number.NaN, repeat: 1, incrementPct: 10 },
+            { name: 'SpotB', type: 'spot', initialPct: 10, repeat: -1, incrementPct: 10 },
+            { name: 'SpotC', type: 'spot', initialPct: 10, repeat: 1.5, incrementPct: 10 },
+            { name: '__proto__', type: 'spot', initialPct: 10, repeat: 1, incrementPct: 10 },
+          ],
+        },
+      ],
+    } as Parameters<typeof normalizeDocumentData>[0]);
+
+    expect(doc.mixedInkGroups).toHaveLength(1);
+    expect(doc.mixedInkGroups?.[0]?.inks).toHaveLength(1);
+    expect(doc.mixedInkGroups?.[0]?.inks[0]?.name).toBe('Cyan');
+  });
+});
