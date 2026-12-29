@@ -761,6 +761,37 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     );
   });
 
+  it("rejects PDF-reserved spotName values in mixed-ink spot targets", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      FakeAll: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "All",
+      },
+      FakeNone: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+        spotName: "None",
+      },
+      MixedFakeAll: {
+        kind: "mixed-ink",
+        components: [{ name: "FakeAll", type: "spot", tint: 100 }],
+      },
+      MixedFakeNone: {
+        kind: "mixed-ink",
+        components: [{ name: "FakeNone", type: "spot", tint: 100 }],
+      },
+    });
+
+    expect(engine.getPrintColorSpec("MixedFakeAll")).toEqual({ kind: "none" });
+    expect(engine.getPrintColorSpec("MixedFakeNone")).toEqual({ kind: "none" });
+  });
+
   it("skips [Paper] and [None] mixed-ink spot components consistently", () => {
     const engine = ColorRegistryEngineImpl.create();
     engine.init({

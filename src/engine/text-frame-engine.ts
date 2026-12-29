@@ -1,4 +1,3 @@
-import { resolveTextRunPaintColor } from "./text-color-inheritance";
 import {
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
@@ -144,6 +143,7 @@ import {
   lineSpaceAfterMm,
   intersectCommonParagraphStyle,
 } from "./style-resolver";
+import { resolveTextRunPaintColor } from "./text-color-inheritance";
 import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { transformShallowEqual } from "./affine-transform";

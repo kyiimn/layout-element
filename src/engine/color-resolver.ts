@@ -21,6 +21,7 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import {
+  PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
   SYSTEM_SWATCH_NONE,
@@ -699,7 +700,11 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return undefined;
     if (entry.kind === "base") {
-      if (entry.colorType !== "spot" || entry.systemRole === "registration") {
+      if (
+        entry.colorType !== "spot" ||
+        entry.systemRole === "registration" ||
+        (entry.spotName !== undefined && PDF_RESERVED_SPOT_NAMES.has(entry.spotName))
+      ) {
         return undefined;
       }
       return { base: entry, baseName: name, tintFactor: 1 };

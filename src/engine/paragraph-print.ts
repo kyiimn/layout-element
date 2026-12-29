@@ -1,4 +1,3 @@
-import { resolveTextRunPaintColor, resolveTextOutlineOverprint } from "./text-color-inheritance";
 /**
  * TextFrameEngine print 데이터 빌더 — 모듈 함수.
  *
@@ -37,6 +36,7 @@ import type {
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
 import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmpty } from "./paragraph-text-utils";
+import { resolveTextRunPaintColor, resolveTextOutlineOverprint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
