@@ -627,6 +627,9 @@ export class ColorResolver {
     }
     if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
     if (swatch.systemRole === "none" || name === SYSTEM_SWATCH_NONE) return { kind: "none" };
+    if (swatch.systemRole === "black" || name === SYSTEM_SWATCH_BLACK) {
+      return this._resolveProcessSpec(swatch.cmyk, effectiveTint, options);
+    }
 
     if (swatch.colorType === "spot") {
       const effectiveSpotName = swatch.spotName ?? name;
@@ -711,7 +714,7 @@ export class ColorResolver {
       const effectiveSpotName = entry.spotName ?? name;
       if (
         entry.colorType !== "spot" ||
-        entry.systemRole === "registration" ||
+        entry.systemRole !== undefined ||
         isReservedSpotColorantName(effectiveSpotName)
       ) {
         return undefined;
