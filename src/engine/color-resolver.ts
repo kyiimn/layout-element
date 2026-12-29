@@ -148,11 +148,10 @@ export const normalizeSpotColorantName = (raw: string | undefined): string | nul
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || raw !== trimmed) return null;
+  if (FORBIDDEN_SWATCH_KEYS.has(raw) || raw === "default") return null;
+  if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
   if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed)) return null;
-  const lower = trimmed.toLowerCase();
-  if (RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower)) {
-    return null;
-  }
+  if (isReservedSpotColorantName(trimmed)) return null;
   return trimmed;
 };
 
@@ -302,6 +301,9 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
   }
   if (entry.kind === "tint") {
+    if (typeof entry.tint !== "number" || !Number.isFinite(entry.tint)) {
+      throw new RangeError("Tint swatch tint must be a finite number");
+    }
     return (pickAllowedPlainObject(entry, ALLOWED_TINT_SWATCH_KEYS) ?? {
       kind: "tint",
       parentName: "",
@@ -314,7 +316,17 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     };
     cleaned.components = Array.isArray(entry.components)
       ? entry.components
-          .map((comp) => pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS))
+          .map((comp) => {
+            if (
+              typeof comp !== "object" ||
+              comp === null ||
+              typeof comp.tint !== "number" ||
+              !Number.isFinite(comp.tint)
+            ) {
+              throw new RangeError("Mixed-ink component tint must be a finite number");
+            }
+            return pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS);
+          })
           .filter((comp): comp is Record<string, unknown> => comp !== undefined)
       : [];
     return cleaned as unknown as ColorSwatchEntry;
@@ -630,10 +642,13 @@ export class ColorResolver {
     if (swatch.systemRole === "registration" || name === SYSTEM_SWATCH_REGISTRATION) {
       return { r: 0, g: 0, b: 0 };
     }
-    if (swatch.systemRole === "paper" || name === SYSTEM_SWATCH_PAPER) {
+    if (swatch.systemRole === "paper" || swatch.systemRole === "none" || name === SYSTEM_SWATCH_PAPER) {
       return { r: 255, g: 255, b: 255 };
     }
     if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
+      if (swatch.colorType !== "spot" && hasValidCmyk(swatch.cmyk)) {
+        return cmykToRgb(swatch.cmyk);
+      }
       if (
         Number.isFinite(swatch.lab.l) &&
         Number.isFinite(swatch.lab.a) &&
@@ -741,9 +756,15 @@ export class ColorResolver {
       return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
     }
     if (entry.kind === "base") {
+      if (entry.systemRole === "none" || entry.systemRole === "paper") {
+        return { c: 0, m: 0, y: 0, k: 0 };
+      }
       const source = hasValidCmyk(entry.cmyk) ? entry.cmyk : this._defaultColor;
       return scaleCmykRounded(source, normalizeTint(scaleTint));
     }
+    // Note (W4-M2): Authoring/export validation (`validateTintSwatch`) allows only
+    // 1-level Base parents; recursive traversal here is strictly a defensive runtime
+    // fallback for legacy or corrupted documents.
     if (entry.kind === "tint") {
       const nextTint = (normalizeTint(entry.tint) * normalizeTint(scaleTint)) / 100;
       return this._resolveCmyk(entry.parentName, nextTint, visited);
@@ -777,6 +798,8 @@ export class ColorResolver {
     this._assertReadyName(name, "getCSSColor");
     if (name === SYSTEM_SWATCH_NONE) return "transparent";
     if (name === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
+    const entry = this._resolveEntry(name);
+    if (entry?.kind === "base" && entry.systemRole === "none") return "transparent";
 
     return rgbToHex(this._resolveRgb(name, normalizeTint(tint), new Set()));
   }
@@ -875,6 +898,9 @@ export class ColorResolver {
       return this._resolveBasePrintSpec(name, entry, normalizeTint(options.tint), options);
     }
 
+    // Note (W4-M2): Authoring/export validation (`validateTintSwatch`) allows only
+    // 1-level Base parents; recursive traversal here is strictly a defensive runtime
+    // fallback for legacy or corrupted documents.
     if (entry.kind === "tint") {
       const localTint = normalizeTint(options.tint);
       const effectiveTint = (normalizeTint(entry.tint) * localTint) / 100;

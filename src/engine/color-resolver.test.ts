@@ -1264,4 +1264,20 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     });
     expect(engine.isSpot("NullEntry")).toBe(true);
   });
+
+  it("handles custom systemRole none/paper consistently across get/getCSSColor/getPrintColorSpec (WU-P19-02 / W4-M1)", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      CustomNone: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 100, m: 0, y: 0, k: 0 },
+        systemRole: "none",
+      },
+    });
+    expect(engine.get("CustomNone")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+    expect(engine.getCSSColor("CustomNone")).toBe("transparent");
+    expect(engine.getPrintColorSpec("CustomNone")).toEqual({ kind: "none" });
+  });
 });

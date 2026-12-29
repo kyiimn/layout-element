@@ -383,4 +383,49 @@ describe('WU-P15-05: layout-element swatch core parity & Patch 15 guards', () =>
     } as unknown as Parameters<typeof normalizeDocumentData>[0]);
     expect(doc.mixedInkGroups).toBeUndefined();
   });
+
+  it('aligns normalizeSpotColorantName with core isValidSpotPlateName and rejects non-finite tints (WU-P19-01, WU-P19-03)', () => {
+    for (const bad of [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'default',
+      '[Registration]',
+      '[None]',
+      '[Paper]',
+      '[Black]',
+      'Spot/1',
+      'Spot#1',
+      'Spot\0Null',
+      'cyan',
+      'all',
+    ]) {
+      expect(normalizeSpotColorantName(bad)).toBeNull();
+    }
+    expect(normalizeSpotColorantName('PANTONE 185 C')).toBe('PANTONE 185 C');
+
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: 'tint',
+        parentName: 'SpotA',
+        tint: Number.NaN,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: 'mixed-ink',
+        components: [{ type: 'process', name: 'Cyan', tint: Number.POSITIVE_INFINITY }],
+      }),
+    ).toThrow(RangeError);
+
+    const doc = normalizeDocumentData({
+      pages: [],
+      colors: {
+        BadTint: { kind: 'tint', parentName: 'SpotA', tint: Number.NaN },
+        BadMix: { kind: 'mixed-ink', components: [{ type: 'process', name: 'Cyan', tint: Number.POSITIVE_INFINITY }] },
+        Good: { c: 0, m: 255, y: 0, k: 0 },
+      },
+    } as unknown as Parameters<typeof normalizeDocumentData>[0]);
+    expect(doc.colors).toEqual({ Good: { c: 0, m: 255, y: 0, k: 0 } });
+  });
 });
