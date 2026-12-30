@@ -100,23 +100,6 @@ const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
   isValidCmykByte((cmyk as CMYKColor).y) &&
   isValidCmykByte((cmyk as CMYKColor).k);
 
-const ALLOWED_TINT_SWATCH_KEYS: ReadonlySet<string> = new Set([
-  "kind",
-  "parentName",
-  "tint",
-  "description",
-]);
-const ALLOWED_MIXED_INK_SWATCH_KEYS: ReadonlySet<string> = new Set([
-  "kind",
-  "components",
-  "groupId",
-  "description",
-]);
-const ALLOWED_MIXED_INK_COMPONENT_KEYS: ReadonlySet<string> = new Set([
-  "name",
-  "type",
-  "tint",
-]);
 const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
 const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
   "bookId",
@@ -239,6 +222,38 @@ const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
   Black: { c: 0, m: 0, y: 0, k: 255 },
 };
 
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
+
+const isValidBookRefText = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.trim().length > 0 &&
+  value === value.trim() &&
+  !hasControlChar(value);
+
+const ALLOWED_LEGACY_CMYK_KEYS: ReadonlySet<string> = new Set(["c", "m", "y", "k"]);
+
+const hasOnlyAllowedLegacyKeys = (record: Record<string, unknown>): boolean => {
+  for (const key of Object.keys(record)) {
+    if (key === "kind" && record.kind === undefined) continue;
+    if (!ALLOWED_LEGACY_CMYK_KEYS.has(key)) return false;
+  }
+  return true;
+};
+
+const VALID_COLOR_TYPES: ReadonlySet<string> = new Set(["process", "spot"]);
+const VALID_COLOR_MODELS: ReadonlySet<string> = new Set(["cmyk", "lab"]);
+const VALID_INK_TYPES: ReadonlySet<string> = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
+const VALID_SYSTEM_ROLES: ReadonlySet<string> = new Set(["none", "paper", "black", "registration"]);
+const VALID_MIXED_COMPONENT_TYPES: ReadonlySet<string> = new Set(["process", "spot"]);
+
+const normalizeZero = (value: number): number => (value === 0 ? 0 : value);
+
 /**
  * 레거시 CMYK 엔트리(`{ c, m, y, k }`)인지 판정한다.
  *
@@ -249,6 +264,7 @@ const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
 export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor => {
   if (!isPlainObjectRecord(entry)) return false;
   if ("kind" in entry && entry.kind !== undefined) return false;
+  if (!hasOnlyAllowedLegacyKeys(entry)) return false;
   const candidate = entry as Partial<CMYKColor>;
   return (
     typeof candidate.c === "number" && Number.isFinite(candidate.c) &&
@@ -329,188 +345,257 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   if (!isPlainObjectRecord(entry)) {
     throw new RangeError("Swatch entry must be a non-null plain object");
   }
-  if (isLegacyCmykColor(entry)) {
-    const { c, m, y, k } = entry;
-    if (!hasValidCmyk(entry)) {
+  const rawRecord = entry as Record<string, unknown>;
+  const rawKind = rawRecord.kind;
+  if (rawKind === undefined) {
+    if (!hasOnlyAllowedLegacyKeys(rawRecord)) {
+      throw new RangeError("Legacy CMYK swatch contains unexpected extra properties");
+    }
+    const { c, m, y, k } = rawRecord;
+    if (!isValidCmykByte(c) || !isValidCmykByte(m) || !isValidCmykByte(y) || !isValidCmykByte(k)) {
       throw new RangeError(
         `sanitizeSwatchForSerialization requires finite CMYK channels in 0–255, got (${String(c)}, ${String(m)}, ${String(y)}, ${String(k)})`,
       );
     }
-    return { c, m, y, k };
+    return {
+      c: normalizeZero(c),
+      m: normalizeZero(m),
+      y: normalizeZero(y),
+      k: normalizeZero(k),
+    };
   }
-  if (!("kind" in entry) || entry.kind === undefined) {
-    const candidate = entry as Partial<CMYKColor>;
-    if (!hasValidCmyk(candidate)) {
-      throw new RangeError(
-        `sanitizeSwatchForSerialization requires finite CMYK channels in 0–255, got (${String(candidate.c)}, ${String(candidate.m)}, ${String(candidate.y)}, ${String(candidate.k)})`,
-      );
-    }
-    return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
-  }
-  if (entry.kind === "tint") {
-    if (!isValidIdentifierString(entry.parentName)) {
+  if (rawKind === "tint") {
+    const { parentName, tint, description } = rawRecord;
+    if (!isValidIdentifierString(parentName)) {
       throw new RangeError(
         "Tint swatch parentName must be a non-empty, unpadded, non-forbidden string",
       );
     }
-    if (typeof entry.tint !== "number" || !Number.isFinite(entry.tint) || entry.tint < 0 || entry.tint > 100) {
+    if (description !== undefined && typeof description !== "string") {
+      throw new RangeError("Tint swatch description must be a string");
+    }
+    if (typeof tint !== "number" || !Number.isFinite(tint) || tint < 0 || tint > 100) {
       throw new RangeError("Tint swatch tint must be a finite number in 0–100");
     }
-    return (pickAllowedPlainObject(entry, ALLOWED_TINT_SWATCH_KEYS) ?? {
+    return {
       kind: "tint",
-      parentName: "",
-      tint: 0,
-    }) as ColorSwatchEntry;
+      parentName,
+      tint: normalizeZero(tint),
+      ...(description !== undefined ? { description } : {}),
+    };
   }
-  if (entry.kind === "mixed-ink") {
-    if (!Array.isArray(entry.components)) {
+  if (rawKind === "mixed-ink") {
+    const { components, groupId, description } = rawRecord;
+    if (!Array.isArray(components)) {
       throw new RangeError("Mixed-ink swatch components must be an array");
     }
-    if (entry.components.length === 0 || entry.components.length > MAX_DEVICEN_CHANNELS) {
+    if (components.length === 0 || components.length > MAX_DEVICEN_CHANNELS) {
       throw new RangeError(
-        `Mixed-ink swatch components must contain 1–${MAX_DEVICEN_CHANNELS} entries (got ${entry.components.length})`,
+        `Mixed-ink swatch components must contain 1–${MAX_DEVICEN_CHANNELS} entries (got ${components.length})`,
       );
     }
-    if (entry.groupId !== undefined && !isValidIdentifierString(entry.groupId)) {
+    if (groupId !== undefined && !isValidIdentifierString(groupId)) {
       throw new RangeError(
         "Mixed-ink swatch groupId must be a non-empty, unpadded, non-forbidden string",
       );
     }
-    const cleaned = pickAllowedPlainObject(entry, ALLOWED_MIXED_INK_SWATCH_KEYS) ?? {
-      kind: "mixed-ink",
-    };
-    cleaned.components = Array.from({ length: entry.components.length }, (_, i) => {
-      if (!(i in entry.components)) {
+    if (description !== undefined && typeof description !== "string") {
+      throw new RangeError("Mixed-ink swatch description must be a string");
+    }
+    const sanitizedComponents = Array.from({ length: components.length }, (_, i) => {
+      if (!(i in components)) {
         throw new RangeError(`Mixed-ink component at index ${i} is missing (sparse array)`);
       }
-      const comp = entry.components[i];
+      const comp: unknown = components[i];
       if (!isPlainObjectRecord(comp)) {
         throw new RangeError("Mixed-ink component must be a plain object");
       }
-      if (!isValidIdentifierString(comp.name)) {
+      const { name, type, tint } = comp;
+      if (!isValidIdentifierString(name)) {
         throw new RangeError(
           "Mixed-ink component name must be a non-empty, unpadded, non-forbidden string",
         );
       }
-      if (
-        typeof comp.tint !== "number" ||
-        !Number.isFinite(comp.tint) ||
-        comp.tint < 0 ||
-        comp.tint > 100
-      ) {
+      if (typeof type !== "string" || !VALID_MIXED_COMPONENT_TYPES.has(type)) {
+        throw new RangeError('Mixed-ink component type must be "process" or "spot"');
+      }
+      if (typeof tint !== "number" || !Number.isFinite(tint) || tint < 0 || tint > 100) {
         throw new RangeError("Mixed-ink component tint must be a finite number in 0–100");
       }
-      const picked = pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS);
-      if (picked === undefined) {
-        throw new RangeError("Mixed-ink component must be a plain object");
-      }
-      return picked;
+      return {
+        name,
+        type: type as "process" | "spot",
+        tint: normalizeZero(tint),
+      };
     });
-    return cleaned as unknown as ColorSwatchEntry;
+    return {
+      kind: "mixed-ink",
+      components: sanitizedComponents,
+      ...(groupId !== undefined ? { groupId } : {}),
+      ...(description !== undefined ? { description } : {}),
+    } as ColorSwatchEntry;
   }
-  if (entry.kind !== "base") {
-    throw new RangeError(`Unknown swatch kind "${String((entry as Record<string, unknown>).kind)}"`);
+  if (rawKind !== "base") {
+    throw new RangeError(`Unknown swatch kind "${String(rawKind)}"`);
   }
 
-  const rawRecord = entry as unknown as Record<string, unknown>;
-  if (entry.spotName !== undefined && !isValidIdentifierString(entry.spotName)) {
-    throw new RangeError(
-      "Base swatch spotName must be a non-empty, unpadded, non-forbidden string",
-    );
-  }
-  if (entry.cmyk !== undefined && !hasValidCmyk(entry.cmyk)) {
-    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
-  }
-  if (entry.colorModel !== "lab" && entry.cmyk === undefined) {
-    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
-  }
-  if (entry.colorModel === "lab" && entry.lab === undefined) {
-    throw new RangeError("Lab base swatch requires a finite lab value");
-  }
-  const validCmyk = hasValidCmyk(entry.cmyk);
-
-  const normalizedBase: Record<string, unknown> = {};
+  // Single-pass snapshot of allowed base-swatch fields to prevent getter TOCTOU.
+  const snapshot: Record<string, unknown> = {};
   for (const key of Object.keys(rawRecord)) {
     if (!ALLOWED_BASE_SWATCH_KEYS.has(key)) continue;
+    const value = rawRecord[key];
+    if (value !== undefined) {
+      snapshot[key] = value;
+    }
+  }
+
+  const colorType = snapshot.colorType;
+  const colorModel = snapshot.colorModel;
+  const inkType = snapshot.inkType;
+  const systemRole = snapshot.systemRole;
+  const spotName = snapshot.spotName;
+  const description = snapshot.description;
+  const linkedExternal = snapshot.linkedExternal;
+  const rawCmyk = snapshot.cmyk;
+  const rawLab = snapshot.lab;
+  const rawSolidity = snapshot.solidity;
+  const rawBookRef = snapshot.bookRef;
+
+  if (typeof colorType !== "string" || !VALID_COLOR_TYPES.has(colorType)) {
+    throw new RangeError(`Base swatch colorType must be "process" or "spot", got "${String(colorType)}"`);
+  }
+  if (typeof colorModel !== "string" || !VALID_COLOR_MODELS.has(colorModel)) {
+    throw new RangeError(`Base swatch colorModel must be "cmyk" or "lab", got "${String(colorModel)}"`);
+  }
+  if (inkType !== undefined && (typeof inkType !== "string" || !VALID_INK_TYPES.has(inkType))) {
+    throw new RangeError(`Base swatch inkType is invalid: "${String(inkType)}"`);
+  }
+  if (systemRole !== undefined && (typeof systemRole !== "string" || !VALID_SYSTEM_ROLES.has(systemRole))) {
+    throw new RangeError(`Base swatch systemRole is invalid: "${String(systemRole)}"`);
+  }
+  if (spotName !== undefined) {
+    if (colorType === "process") {
+      throw new RangeError("Process swatch must not define spotName");
+    }
+    const isRegistrationAll = systemRole === "registration" && spotName === "All";
+    if (!isRegistrationAll && (typeof spotName !== "string" || normalizeSpotColorantName(spotName) === null)) {
+      throw new RangeError(
+        `Base swatch spotName "${String(spotName)}" must be a valid PDF spot plate name (ISO 32000-1 §7.3.5 / Annex C.2)`,
+      );
+    }
+  }
+  if (description !== undefined && typeof description !== "string") {
+    throw new RangeError("Base swatch description must be a string");
+  }
+  if (linkedExternal !== undefined && typeof linkedExternal !== "boolean") {
+    throw new RangeError("Base swatch linkedExternal must be a boolean");
+  }
+
+  let normalizedCmyk: CMYKColor | undefined;
+  if (rawCmyk !== undefined) {
+    if (!isPlainObjectRecord(rawCmyk)) {
+      throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
+    }
+    const { c, m, y, k } = rawCmyk;
+    if (!isValidCmykByte(c) || !isValidCmykByte(m) || !isValidCmykByte(y) || !isValidCmykByte(k)) {
+      throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
+    }
+    normalizedCmyk = {
+      c: normalizeZero(c),
+      m: normalizeZero(m),
+      y: normalizeZero(y),
+      k: normalizeZero(k),
+    };
+  }
+  if (colorModel !== "lab" && normalizedCmyk === undefined) {
+    throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
+  }
+  if (colorModel === "lab" && rawLab === undefined) {
+    throw new RangeError("Lab base swatch requires a finite lab value");
+  }
+
+  let normalizedLab: { l: number; a: number; b: number } | undefined;
+  if (rawLab !== undefined) {
+    const cleanedLab = pickAllowedPlainObject(rawLab, ALLOWED_LAB_KEYS);
+    if (
+      cleanedLab === undefined ||
+      typeof cleanedLab.l !== "number" || !Number.isFinite(cleanedLab.l) || cleanedLab.l < 0 || cleanedLab.l > 100 ||
+      typeof cleanedLab.a !== "number" || !Number.isFinite(cleanedLab.a) || cleanedLab.a < -128 || cleanedLab.a > 127 ||
+      typeof cleanedLab.b !== "number" || !Number.isFinite(cleanedLab.b) || cleanedLab.b < -128 || cleanedLab.b > 127
+    ) {
+      throw new RangeError("Base swatch lab must contain finite l (0–100) and a, b (-128–127) values");
+    }
+    normalizedLab = {
+      l: normalizeZero(cleanedLab.l),
+      a: normalizeZero(cleanedLab.a),
+      b: normalizeZero(cleanedLab.b),
+    };
+  }
+
+  let normalizedSolidity: number | undefined;
+  if (rawSolidity !== undefined) {
+    if (typeof rawSolidity !== "number" || !Number.isFinite(rawSolidity) || rawSolidity < 0 || rawSolidity > 1) {
+      throw new RangeError("Base swatch solidity must be a finite number in 0–1");
+    }
+    normalizedSolidity = normalizeZero(rawSolidity);
+  }
+
+  let normalizedBookRef: Record<string, unknown> | undefined;
+  if (rawBookRef !== undefined) {
+    const cleanedBookRef = pickAllowedPlainObject(rawBookRef, ALLOWED_BOOK_REF_KEYS);
+    if (
+      cleanedBookRef === undefined ||
+      !isValidBookRefText(cleanedBookRef.bookId) ||
+      !isValidBookRefText(cleanedBookRef.bookName) ||
+      !isValidBookRefText(cleanedBookRef.code) ||
+      (cleanedBookRef.acbVersion !== undefined &&
+        (typeof cleanedBookRef.acbVersion !== "number" ||
+          !Number.isInteger(cleanedBookRef.acbVersion) ||
+          cleanedBookRef.acbVersion < 1))
+    ) {
+      throw new RangeError("Base swatch bookRef is malformed");
+    }
+    normalizedBookRef = cleanedBookRef;
+  }
+
+  const normalizedBase: Record<string, unknown> = {};
+  for (const key of Object.keys(snapshot)) {
     if (key === "inkType") {
-      const inkType = rawRecord.inkType;
       if (inkType !== undefined && inkType !== "normal") {
         normalizedBase.inkType = inkType;
       }
       continue;
     }
     if (key === "cmyk") {
-      if (validCmyk && entry.cmyk !== undefined) {
-        normalizedBase.cmyk = {
-          c: entry.cmyk.c,
-          m: entry.cmyk.m,
-          y: entry.cmyk.y,
-          k: entry.cmyk.k,
-        };
+      if (normalizedCmyk !== undefined) {
+        normalizedBase.cmyk = normalizedCmyk;
       }
       continue;
     }
     if (key === "lab") {
-      const rawLab = rawRecord.lab;
-      if (rawLab !== undefined) {
-        const cleanedLab = pickAllowedPlainObject(rawLab, ALLOWED_LAB_KEYS);
-        if (
-          cleanedLab === undefined ||
-          typeof cleanedLab.l !== "number" || !Number.isFinite(cleanedLab.l) || cleanedLab.l < 0 || cleanedLab.l > 100 ||
-          typeof cleanedLab.a !== "number" || !Number.isFinite(cleanedLab.a) || cleanedLab.a < -128 || cleanedLab.a > 127 ||
-          typeof cleanedLab.b !== "number" || !Number.isFinite(cleanedLab.b) || cleanedLab.b < -128 || cleanedLab.b > 127
-        ) {
-          throw new RangeError("Base swatch lab must contain finite l (0–100) and a, b (-128–127) values");
-        }
-        normalizedBase.lab = { l: cleanedLab.l, a: cleanedLab.a, b: cleanedLab.b };
+      if (normalizedLab !== undefined) {
+        normalizedBase.lab = normalizedLab;
       }
       continue;
     }
     if (key === "solidity") {
-      const rawSolidity = rawRecord.solidity;
-      if (rawSolidity !== undefined) {
-        if (typeof rawSolidity !== "number" || !Number.isFinite(rawSolidity) || rawSolidity < 0 || rawSolidity > 1) {
-          throw new RangeError("Base swatch solidity must be a finite number in 0–1");
-        }
-        normalizedBase.solidity = rawSolidity;
+      if (normalizedSolidity !== undefined) {
+        normalizedBase.solidity = normalizedSolidity;
       }
       continue;
     }
     if (key === "bookRef") {
-      const rawBookRef = rawRecord.bookRef;
-      if (rawBookRef !== undefined) {
-        const cleanedBookRef = pickAllowedPlainObject(rawBookRef, ALLOWED_BOOK_REF_KEYS);
-        if (
-          cleanedBookRef === undefined ||
-          typeof cleanedBookRef.bookId !== "string" ||
-          cleanedBookRef.bookId.trim().length === 0 ||
-          typeof cleanedBookRef.bookName !== "string" ||
-          cleanedBookRef.bookName.trim().length === 0 ||
-          typeof cleanedBookRef.code !== "string" ||
-          cleanedBookRef.code.trim().length === 0 ||
-          (cleanedBookRef.acbVersion !== undefined &&
-            (typeof cleanedBookRef.acbVersion !== "number" ||
-              !Number.isInteger(cleanedBookRef.acbVersion) ||
-              cleanedBookRef.acbVersion < 1))
-        ) {
-          throw new RangeError("Base swatch bookRef is malformed");
-        }
-        normalizedBase.bookRef = cleanedBookRef;
+      if (normalizedBookRef !== undefined) {
+        normalizedBase.bookRef = normalizedBookRef;
       }
       continue;
     }
-    const value = rawRecord[key];
-    if (value !== undefined) {
-      normalizedBase[key] =
-        typeof value === "object" && value !== null && !Array.isArray(value)
-          ? { ...(value as Record<string, unknown>) }
-          : value;
-    }
+    normalizedBase[key] = snapshot[key];
   }
 
   const base = normalizedBase as unknown as BaseColorSwatch;
   if (
-    validCmyk &&
+    normalizedCmyk !== undefined &&
     base.colorType === "process" &&
     base.colorModel === "cmyk" &&
     base.lab === undefined &&
