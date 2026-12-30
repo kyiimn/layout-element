@@ -46,6 +46,7 @@ import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
   isSameInkPlate,
+  isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
 } from "./ink-alias";
 
@@ -85,13 +86,13 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (!isValidInkAliasTargetName(name)) return true;
   if (PDF_PROCESS_COLORANT_NAMES.has(name)) return false;
-  const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
-    ? doc.colors[name]
-    : undefined;
+  const entry =
+    isPlainObjectRecord(doc.colors)
+    && Object.prototype.hasOwnProperty.call(doc.colors, name)
+      ? doc.colors[name]
+      : undefined;
   if (entry === undefined) return false;
-  const normalized = tryNormalizeSwatchEntry(entry);
-  if (normalized === undefined) return true;
-  return normalized.kind !== "base" || normalized.colorType !== "spot";
+  return !isValidCustomSpotAliasSwatch(name, entry);
 };
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */

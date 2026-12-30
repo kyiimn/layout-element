@@ -166,14 +166,14 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
  * @throws 없음 — 순수 패스스루/소거
  */
 const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  const entries = Object.entries(raw as Record<string, unknown>);
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const entries = Object.entries(raw);
   if (entries.length === 0) return undefined;
   const result: CMYKColorSet = {};
   for (const [name, entry] of entries) {
     if (FORBIDDEN_INK_KEYS.has(name) || name === "default") continue;
     if (!isValidIdentifierString(name)) continue;
-    if (typeof entry !== "object" || entry === null) continue;
+    if (!isPlainObjectRecord(entry)) continue;
     try {
       result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
     } catch {

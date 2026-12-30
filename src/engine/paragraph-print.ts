@@ -589,26 +589,12 @@ export function buildFootnotePrintParts(args: {
           "outline",
           fallbackInheritStyle,
         );
-        // Fill and outline must resolve the exact same effective color name
-        // when outlineColor is omitted; otherwise outline falls back to K100
-        // while outlineColor (cmyk) uses the fill color.
-        const inheritsFillForOutline = chOlColorName === '' && chColName !== '';
-        const effectiveOlColorName = inheritsFillForOutline ? chColName : chOlColorName;
-        const hasExplicitOutlineTint =
-          ist?.outlineColorTint !== undefined ||
-          fnEffText.outlineColorTint !== undefined ||
-          fallbackTextStyle?.outlineColorTint !== undefined ||
-          fallbackInheritStyle?.outlineColorTint !== undefined;
-        const effectiveOlTint = inheritsFillForOutline && !hasExplicitOutlineTint
-          ? chTint
-          : chOlTint;
-        const effectiveOlOverprint = inheritsFillForOutline && chOlOverprint === undefined
-          ? chOverprint
-          : chOlOverprint;
-        const chOlCmyk = effectiveOlColorName !== '' ? colorRegistry.get(effectiveOlColorName) : chCmyk;
-        const chOlColorSpec = resolvePrintColorSpec(colorRegistry, effectiveOlColorName, {
-          tint: effectiveOlTint,
-          ...(effectiveOlOverprint !== undefined ? { overprint: effectiveOlOverprint } : {}),
+        // resolveTextRunPaint(..., "outline", ...) already inherits fill color,
+        // tint, and overprint when outlineColor is omitted across all 4 layers.
+        const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
+        const chOlColorSpec = resolvePrintColorSpec(colorRegistry, chOlColorName, {
+          tint: chOlTint,
+          ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),
           isTextOrLine: true,
           ...(inkManager !== undefined ? { inkManager } : {}),
         });

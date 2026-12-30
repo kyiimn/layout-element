@@ -15,11 +15,17 @@ import {
   type SpotInkOverride,
 } from "../types";
 import {
+  isPlainObjectRecord,
   isReservedSpotColorantName,
   isValidIdentifierString,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
+  tryNormalizeSwatchEntry,
 } from "./color-resolver";
+
+const INK_KEY_FORBIDDEN_CHAR_RE = /[\x00-\x1f\x7f#]/;
+const MAX_INK_KEY_UTF8_BYTES = 127;
+const utf8Encoder = new TextEncoder();
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
 export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = new Set([
@@ -51,14 +57,35 @@ export const isSameInkPlate = (a: string, b: string): boolean =>
  * Validates an `inkManager.inks` map key.
  * Allows exact PDF process colorants (`Cyan`, `Magenta`, `Yellow`, `Black`)
  * for printingOrder/solidity overrides, and otherwise requires a valid
- * non-system, non-reserved, non-forbidden identifier.
+ * non-system, non-reserved, non-forbidden identifier within PDF Name byte limits.
  */
 export const isValidInkManagerKey = (key: string): boolean => {
   if (FORBIDDEN_INK_KEYS.has(key) || key === "default") return false;
   if (!isValidIdentifierString(key)) return false;
+  if (INK_KEY_FORBIDDEN_CHAR_RE.test(key)) return false;
+  if (utf8Encoder.encode(key).byteLength > MAX_INK_KEY_UTF8_BYTES) return false;
   if (SYSTEM_SWATCH_NAMES.has(key)) return false;
   if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
   return !isReservedSpotColorantName(key);
+};
+
+/**
+ * Validates whether a custom swatch entry defined in `doc.colors` is eligible
+ * as an `inkManager.inks[k].aliasTo` target.
+ * Must be a non-system base spot swatch with a valid PDF spot colorant name.
+ */
+export const isValidCustomSpotAliasSwatch = (
+  name: string,
+  entry: unknown,
+): boolean => {
+  if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
+  if (INVALID_ALIAS_TARGETS.has(name)) return false;
+  if (!isPlainObjectRecord(entry)) return false;
+  const normalized = tryNormalizeSwatchEntry(entry as Parameters<typeof tryNormalizeSwatchEntry>[0]);
+  if (normalized === undefined) return false;
+  if (normalized.kind !== "base" || normalized.colorType !== "spot") return false;
+  if (normalized.systemRole !== undefined) return false;
+  return normalizeSpotColorantName(normalized.spotName ?? name) !== null;
 };
 
 /**

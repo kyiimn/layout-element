@@ -88,6 +88,7 @@ import {
   FORBIDDEN_INK_KEYS,
   INVALID_ALIAS_TARGETS,
   isSameInkPlate,
+  isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
 } from "./ink-alias";
@@ -380,13 +381,7 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
     ...Object.entries(colors ?? {})
-      .filter(([name, value]) => {
-        if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
-        if (INVALID_ALIAS_TARGETS.has(name)) return false;
-        if (value === undefined) return false;
-        const normalized = tryNormalizeSwatchEntry(value);
-        return normalized !== undefined && normalized.kind === "base" && normalized.colorType === "spot";
-      })
+      .filter(([name, value]) => isValidCustomSpotAliasSwatch(name, value))
       .map(([name]) => name),
   ]);
 
@@ -395,6 +390,7 @@ const planInkManager = (
   target: InkManagerConfig | undefined,
   options: BookSyncOptions,
   validColorNames?: ReadonlySet<string>,
+  definedColors?: CMYKColorSet,
 ): BookSyncPlanOutcome<InkManagerConfig> => {
   if (options.colors === false || source === undefined) {
     return { events: [], next: target };
@@ -434,13 +430,17 @@ const planInkManager = (
             changed = true;
             continue;
           }
-          // mergedInks 키 허용은 외부 배치 별색(placedSpotInks)의 inkManager.inks
-          // 엔트리를 alias 대상으로 보존하기 위한 것이다. 시스템/PDF 예약명은
-          // 위에서 무조건 제거한다.
-          if (
-            !validColorNames.has(aliasTo)
-            && !Object.prototype.hasOwnProperty.call(mergedInks, aliasTo)
-          ) {
+          // mergedInks 키 허용은 문서 colors에 정의되지 않은 외부 배치 별색
+          // (placedSpotInks)의 inkManager.inks 엔트리를 alias 대상으로 보존하기
+          // 위한 것이다. colors에 명시된 커스텀 process/tint/mixed-ink/손상
+          // 스와치와 시스템/PDF 예약명은 제거한다.
+          const isExplicitlyDefinedInColors =
+            definedColors !== undefined
+            && Object.prototype.hasOwnProperty.call(definedColors, aliasTo);
+          const isAllowedExternalPlacedSpot =
+            !isExplicitlyDefinedInColors
+            && Object.prototype.hasOwnProperty.call(mergedInks, aliasTo);
+          if (!validColorNames.has(aliasTo) && !isAllowedExternalPlacedSpot) {
             delete entry.aliasTo;
             changed = true;
           }
@@ -702,7 +702,7 @@ export const synchronizeBookDocument = (
   else delete working.mixedInkGroups;
 
   const inkManager = recordOutcome(
-    planInkManager(source.inkManager, working.inkManager, options, buildValidColorNames(colors)),
+    planInkManager(source.inkManager, working.inkManager, options, buildValidColorNames(colors), colors),
   );
   if (inkManager !== undefined) working.inkManager = inkManager;
   else delete working.inkManager;
