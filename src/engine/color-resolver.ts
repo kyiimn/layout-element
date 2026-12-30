@@ -82,13 +82,19 @@ const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
+const MAX_DEVICEN_CHANNELS = 16;
+
+const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 const isValidCmykByte = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 255;
 
 const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
-  typeof cmyk === "object" &&
-  cmyk !== null &&
-  !Array.isArray(cmyk) &&
+  isPlainObjectRecord(cmyk) &&
   isValidCmykByte((cmyk as CMYKColor).c) &&
   isValidCmykByte((cmyk as CMYKColor).m) &&
   isValidCmykByte((cmyk as CMYKColor).y) &&
@@ -123,7 +129,7 @@ const pickAllowedPlainObject = (
   raw: unknown,
   allowed: ReadonlySet<string>,
 ): Record<string, unknown> | undefined => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  if (!isPlainObjectRecord(raw)) return undefined;
   const src = raw as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(src)) {
@@ -241,7 +247,7 @@ const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
  * @throws 없음
  */
 export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor => {
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
+  if (!isPlainObjectRecord(entry)) return false;
   if ("kind" in entry && entry.kind !== undefined) return false;
   const candidate = entry as Partial<CMYKColor>;
   return (
@@ -320,6 +326,9 @@ export const isValidMixedInkSpotComponent = (
  * @throws {RangeError} CMYK 채널에 비유한 수(`NaN`/`Infinity`)가 포함된 경우
  */
 export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSwatchEntry => {
+  if (!isPlainObjectRecord(entry)) {
+    throw new RangeError("Swatch entry must be a non-null plain object");
+  }
   if (isLegacyCmykColor(entry)) {
     const { c, m, y, k } = entry;
     if (!hasValidCmyk(entry)) {
@@ -328,9 +337,6 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       );
     }
     return { c, m, y, k };
-  }
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-    throw new RangeError("Swatch entry must be a non-null plain object");
   }
   if (!("kind" in entry) || entry.kind === undefined) {
     const candidate = entry as Partial<CMYKColor>;
@@ -357,6 +363,14 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     }) as ColorSwatchEntry;
   }
   if (entry.kind === "mixed-ink") {
+    if (!Array.isArray(entry.components)) {
+      throw new RangeError("Mixed-ink swatch components must be an array");
+    }
+    if (entry.components.length === 0 || entry.components.length > MAX_DEVICEN_CHANNELS) {
+      throw new RangeError(
+        `Mixed-ink swatch components must contain 1–${MAX_DEVICEN_CHANNELS} entries (got ${entry.components.length})`,
+      );
+    }
     if (entry.groupId !== undefined && !isValidIdentifierString(entry.groupId)) {
       throw new RangeError(
         "Mixed-ink swatch groupId must be a non-empty, unpadded, non-forbidden string",
@@ -365,23 +379,33 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     const cleaned = pickAllowedPlainObject(entry, ALLOWED_MIXED_INK_SWATCH_KEYS) ?? {
       kind: "mixed-ink",
     };
-    cleaned.components = Array.isArray(entry.components)
-      ? entry.components
-          .map((comp) => {
-            if (
-              typeof comp !== "object" ||
-              comp === null ||
-              typeof comp.tint !== "number" ||
-              !Number.isFinite(comp.tint) ||
-              comp.tint < 0 ||
-              comp.tint > 100
-            ) {
-              throw new RangeError("Mixed-ink component tint must be a finite number in 0–100");
-            }
-            return pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS);
-          })
-          .filter((comp): comp is Record<string, unknown> => comp !== undefined)
-      : [];
+    cleaned.components = Array.from({ length: entry.components.length }, (_, i) => {
+      if (!(i in entry.components)) {
+        throw new RangeError(`Mixed-ink component at index ${i} is missing (sparse array)`);
+      }
+      const comp = entry.components[i];
+      if (!isPlainObjectRecord(comp)) {
+        throw new RangeError("Mixed-ink component must be a plain object");
+      }
+      if (!isValidIdentifierString(comp.name)) {
+        throw new RangeError(
+          "Mixed-ink component name must be a non-empty, unpadded, non-forbidden string",
+        );
+      }
+      if (
+        typeof comp.tint !== "number" ||
+        !Number.isFinite(comp.tint) ||
+        comp.tint < 0 ||
+        comp.tint > 100
+      ) {
+        throw new RangeError("Mixed-ink component tint must be a finite number in 0–100");
+      }
+      const picked = pickAllowedPlainObject(comp, ALLOWED_MIXED_INK_COMPONENT_KEYS);
+      if (picked === undefined) {
+        throw new RangeError("Mixed-ink component must be a plain object");
+      }
+      return picked;
+    });
     return cleaned as unknown as ColorSwatchEntry;
   }
   if (entry.kind !== "base") {
