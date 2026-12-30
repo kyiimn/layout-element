@@ -1070,8 +1070,6 @@ const normalizeMixedInkGroups = (
     }
     const seenInkKeys = new Set<string>();
     const seenResolvedSpotNames = new Set<string>();
-    let totalCombinations = 1;
-    let combinationsExceeded = false;
     const inks = candidate.inks.filter(
       (ink): ink is MixedInkGroupDef["inks"][number] => {
         if (
@@ -1094,12 +1092,6 @@ const normalizeMixedInkGroups = (
         ) {
           return false;
         }
-        const factor = ink.repeat + 1;
-        if (totalCombinations > Math.floor(MAX_MIXED_INK_GROUP_COMBINATIONS / factor)) {
-          combinationsExceeded = true;
-          return false;
-        }
-        totalCombinations *= factor;
         const inkKey = `${ink.type}:${ink.name}`;
         if (seenInkKeys.has(inkKey)) return false;
         if (ink.type === "spot") {
@@ -1117,9 +1109,19 @@ const normalizeMixedInkGroups = (
         return true;
       },
     );
-    if (combinationsExceeded) continue;
     if (inks.length === 0) continue;
     if (!inks.some((ink) => ink.type === "spot")) continue;
+    let totalCombinations = 1;
+    let combinationsExceeded = false;
+    for (const ink of inks) {
+      const factor = ink.repeat + 1;
+      if (totalCombinations > Math.floor(MAX_MIXED_INK_GROUP_COMBINATIONS / factor)) {
+        combinationsExceeded = true;
+        break;
+      }
+      totalCombinations *= factor;
+    }
+    if (combinationsExceeded) continue;
     seenIds.add(candidate.id);
     result.push({
       id: candidate.id,
