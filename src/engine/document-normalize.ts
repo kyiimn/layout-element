@@ -515,7 +515,7 @@ const cleanStyleColorDefaults = <T extends object>(
   style: T | undefined,
   options?: { stripDefaultTint?: boolean },
 ): T | undefined => {
-  if (!style) return style;
+  if (!style || typeof style !== "object") return style;
   const record = style as Record<string, unknown>;
   let next: Record<string, unknown> | null = null;
   const ensure = (): Record<string, unknown> => {
@@ -586,10 +586,12 @@ const cleanParagraphBlocksColorDefaults = (
     if (cleanedText === block.textStyle && cleanedPara === block.paragraphStyle) return block;
     changed = true;
     const out: Record<string, unknown> = { ...block };
-    if (cleanedText === undefined || (typeof cleanedText === "object" && Object.keys(cleanedText).length === 0)) {
-      delete out.textStyle;
-    } else {
-      out.textStyle = cleanedText;
+    if (cleanedText !== block.textStyle) {
+      if (cleanedText === undefined || (typeof cleanedText === "object" && Object.keys(cleanedText).length === 0)) {
+        delete out.textStyle;
+      } else {
+        out.textStyle = cleanedText;
+      }
     }
     if (cleanedPara !== block.paragraphStyle) {
       if (cleanedPara === undefined) delete out.paragraphStyle;

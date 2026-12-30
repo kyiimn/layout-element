@@ -3507,7 +3507,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (existing) existing.remove();
         continue;
       }
-      const cssColor = colorName !== ''
+      const cssColor = colorName.trim() !== ''
         ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
         : '';
       let decoEl = existing;

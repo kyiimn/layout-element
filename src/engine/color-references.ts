@@ -114,7 +114,7 @@ type NameMapper = (name: string) => string;
  * @throws 없음
  */
 const visitStyle = (style: Partial<TextStyle> | Partial<TextInlineStyle> | undefined, mapper: NameMapper): void => {
-  if (!style) return;
+  if (!style || typeof style !== "object") return;
   for (const field of STYLE_COLOR_FIELDS) {
     const value = (style as Record<string, unknown>)[field];
     if (typeof value === "string" && value !== "") {
@@ -824,17 +824,25 @@ const cleanupMixedInkGroupsAfterReplacement = (
   targetIsProcess: boolean,
 ): void => {
   const groups = doc.mixedInkGroups;
-  if (!groups || groups.length === 0) return;
+  if (!Array.isArray(groups) || groups.length === 0) return;
 
   const nextGroups: typeof groups = [];
   let changed = false;
   for (const group of groups) {
+    if (!group || typeof group !== "object" || !Array.isArray(group.inks)) {
+      changed = true;
+      continue;
+    }
     let groupChanged = false;
     const deduped: typeof group.inks = [];
     const seenProcess = new Set<string>();
     const seenSpotKeys = new Set<string>();
     const seenSpotPlates = new Set<string>();
     for (const ink of group.inks) {
+      if (!ink || typeof ink !== "object") {
+        groupChanged = true;
+        continue;
+      }
       if (ink.type === "process") {
         if (seenProcess.has(ink.name)) {
           groupChanged = true;

@@ -564,7 +564,21 @@ const planInkManager = (
   definedColors?: CMYKColorSet,
   deletedMixedKeys?: ReadonlySet<string>,
 ): BookSyncPlanOutcome<InkManagerConfig> => {
-  if (options.colors === false || source === undefined) {
+  if (options.colors === false) {
+    return { events: [], next: target };
+  }
+  const hasDeletedMixedInTarget =
+    deletedMixedKeys !== undefined
+    && deletedMixedKeys.size > 0
+    && isPlainObjectRecord(target?.inks)
+    && Object.entries(target.inks).some(
+      ([inkName, rawValue]) =>
+        deletedMixedKeys.has(inkName)
+        || (isPlainObjectRecord(rawValue)
+          && typeof rawValue.aliasTo === "string"
+          && deletedMixedKeys.has(rawValue.aliasTo)),
+    );
+  if (source === undefined && !hasDeletedMixedInTarget) {
     return { events: [], next: target };
   }
   const key = "inkManager";
@@ -579,7 +593,7 @@ const planInkManager = (
     if (cleaned !== undefined) mergedInks[inkName] = cleaned;
   }
   for (const [inkName, rawValue] of Object.entries(
-    isPlainObjectRecord(source.inks) ? source.inks : {},
+    isPlainObjectRecord(source?.inks) ? source.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName)) continue;
     const cleaned = sanitizeSpotInkOverride(rawValue);
@@ -605,9 +619,12 @@ const planInkManager = (
             definedColors !== undefined
             && Object.prototype.hasOwnProperty.call(definedColors, aliasTo);
           const isAllowedAlias =
-            PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
-            || !isExplicitlyDefinedInColors
-            || validColorNames.has(aliasTo);
+            !deletedMixedKeys?.has(aliasTo)
+            && (
+              PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
+              || !isExplicitlyDefinedInColors
+              || validColorNames.has(aliasTo)
+            );
           if (!isAllowedAlias) {
             delete entry.aliasTo;
             changed = true;
@@ -626,7 +643,7 @@ const planInkManager = (
   pruneEmptyInkEntries(mergedInks);
   const hasInks = Object.keys(mergedInks).length > 0;
   const targetScalars = target ? sanitizeInkManagerScalars(target) : {};
-  const sourceScalars = sanitizeInkManagerScalars(source);
+  const sourceScalars = source !== undefined ? sanitizeInkManagerScalars(source) : {};
   const merged: InkManagerConfig = {
     ...targetScalars,
     ...sourceScalars,

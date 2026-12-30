@@ -4,6 +4,7 @@ import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
 import { TextEditController } from "@/edit/text-edit-controller";
+import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutTableCellElement } from "./td.element";
@@ -1048,6 +1049,16 @@ describe("spot color DOM component regressions", () => {
     td.diagonalOverprint = true;
     expect(td.hasAttribute("data-overprint")).toBe(false);
     expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+
+    // P53-D04 (보강): BrokenMixed(transparent) background also suppresses host data-overprint
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    td.backgroundColor = "BrokenMixed";
+    td.backgroundOverprint = true;
+    td.layout();
+    expect(td.hasAttribute("data-overprint")).toBe(false);
     docEl.remove();
   });
 
@@ -1067,5 +1078,139 @@ describe("spot color DOM component regressions", () => {
     const line = svg.querySelector("line");
     expect(line?.hasAttribute("data-overprint")).toBe(false);
     docEl.remove();
+  });
+
+  it("P53-D02 (E-18): line frame suppresses data-overprint on transparent BrokenMixed and enables on SpotA", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame missing");
+    frame.shape = "line";
+    frame.lineStyle = { strokeColor: "BrokenMixed", strokeTint: 150, strokeWidth: 1, strokeOverprint: true };
+    frame.layout();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+    const linesBad = Array.from(frame.shadowRoot?.querySelectorAll("svg[data-line-overlay] line") ?? []);
+    expect(linesBad.every((l) => !l.hasAttribute("data-overprint"))).toBe(true);
+
+    frame.lineStyle = { strokeColor: "SpotA", strokeWidth: 1, strokeOverprint: true };
+    frame.layout();
+    expect(frame.getAttribute("data-overprint")).toBe("true");
+    docEl.remove();
+  });
+
+  it("P53-D03 (E-18): note-band-dom skips 0mm footnote rule and suppresses data-overprint on transparent BrokenMixed", async () => {
+    await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const host = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: { xMm: 0, yMm: 0, widthMm: 20, weightMm: 0, style: "solid", colorName: "SpotA", overprint: true },
+          blocks: [
+            {
+              footnoteId: "fn-1",
+              yMm: 1,
+              heightMm: 5,
+              decos: [
+                { xMm: 0, yMm: 2, widthMm: 10, heightMm: 1, colorName: "BrokenMixed", colorOverprint: true },
+              ],
+              glyphs: [
+                {
+                  char: "A",
+                  xMm: 0,
+                  yMm: 1,
+                  widthMm: 2,
+                  inlineStyle: { color: "BrokenMixed", colorOverprint: true },
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      originMm: { left: 0, top: 0 },
+      datasetAttr: "footnoteArea",
+      fnEffText: { fontFamily: "sans-serif", fontSize: 4 },
+      glyphTopRelativeToBlock: true,
+      blockInteractive: false,
+    });
+    expect(host.querySelector('[data-footnote-area^="rule"]')).toBeNull();
+    expect(host.querySelectorAll('[data-overprint="true"]').length).toBe(0);
+  });
+
+  it("P53-D06 (E-18): text-frame _renderColumnRules maps '' to [Black] with data-overprint and suppresses on BrokenMixed", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      "[Black]": { kind: "base", colorType: "process", colorModel: "cmyk", systemRole: "black", cmyk: { c: 0, m: 0, y: 0, k: 255 } },
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const tf = docEl.querySelector("#tf-dom") as unknown as {
+      _model: { computeColumnRuleSegments: () => Array<Record<string, unknown>> };
+      _renderColumnRules: () => void;
+      _shadowRoot: ShadowRoot;
+    };
+    const orig = tf._model.computeColumnRuleSegments;
+    tf._model.computeColumnRuleSegments = () => [
+      { x: 10, y1: 0, y2: 10, width: 1, style: "solid", color: "", tint: 100, overprint: true },
+      { x: 20, y1: 0, y2: 10, width: 1, style: "solid", color: "BrokenMixed", tint: 100, overprint: true },
+    ];
+    try {
+      tf._renderColumnRules();
+      const lines = Array.from(tf._shadowRoot.querySelectorAll("[data-column-rules] > div"));
+      expect(lines.length).toBe(2);
+      expect(lines[0]?.getAttribute("data-overprint")).toBe("true");
+      expect(lines[1]?.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      tf._model.computeColumnRuleSegments = orig;
+      docEl.remove();
+    }
+  });
+
+  it("P53-D07 (E-17): column ignores whitespace-only fill/outline colors for data-overprint", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column missing");
+    const span = document.createElement("span");
+    column._applyInlineOverrides(span, { color: "   ", outlineColor: "   " });
+    expect(span.style.color).toBe("");
+    expect(span.hasAttribute("data-overprint")).toBe(false);
+    docEl.remove();
+  });
+
+  it("P53-D08 (E-18, RES-53-01): text-edit-controller clears data-overprint on transparent BrokenMixed and whitespace", async () => {
+    await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const controller = Object.create(TextEditController.prototype) as {
+      _applyOptimisticInlineOverrides(span: HTMLSpanElement, style: TextInlineStyle | undefined, model: unknown): void;
+    };
+    const span = document.createElement("span");
+    span.setAttribute("data-overprint", "true");
+    controller._applyOptimisticInlineOverrides(
+      span,
+      { color: "BrokenMixed", colorOverprint: true },
+      { fontSize: 4, declaredTextStyle: {}, inheritStyle: {} },
+    );
+    expect(span.hasAttribute("data-overprint")).toBe(false);
   });
 });

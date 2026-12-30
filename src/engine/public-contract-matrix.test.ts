@@ -45,12 +45,22 @@ import {
   resolveTextRunPaint,
 } from "./text-color-inheritance";
 import {
+  collectSwatchInternalReferences,
   countSwatchReferences,
+  decomposeProcessSwatch,
   findUnusedSwatches,
+  isLegacySwatchEntry,
+  listDocumentSwatchKeys,
   mergeColorsInDocumentData,
+  mergeMixedComponents,
+  normalizeColorSetEntries,
+  remapDocumentColorNamesInPlace,
   renameColorInDocumentData,
   replaceColorInDocumentData,
 } from "./color-references";
+import { DocumentEngine } from "./document-engine";
+import { PageEngine } from "./page-engine";
+import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
@@ -1167,7 +1177,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(norm.paragraphStyle?.listStyle?.markerStyle?.colorOverprint).toBeUndefined();
     });
 
-    it("P53-T11 (E-13): synchronizeBookDocument and detectBookSyncDrift agree on deletedMixedKeys in inkManager", () => {
+    it("P53-T11 (E-13, REG-53-01): synchronizeBookDocument and detectBookSyncDrift agree on deletedMixedKeys in inkManager including source.inkManager === undefined", () => {
       const source = makeMinimalDoc({
         id: "src",
         colors: {
@@ -1191,6 +1201,23 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         },
         inkManager: { inks: { MixedLocal: { solidity: 0.5 } } },
       });
+      const preDrift = detectBookSyncDrift(
+        {
+          id: "b",
+          name: "b",
+          styleSourceDocumentId: "src",
+          documents: [
+            { id: "src", name: "s", path: "s" },
+            { id: "tgt", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src", source],
+          ["tgt", target],
+        ]),
+        { colors: true },
+      );
+      expect(preDrift.driftedDocumentIds).toContain("tgt");
       const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
       expect(synced.inkManager?.inks?.MixedLocal).toBeUndefined();
       const drift = detectBookSyncDrift(
@@ -1210,6 +1237,45 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         { colors: true },
       );
       expect(drift.driftedDocumentIds).toEqual([]);
+
+      // (b) REG-53-01: source.inkManager === undefined + target has deleted MixedLocal key & aliasTo
+      const srcNoInk = makeMinimalDoc({
+        id: "src2",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeProcess(0, 100, 100, 0),
+        },
+        inkManager: undefined,
+      });
+      const tgtWithAlias = makeMinimalDoc({
+        id: "tgt2",
+        colors: target.colors,
+        inkManager: {
+          inks: {
+            MixedLocal: { convertToProcess: true },
+            SpotB: { aliasTo: "MixedLocal" },
+          },
+        },
+      });
+      const preDriftNoInk = detectBookSyncDrift(
+        {
+          id: "b2",
+          name: "b2",
+          styleSourceDocumentId: "src2",
+          documents: [
+            { id: "src2", name: "s", path: "s" },
+            { id: "tgt2", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src2", srcNoInk],
+          ["tgt2", tgtWithAlias],
+        ]),
+        { colors: true },
+      );
+      expect(preDriftNoInk.driftedDocumentIds).toContain("tgt2");
+      const { document: syncedNoInk } = synchronizeBookDocument(srcNoInk, tgtWithAlias, { colors: true });
+      expect(syncedNoInk.inkManager).toBeUndefined();
     });
 
     it("P53-T12 (E-14): rejects aliasTo pointing to dropped corrupted color while keeping external placed spot", () => {
@@ -1258,6 +1324,135 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(isVisibleColorOverprint("SpotA", true, "#FF0000")).toBe(true);
       expect(isTextFillOverprintActive("SpotA", true, "transparent")).toBe(false);
       expect(isTextFillOverprintActive("SpotA", true, "#FF0000")).toBe(true);
+    });
+
+    it("P53-T09 (E-10): TextFrameEngine.drawList invalidates deco paint cache on textStyle color/tint/overprint change", async () => {
+      const font = FontLoaderEngineImpl.create();
+      await font.init([{ family: "sans-serif", ttfFilename: "", base64Data: "" }]);
+      const color = ColorRegistryEngineImpl.create();
+      color.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        SpotB: makeSpot("SpotB"),
+      });
+      const doc: DocumentData = {
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.2 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+        pages: [
+          {
+            id: "p1",
+            width: 210,
+            height: 297,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: { lineGap: 1.2 },
+            textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+            children: [
+              {
+                id: "f1",
+                type: "frame",
+                position: "absolute",
+                left: 10,
+                top: 10,
+                width: 100,
+                height: 20,
+                children: {
+                  type: "text-frame",
+                  id: "tf1",
+                  content: "AB",
+                  column: [100],
+                  gap: [],
+                  paragraphStyle: {},
+                  textStyle: { fontFamily: "sans-serif", fontSize: 4, underline: true, color: "SpotA", colorTint: 40, colorOverprint: true },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const docEngine = DocumentEngine.create(doc, font, color, 96 / 25.4);
+      const pe = PageEngine.create(doc.pages![0]!, font, color, 96 / 25.4);
+      pe.layout(doc.pages![0]!.children ?? []);
+      docEngine.adoptPageEngines([pe]);
+      docEngine.layout();
+      const engine = pe.collectVisibleTextFrameEngines()[0]!;
+
+      const first = engine.drawList;
+      expect(first.decos.length).toBeGreaterThan(0);
+      expect(first.decos[0]).toMatchObject({ colorName: "SpotA", colorTint: 40, colorOverprint: true });
+
+      engine.textStyle = { fontFamily: "sans-serif", fontSize: 4, underline: true, color: "SpotB", colorTint: 80, colorOverprint: false };
+      engine.layoutText();
+      const second = engine.drawList;
+      expect(second.decos.length).toBeGreaterThan(0);
+      expect(second.decos[0]).toMatchObject({ colorName: "SpotB", colorTint: 80, colorOverprint: false });
+    });
+
+    it("P53-T13 (E-15, RES-53-01): low-level color-references APIs and cleanupMixedInkGroups tolerate malformed null/non-array inputs", () => {
+      expect(() => mergeMixedComponents([], {})).not.toThrow();
+      expect(() =>
+        decomposeProcessSwatch(
+          { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 128, m: 0, y: 0, k: 0 } },
+          50,
+        ),
+      ).not.toThrow();
+      const badDoc = makeMinimalDoc({
+        mixedInkGroups: [
+          null as never,
+          { id: "g", name: "G", inks: null as never },
+        ],
+        stories: [
+          {
+            id: "s1",
+            content: [null as never],
+            paragraphs: [null as never],
+          } as never,
+        ],
+      });
+      expect(() => remapDocumentColorNamesInPlace(structuredClone(badDoc), (n) => n)).not.toThrow();
+      expect(() => listDocumentSwatchKeys(badDoc)).not.toThrow();
+      expect(isLegacySwatchEntry({ c: 0, m: 0, y: 0, k: 255 })).toBe(true);
+      expect(() => collectSwatchInternalReferences(Object.create(null))).not.toThrow();
+      expect(() => normalizeColorSetEntries(Object.create(null))).not.toThrow();
+      expect(() => replaceColorInDocumentData(badDoc, "SpotA", SYSTEM_SWATCH_PAPER)).not.toThrow();
+    });
+
+    it("P53.1-T01 (REG-53-02): cleanParagraphBlocksColorDefaults preserves empty textStyle when only paragraphStyle changes", () => {
+      const doc = makeMinimalDoc({
+        stories: [
+          {
+            id: "s1",
+            content: "Hello",
+            paragraphs: [
+              {
+                textStyle: {},
+                paragraphStyle: {
+                  listStyle: {
+                    type: "bullet",
+                    markerStyle: { color: "SpotA", colorTint: -0 },
+                  },
+                },
+              },
+            ],
+          } as never,
+        ],
+      });
+      const norm = normalizeDocumentData(doc);
+      const block = (norm.stories![0] as { paragraphs: Array<{ textStyle?: object; paragraphStyle?: { listStyle?: { markerStyle?: { colorTint?: number } } } }> }).paragraphs[0]!;
+      expect(Object.is(block.paragraphStyle?.listStyle?.markerStyle?.colorTint, +0)).toBe(true);
+      expect(block.textStyle).toEqual({});
+    });
+
+    it("P53.1-T02 (RES-53-01): truthy primitive doc.textStyle does not throw in normalizeDocumentData or countSwatchReferences", () => {
+      const doc = makeMinimalDoc({
+        textStyle: "bad" as never,
+      });
+      expect(() => normalizeDocumentData(doc)).not.toThrow();
+      expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
     });
   });
 });
