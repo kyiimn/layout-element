@@ -801,17 +801,26 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.style.display = 'inline-block';
       charEl.style.height = `${inlineStyle.fontSize}mm`;
     }
+    const hasExplicitOutlineColor = Boolean(
+      inlineStyle.outlineColor || declared?.outlineColor || inherit.outlineColor,
+    );
     const hasOutlineOverride =
       inlineStyle.outline !== undefined ||
       inlineStyle.outlineColor !== undefined ||
       inlineStyle.outlineColorTint !== undefined ||
-      inlineStyle.outlineColorOverprint !== undefined;
+      inlineStyle.outlineColorOverprint !== undefined ||
+      (!hasExplicitOutlineColor &&
+        outlineEm > 0 &&
+        (inlineStyle.color !== undefined ||
+          inlineStyle.colorTint !== undefined ||
+          inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
-      if (outlineEm > 0) {
-        const outlineCssColor = outlinePaint.name !== ''
-          ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
-          : '';
+      if (outlineEm > 0 && outlinePaint.name !== '' && outlinePaint.name !== '[None]') {
+        const outlineCssColor = ColorRegistry.getInstance().getCSSColor(
+          outlinePaint.name,
+          outlinePaint.tint,
+        );
         charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
       } else {
         charEl.style.webkitTextStroke = '';

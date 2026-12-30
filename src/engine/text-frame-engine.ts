@@ -143,7 +143,11 @@ import {
   lineSpaceAfterMm,
   intersectCommonParagraphStyle,
 } from "./style-resolver";
-import { resolveTextDecorationPaint, resolveTextRunPaintColor } from "./text-color-inheritance";
+import {
+  mergeCoupledTextColorLayer,
+  resolveTextDecorationPaint,
+  resolveTextRunPaintColor,
+} from "./text-color-inheritance";
 import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { transformShallowEqual } from "./affine-transform";
@@ -5657,8 +5661,10 @@ export class TextFrameEngine {
       const colorRegistry = this._resources.colorRegistry;
       const { name: outlineColorName, tint: outlineTint } =
         resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
-      const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
-      style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
+      if (outlineColorName !== "" && outlineColorName !== "[None]") {
+        const outlineCssColor = colorRegistry.getCSSColor(outlineColorName, outlineTint);
+        style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
+      }
     }
 
     const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
@@ -5824,8 +5830,10 @@ export class TextFrameEngine {
     if (ol > 0) {
       const { name: outlineColorName, tint: outlineTint } =
         resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
-      const outlineCssColor = outlineColorName !== '' ? this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint) : '';
-      style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
+      if (outlineColorName !== "" && outlineColorName !== "[None]") {
+        const outlineCssColor = this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint);
+        style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
+      }
     }
 
     const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
@@ -8573,31 +8581,7 @@ export class TextFrameEngine {
     const inline = this._getStyleRunEntryAt(sourceOffset)?.style;
     const base = this.effectiveTextStyle;
     if (!inline) return base;
-    return {
-      ...base,
-      ...(inline.fontFamily !== undefined && { fontFamily: inline.fontFamily }),
-      ...(inline.fontSize !== undefined && { fontSize: inline.fontSize }),
-      ...(inline.fontWeight !== undefined && { fontWeight: inline.fontWeight }),
-      ...(inline.fontStyle !== undefined && { fontStyle: inline.fontStyle }),
-      ...(inline.color !== undefined && { color: inline.color }),
-      ...(inline.letterSpacing !== undefined && { letterSpacing: inline.letterSpacing }),
-      ...(inline.widthRatio !== undefined && { widthRatio: inline.widthRatio }),
-      ...(inline.spaceRatio !== undefined && { spaceRatio: inline.spaceRatio }),
-      ...(inline.underline !== undefined && { underline: inline.underline }),
-      ...(inline.breakline !== undefined && { breakline: inline.breakline }),
-      ...(inline.outline !== undefined && { outline: inline.outline }),
-      ...(inline.colorTint !== undefined && { colorTint: inline.colorTint }),
-      ...(inline.colorOverprint !== undefined && { colorOverprint: inline.colorOverprint }),
-      ...(inline.underlineColor !== undefined && { underlineColor: inline.underlineColor }),
-      ...(inline.underlineColorTint !== undefined && { underlineColorTint: inline.underlineColorTint }),
-      ...(inline.underlineColorOverprint !== undefined && { underlineColorOverprint: inline.underlineColorOverprint }),
-      ...(inline.breaklineColor !== undefined && { breaklineColor: inline.breaklineColor }),
-      ...(inline.breaklineColorTint !== undefined && { breaklineColorTint: inline.breaklineColorTint }),
-      ...(inline.breaklineColorOverprint !== undefined && { breaklineColorOverprint: inline.breaklineColorOverprint }),
-      ...(inline.outlineColor !== undefined && { outlineColor: inline.outlineColor }),
-      ...(inline.outlineColorTint !== undefined && { outlineColorTint: inline.outlineColorTint }),
-      ...(inline.outlineColorOverprint !== undefined && { outlineColorOverprint: inline.outlineColorOverprint }),
-    };
+    return mergeCoupledTextColorLayer(base, inline) as TextStyle;
   }
 
   /**

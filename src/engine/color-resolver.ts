@@ -22,6 +22,8 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import {
+  FORBIDDEN_SWATCH_KEYS,
+  MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
   PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_BLACK,
@@ -76,12 +78,6 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
 // internal spaces are intentionally allowed here and escaped as `#XX` by
 // `encodePdfSpotName` when serialized to a PDF Name token.
 const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
-
-const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
 
 const MAX_DEVICEN_CHANNELS = 16;
 
@@ -147,8 +143,6 @@ const pickAllowedPlainObject = (
  * @returns 검증된 별색명 또는 `null`
  * @throws 없음
  */
-const MAX_PDF_NAME_BYTES = 127;
-
 const UTF8_ENCODER = new TextEncoder();
 
 const hasLoneUtf16Surrogate = (value: string): boolean => {
@@ -271,9 +265,10 @@ const hasOnlyAllowedLegacyKeys = (
   if (resolvedKind !== undefined) {
     return false;
   }
-  for (const key of Object.keys(record)) {
+  for (const key of Object.getOwnPropertyNames(record)) {
     if (key === "kind") continue;
     if (!ALLOWED_LEGACY_CMYK_KEYS.has(key)) return false;
+    if (!Object.prototype.propertyIsEnumerable.call(record, key)) return false;
   }
   return true;
 };
@@ -469,9 +464,10 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     if (!Array.isArray(components)) {
       throw new RangeError("Mixed-ink swatch components must be an array");
     }
-    if (components.length === 0 || components.length > MAX_DEVICEN_CHANNELS) {
+    const componentCount = components.length;
+    if (componentCount === 0 || componentCount > MAX_DEVICEN_CHANNELS) {
       throw new RangeError(
-        `Mixed-ink swatch components must contain 1–${MAX_DEVICEN_CHANNELS} entries (got ${components.length})`,
+        `Mixed-ink swatch components must contain 1–${MAX_DEVICEN_CHANNELS} entries (got ${componentCount})`,
       );
     }
     if (groupId !== undefined && !isValidIdentifierString(groupId)) {
@@ -482,8 +478,10 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     if (description !== undefined && typeof description !== "string") {
       throw new RangeError("Mixed-ink swatch description must be a string");
     }
-    const sanitizedComponents = Array.from({ length: components.length }, (_, i) => {
-      if (!(i in components)) {
+    const seenNames = new Set<string>();
+    let hasSpotComponent = false;
+    const sanitizedComponents = Array.from({ length: componentCount }, (_, i) => {
+      if (!Object.prototype.hasOwnProperty.call(components, i)) {
         throw new RangeError(`Mixed-ink component at index ${i} is missing (sparse array)`);
       }
       const comp: unknown = components[i];
@@ -502,12 +500,33 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       if (typeof tint !== "number" || !Number.isFinite(tint) || tint < 0 || tint > 100) {
         throw new RangeError("Mixed-ink component tint must be a finite number in 0–100");
       }
+      if (seenNames.has(name)) {
+        throw new RangeError(`Mixed-ink swatch contains duplicate component "${name}"`);
+      }
+      seenNames.add(name);
+      if (type === "process") {
+        if (!PDF_PROCESS_COLORANT_NAMES.has(name)) {
+          throw new RangeError(
+            `Mixed-ink process component "${name}" must be one of Cyan, Magenta, Yellow, Black`,
+          );
+        }
+      } else {
+        if (SYSTEM_SWATCH_NAMES.has(name)) {
+          throw new RangeError(
+            `Mixed-ink spot component must not reference system swatch "${name}"`,
+          );
+        }
+        hasSpotComponent = true;
+      }
       return {
         name,
         type: type as "process" | "spot",
         tint: normalizeZero(tint),
       };
     });
+    if (!hasSpotComponent) {
+      throw new RangeError("Mixed-ink swatch must contain at least one spot component");
+    }
     return {
       kind: "mixed-ink",
       components: sanitizedComponents,
@@ -552,6 +571,19 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
   if (systemRole !== undefined && (typeof systemRole !== "string" || !VALID_SYSTEM_ROLES.has(systemRole))) {
     throw new RangeError(`Base swatch systemRole is invalid: "${String(systemRole)}"`);
+  }
+  if (systemRole === "registration" && (colorType !== "spot" || spotName !== "All")) {
+    throw new RangeError(
+      'Base swatch with systemRole "registration" must have colorType "spot" and spotName "All"',
+    );
+  }
+  if (
+    (systemRole === "none" || systemRole === "paper" || systemRole === "black") &&
+    colorType !== "process"
+  ) {
+    throw new RangeError(
+      `Base swatch with systemRole "${systemRole}" must have colorType "process"`,
+    );
   }
   if (spotName !== undefined) {
     if (colorType === "process") {
@@ -914,7 +946,12 @@ export class ColorResolver {
       return snap as unknown as NormalizedColorSwatch;
     }
     if (entry.kind === "tint") {
-      return { kind: "tint", parentName: entry.parentName, tint: entry.tint };
+      return {
+        kind: "tint",
+        parentName: entry.parentName,
+        tint: entry.tint,
+        ...(typeof entry.description === "string" ? { description: entry.description } : {}),
+      };
     }
     const snap: Record<string, unknown> = {};
     for (const key of Object.keys(entry)) {
@@ -991,6 +1028,10 @@ export class ColorResolver {
 
   /**
    * 색상 이름으로 CMYKColor를 반환한다 (레거시·Base·Tint·MixedInk 모두 유효 CMYK).
+   *
+   * Lab 전용 별색(`colorModel === 'lab'`이고 `cmyk` 캐시 미지정)은 SC-D4(ICC 없는
+   * 간이 Lab→CMYK 폴백 금지) 원칙에 따라 `defaultColor`(K100)를 반환한다. 화면 렌더링은
+   * `getCSSColor()`, 인쇄 출력은 `getPrintColorSpec()`을 사용해야 한다.
    *
    * @param name - 스와치 이름
    * @returns CMYKColor (0–255)

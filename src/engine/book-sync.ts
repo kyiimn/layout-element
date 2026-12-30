@@ -28,6 +28,8 @@ import type {
   TocStyleDefinition,
 } from "../types";
 import { PDF_PROCESS_COLORANT_NAMES, SYSTEM_SWATCH_NAMES } from "../types";
+import { decomposeProcessSwatch, mergeMixedComponents } from "./color-references";
+import { isValidMixedInkSpotComponent } from "./color-resolver";
 
 export type BookSyncDocumentReport = {
   documentId: string;
@@ -320,6 +322,7 @@ const planColors = (
       next[key] = clone(value);
     }
   }
+  const demotedSpotKeys = new Set<string>();
   for (const name of names) {
     if (FORBIDDEN_INK_KEYS.has(name)) continue;
     const sourceColor = source[name];
@@ -332,8 +335,54 @@ const planColors = (
     } else if (areStructuredValuesEqual(existing, incoming)) {
       events.push({ category: "colors", kind: "unchanged", key: name });
     } else {
+      const prevNorm = tryNormalizeSwatchEntry(existing);
+      const nextNorm = tryNormalizeSwatchEntry(incoming);
+      if (
+        prevNorm?.kind === "base" &&
+        prevNorm.colorType === "spot" &&
+        nextNorm?.kind === "base" &&
+        nextNorm.colorType === "process"
+      ) {
+        demotedSpotKeys.add(name);
+      }
       next[name] = incoming;
       events.push({ category: "colors", kind: "updated", key: name });
+    }
+  }
+  if (demotedSpotKeys.size > 0) {
+    for (const [mixKey, mixEntry] of Object.entries(next)) {
+      if (FORBIDDEN_INK_KEYS.has(mixKey)) continue;
+      const norm = tryNormalizeSwatchEntry(mixEntry);
+      if (norm?.kind !== "mixed-ink") continue;
+      const touchesDemoted = norm.components.some(
+        (comp) => comp.type === "spot" && demotedSpotKeys.has(comp.name),
+      );
+      if (!touchesDemoted) continue;
+      const rewritten: import("../types").MixedInkComponent[] = [];
+      for (const comp of norm.components) {
+        if (comp.type !== "spot" || !demotedSpotKeys.has(comp.name)) {
+          rewritten.push({ ...comp });
+          continue;
+        }
+        const replacement = tryNormalizeSwatchEntry(next[comp.name]);
+        if (replacement?.kind === "base" && replacement.colorType === "process") {
+          rewritten.push(...decomposeProcessSwatch(replacement, comp.tint));
+        }
+      }
+      const validComponents = mergeMixedComponents(
+        rewritten.filter(
+          (comp) => comp.type === "process" || isValidMixedInkSpotComponent(next, comp.name),
+        ),
+        next,
+      );
+      const hasSpot = validComponents.some((comp) => comp.type === "spot");
+      if (validComponents.length === 0 || !hasSpot) {
+        delete next[mixKey];
+        events.push({ category: "colors", kind: "updated", key: mixKey });
+      } else {
+        next[mixKey] = { ...norm, components: validComponents };
+        events.push({ category: "colors", kind: "updated", key: mixKey });
+      }
     }
   }
   const nextColors = Object.keys(next).length > 0 ? next : undefined;
@@ -345,6 +394,7 @@ const planMixedInkGroups = (
   source: MixedInkGroupDef[] | undefined,
   target: MixedInkGroupDef[] | undefined,
   options: BookSyncOptions,
+  colors?: CMYKColorSet,
 ): BookSyncPlanOutcome<MixedInkGroupDef[]> => {
   if (options.colors === false || !Array.isArray(source) || source.length === 0) {
     return { events: [], next: target };
@@ -372,6 +422,29 @@ const planMixedInkGroups = (
       next[idx] = incoming;
       events.push({ category: "colors", kind: "updated", key });
     }
+  }
+  if (colors) {
+    const filtered: MixedInkGroupDef[] = [];
+    for (const group of next) {
+      if (!Array.isArray(group.inks)) continue;
+      const validInks = group.inks.filter(
+        (ink) =>
+          isPlainObjectRecord(ink) &&
+          (ink.type === "process" ||
+            (ink.type === "spot" && isValidMixedInkSpotComponent(colors, ink.name))),
+      );
+      if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
+        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        continue;
+      }
+      if (validInks.length !== group.inks.length) {
+        filtered.push({ ...group, inks: validInks });
+        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+      } else {
+        filtered.push(group);
+      }
+    }
+    return { events, next: filtered.length > 0 ? filtered : undefined };
   }
   return { events, next: next.length > 0 ? next : undefined };
 };
@@ -480,7 +553,11 @@ const planInkManager = (
         : {}),
     ...(hasInks ? { inks: mergedInks } : {}),
   };
+  const hasMergedFields = Object.keys(merged).length > 0;
   if (isAdded) {
+    if (!hasMergedFields) {
+      return { events: [], next: undefined };
+    }
     return { events: [{ category: "colors", kind: "added", key }], next: merged };
   }
   if (areStructuredValuesEqual(target === undefined ? undefined : normalizeEmptyInks(target), merged)) {
@@ -659,7 +736,7 @@ const planOptionsObject = <T extends object>(
  * @param target - 동기화 대상 문서
  * @param options - 동기화 항목 옵션
  * @returns 동기화된 새 문서와 변경 리포트
- * @throws 없음
+ * @throws {Error} 색상 스와치에 순환 참조(cycle)가 감지된 경우
  * @example
  * ```ts
  * const { document, report } = synchronizeBookDocument(sourceDoc, targetDoc, {
@@ -696,7 +773,7 @@ export const synchronizeBookDocument = (
   else delete working.colors;
 
   const mixedInkGroups = recordOutcome(
-    planMixedInkGroups(source.mixedInkGroups, working.mixedInkGroups, options),
+    planMixedInkGroups(source.mixedInkGroups, working.mixedInkGroups, options, working.colors),
   );
   if (mixedInkGroups !== undefined) working.mixedInkGroups = mixedInkGroups;
   else delete working.mixedInkGroups;
@@ -817,9 +894,9 @@ export const synchronizeBook = (
     seen.add(id);
     const target = docsById.get(id);
     if (target === undefined) continue;
-    const { document, report } = synchronizeBookDocument(source, target, options);
+    const { document: nextDoc, report } = synchronizeBookDocument(source, target, options);
     const withId: BookSyncDocumentReport = { ...report, documentId: id };
-    documents.set(id, document);
+    documents.set(id, nextDoc);
     reports.push(withId);
     if (report.counts.added > 0 || report.counts.updated > 0) {
       changedDocumentIds.push(id);
@@ -838,7 +915,7 @@ const planDocumentSyncEvents = (
   return [
   ...planNamedStyles(source.styles, target.styles, options).events,
   ...colorsOutcome.events,
-  ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options).events,
+  ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options, colorsOutcome.next).events,
   ...planInkManager(
     source.inkManager,
     target.inkManager,
@@ -886,7 +963,7 @@ const planDocumentSyncEvents = (
  * @param docsById - 문서 ID → 문서 데이터 맵
  * @param options - 동기화 옵션
  * @returns 소스 문서 ID·문서별 드리프트 항목·드리프트 문서 ID 목록
- * @throws 없음
+ * @throws {Error} 색상 스와치에 순환 참조(cycle)가 감지된 경우
  */
 export const detectBookSyncDrift = (
   book: BookData,

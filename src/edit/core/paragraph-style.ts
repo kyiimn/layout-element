@@ -7,6 +7,7 @@ import type {
 } from "@/types";
 import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "@/constants/defaults";
 import { normalizeListLevel } from "@/engine/list-numbering";
+import { mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
 import {
   areParagraphFieldValuesEqual,
   resolveBlockBaseParagraphStyle,
@@ -348,10 +349,10 @@ export const extractStyleOverridePayload = (params: {
     return { targetType: "character", styleName, textStylePatch, paragraphStylePatch: {} };
   }
 
-  const textStylePatch: Partial<TextStyle> = {
-    ...(params.baseTextStyle ?? {}),
-    ...(params.block?.textStyle ?? {}),
-  };
+  let textStylePatch: Partial<TextStyle> = mergeCoupledTextColorLayer(
+    params.baseTextStyle ?? {},
+    params.block?.textStyle,
+  );
   const paragraphStylePatch: Partial<ParagraphStyle> = {
     ...(params.baseParagraphStyle ?? {}),
     ...(params.block?.paragraphStyle ?? {}),
@@ -361,7 +362,7 @@ export const extractStyleOverridePayload = (params: {
     for (const entry of runMap) {
       if (entry.end <= blockRange.start || entry.start >= blockRange.end) continue;
       if (entry.characterStyleName === undefined && entry.style && Object.keys(entry.style).length > 0) {
-        Object.assign(textStylePatch, entry.style);
+        textStylePatch = mergeCoupledTextColorLayer(textStylePatch, entry.style);
       }
     }
   }

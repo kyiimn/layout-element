@@ -131,6 +131,12 @@ export const resolveLineStyle = (style?: FrameLineStyle): ResolvedLineStyle => (
     typeof style?.strokeColor === "string" && style.strokeColor.length > 0
       ? style.strokeColor
       : DEFAULT_LINE_STROKE_COLOR,
+  ...(typeof style?.strokeTint === "number" && Number.isFinite(style.strokeTint)
+    ? { strokeTint: clamp(style.strokeTint, 0, 100) }
+    : {}),
+  ...(typeof style?.strokeOverprint === "boolean"
+    ? { strokeOverprint: style.strokeOverprint }
+    : {}),
   strokeStyle: isValidLineStrokeStyle(style?.strokeStyle)
     ? style.strokeStyle
     : DEFAULT_LINE_STROKE_STYLE,

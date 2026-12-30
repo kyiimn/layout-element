@@ -20,6 +20,42 @@ export type TextColorLayer = {
   breaklineColorOverprint?: boolean;
 };
 
+const COUPLED_TEXT_COLOR_CHANNELS = [
+  ["color", "colorTint", "colorOverprint"],
+  ["outlineColor", "outlineColorTint", "outlineColorOverprint"],
+  ["underlineColor", "underlineColorTint", "underlineColorOverprint"],
+  ["breaklineColor", "breaklineColorTint", "breaklineColorOverprint"],
+] as const;
+
+/**
+ * 하위 텍스트 색상 레이어 위에 상위 오버라이드 레이어를 결합 병합한다.
+ *
+ * 상위 레이어가 4개 색 채널(`color`/`outlineColor`/`underlineColor`/`breaklineColor`) 중
+ * 하나를 유효 비공백 문자열로 재지정하면, 상위 레이어가 명시하지 않은 해당 채널의
+ * `*Tint`·`*Overprint`는 하위 레이어에서 상속(누수)하지 않고 `delete`로 제거한다.
+ */
+export const mergeCoupledTextColorLayer = <
+  TBase extends Record<string, unknown>,
+  TOverride extends Partial<TextColorLayer> & Record<string, unknown>,
+>(
+  base: TBase,
+  override: TOverride | undefined,
+): TBase & TOverride => {
+  if (!override) return { ...base } as TBase & TOverride;
+  const merged: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(override)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  for (const [colorKey, tintKey, opKey] of COUPLED_TEXT_COLOR_CHANNELS) {
+    const nextColor = override[colorKey];
+    if (typeof nextColor === "string" && nextColor.trim() !== "") {
+      if (override[tintKey] === undefined) delete merged[tintKey];
+      if (override[opKey] === undefined) delete merged[opKey];
+    }
+  }
+  return merged as TBase & TOverride;
+};
+
 /** 장식선 종류. */
 export type TextDecorationKind = "underline" | "breakline";
 

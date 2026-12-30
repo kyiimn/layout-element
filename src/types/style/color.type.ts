@@ -277,12 +277,22 @@ export const PDF_PROCESS_COLORANT_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Canonical PDF process colorant order (ISO 32000-1 Table 72). */
-export const PDF_PROCESS_COLORANT_ORDER: readonly string[] = [
+export const PDF_PROCESS_COLORANT_ORDER = [
   'Cyan',
   'Magenta',
   'Yellow',
   'Black',
-];
+] as const;
+
+/** ISO 32000-1 Annex C.2 Table C.1: PDF Name 최대 바이트 길이. */
+export const MAX_PDF_NAME_BYTES = 127;
+
+/** 프로토타입 오염 방지용 금지 스와치 키. */
+export const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 /** ISO 32000-1 Table 2 delimiter bytes (plus `#`) that must be `#XX`-escaped in PDF Names. */
 export const PDF_NAME_DELIMITER_BYTES: ReadonlySet<number> = new Set([

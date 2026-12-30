@@ -569,13 +569,19 @@ describe("sanitizeSwatchForSerialization parity hardening (P21-T03)", () => {
     expect(() =>
       sanitizeSwatchForSerialization({
         kind: "mixed-ink",
-        components: [{ name: "Cyan", type: "process", tint: -1 }],
+        components: [
+          { name: "Cyan", type: "process", tint: -1 },
+          { name: "SpotA", type: "spot", tint: 50 },
+        ],
       }),
     ).toThrow(RangeError);
     expect(() =>
       sanitizeSwatchForSerialization({
         kind: "mixed-ink",
-        components: [{ name: "Cyan", type: "process", tint: 101 }],
+        components: [
+          { name: "Cyan", type: "process", tint: 101 },
+          { name: "SpotA", type: "spot", tint: 50 },
+        ],
       }),
     ).toThrow(RangeError);
     expect(() =>
@@ -1488,5 +1494,114 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     expect(engine.isSpot("Mix17")).toBe(false);
     expect(() => engine.getSwatch("BadNull")).not.toThrow();
     expect((engine.getSwatch("BadNull") as unknown as { components: unknown }).components).toBeNull();
+  });
+
+  it("enforces Patch 49 mixed-ink & base systemRole invariants, tint description, non-enum legacy, and Lab-only SC-D4 contract (WU-P49-02, WU-P49-03)", () => {
+    // 1. mixed-ink invariants (WU-P49-02)
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [
+          { name: "SpotA", type: "spot", tint: 30 },
+          { name: "SpotA", type: "spot", tint: 60 },
+        ],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [
+          { name: "Red", type: "process", tint: 30 },
+          { name: "SpotA", type: "spot", tint: 60 },
+        ],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [{ name: "[Black]", type: "spot", tint: 50 }],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "process", tint: 50 }],
+      }),
+    ).toThrow(RangeError);
+    const sparseComps = new Array<{ name: string; type: "spot"; tint: number }>(2);
+    sparseComps[1] = { name: "SpotA", type: "spot", tint: 50 };
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "mixed-ink",
+        components: sparseComps,
+      }),
+    ).toThrow(RangeError);
+
+    // 2. base systemRole invariants (WU-P49-02)
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        systemRole: "registration",
+        cmyk: { c: 255, m: 255, y: 255, k: 255 },
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      sanitizeSwatchForSerialization({
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        systemRole: "registration",
+        spotName: "CustomReg",
+        cmyk: { c: 255, m: 255, y: 255, k: 255 },
+      }),
+    ).toThrow(RangeError);
+    for (const role of ["none", "paper", "black"] as const) {
+      expect(() =>
+        sanitizeSwatchForSerialization({
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          systemRole: role,
+          cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        }),
+      ).toThrow(RangeError);
+    }
+
+    // 3. non-enumerable legacy extra rejected (WU-P49-03 / L-03)
+    const legacyNonEnum: Record<string, unknown> = { c: 0, m: 255, y: 0, k: 0 };
+    Object.defineProperty(legacyNonEnum, "extra", { value: 1, enumerable: false });
+    expect(() =>
+      sanitizeSwatchForSerialization(legacyNonEnum as unknown as ColorSwatchEntry),
+    ).toThrow(RangeError);
+
+    // 4. tint description preserved & Lab-only Spot SC-D4 contract (WU-P49-03 / L-01, M-02)
+    const engine = ColorRegistryEngineImpl.create();
+    engine.init({
+      LabSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 53, a: 80, b: 67 },
+        spotName: "PANTONE 185 C",
+      },
+      LabSpotTint: {
+        kind: "tint",
+        parentName: "LabSpot",
+        tint: 50,
+        description: "반농도 별색",
+      },
+    });
+    expect(engine.getSwatch("LabSpotTint")?.description).toBe("반농도 별색");
+    expect(engine.getCSSColor("LabSpot")).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(engine.getCSSColor("LabSpot")).not.toBe("#000000");
+    expect(engine.getPrintColorSpec("LabSpot")).toMatchObject({
+      kind: "spot",
+      spotName: "PANTONE 185 C",
+      alternate: { model: "lab", lab: { l: 53, a: 80, b: 67 } },
+    });
+    // SC-D4: no approximate Lab -> CMYK formula in legacy get()
+    expect(engine.get("LabSpot")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
   });
 });

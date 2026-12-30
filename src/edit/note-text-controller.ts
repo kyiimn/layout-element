@@ -951,9 +951,8 @@ export class NoteTextController implements EditableTextSurface {
     if (caretEl === null) return;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
-    caretEl.style.color = resolveCssColorName(
-      this._manager.currentStyle?.textStyle?.color ?? "",
-    );
+    const ts = this._manager.currentStyle?.textStyle;
+    caretEl.style.color = resolveCssColorName(ts?.color ?? "", ts?.colorTint);
 
     const hasSelection = this._normalizeNoteSelection(focused.selection) !== null;
     const rect = paintCursor(this, caretEl, focused.noteOffset, focused.bias, !hasSelection);

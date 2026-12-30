@@ -5,6 +5,8 @@
  */
 
 import {
+  FORBIDDEN_SWATCH_KEYS,
+  MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
   PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_BLACK,
@@ -24,15 +26,10 @@ import {
 } from "./color-resolver";
 
 const INK_KEY_FORBIDDEN_CHAR_RE = /[\x00-\x1f\x7f#]/;
-const MAX_INK_KEY_UTF8_BYTES = 127;
 const utf8Encoder = new TextEncoder();
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
-export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
+export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
 
 /**
  * Ink Manager `aliasTo` 대상으로 허용할 수 없는 시스템 스와치 및 PDF 예약 별색명.
@@ -63,7 +60,7 @@ export const isValidInkManagerKey = (key: string): boolean => {
   if (FORBIDDEN_INK_KEYS.has(key) || key === "default") return false;
   if (!isValidIdentifierString(key)) return false;
   if (INK_KEY_FORBIDDEN_CHAR_RE.test(key)) return false;
-  if (utf8Encoder.encode(key).byteLength > MAX_INK_KEY_UTF8_BYTES) return false;
+  if (utf8Encoder.encode(key).byteLength > MAX_PDF_NAME_BYTES) return false;
   if (SYSTEM_SWATCH_NAMES.has(key)) return false;
   if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
   return !isReservedSpotColorantName(key);

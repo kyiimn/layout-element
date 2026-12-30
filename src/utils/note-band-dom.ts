@@ -1,5 +1,6 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
-import type { TextStyle } from "@/types/style";
+import { resolveTextRunPaint } from "@/engine/text-color-inheritance";
+import { SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
 import { resolveCssColorName } from "@/utils";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
@@ -28,6 +29,7 @@ export type FootnoteAreasDomOptions = {
   areas: readonly FootnoteGlyphArea[];
   fnEffText: Partial<TextStyle>;
   fallbackTextStyle?: Partial<TextStyle>;
+  fallbackInheritStyle?: Partial<InheritStyle>;
   datasetAttr: "footnoteArea" | "tableFootnoteArea";
   originMm?: { left: number; top: number };
   glyphTopRelativeToBlock?: boolean;
@@ -49,12 +51,20 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
     areas,
     fnEffText,
     fallbackTextStyle,
+    fallbackInheritStyle,
     datasetAttr,
     originMm = { left: 0, top: 0 },
     glyphTopRelativeToBlock = false,
     blockInteractive = false,
     onBlockCreated,
   } = options;
+  const inheritedDefaultPaint = resolveTextRunPaint(
+    undefined,
+    fnEffText,
+    fallbackTextStyle ?? {},
+    "color",
+    fallbackInheritStyle,
+  );
 
   const selector = datasetAttr === "tableFootnoteArea"
     ? ":scope > div[data-table-footnote-area]"
@@ -65,7 +75,6 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
   if (areas.length === 0) return;
 
   const defaultFs = fnEffText.fontSize ?? fallbackTextStyle?.fontSize ?? DEFAULT_FONT_SIZE;
-  const defaultColor = fnEffText.color ?? "";
   const defaultWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
   const defaultStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? "";
   const defaultFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? "";
@@ -83,7 +92,11 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
       ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
       ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-      ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName, gArea.rule.tint)}`;
+      const ruleColorName =
+        gArea.rule.colorName !== "" ? gArea.rule.colorName : inheritedDefaultPaint.name;
+      const ruleTint =
+        gArea.rule.colorName !== "" ? gArea.rule.tint : inheritedDefaultPaint.tint;
+      ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(ruleColorName, ruleTint)}`;
       if (gArea.rule.overprint === true) ruleEl.setAttribute("data-overprint", "true");
       ruleEl.style.pointerEvents = "none";
       host.appendChild(ruleEl);
@@ -120,7 +133,11 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
         decoEl.style.width = `${deco.widthMm}mm`;
         decoEl.style.height = `${deco.heightMm}mm`;
-        decoEl.style.backgroundColor = resolveCssColorName(deco.colorName, deco.colorTint);
+        const decoColorName =
+          deco.colorName !== "" ? deco.colorName : inheritedDefaultPaint.name;
+        const decoTint =
+          deco.colorName !== "" ? deco.colorTint : inheritedDefaultPaint.tint;
+        decoEl.style.backgroundColor = resolveCssColorName(decoColorName, decoTint);
         decoEl.style.pointerEvents = "none";
         blkEl.appendChild(decoEl);
       }
@@ -134,11 +151,35 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         const fs = ist?.fontSize ?? defaultFs;
         span.style.fontSize = `${fs}mm`;
         span.style.lineHeight = UNIT_LINE_HEIGHT;
-        const colName = ist?.color ?? defaultColor;
-        const colTint = ist?.colorTint ?? fnEffText.colorTint;
-        span.style.color = resolveCssColorName(colName, colTint);
-        const colOverprint = ist?.colorOverprint ?? fnEffText.colorOverprint;
-        if (colOverprint === true) span.setAttribute("data-overprint", "true");
+        const fillPaint = resolveTextRunPaint(
+          ist,
+          fnEffText,
+          fallbackTextStyle ?? {},
+          "color",
+          fallbackInheritStyle,
+        );
+        const hasFill = fillPaint.name !== SYSTEM_SWATCH_NONE;
+        span.style.color = hasFill
+          ? resolveCssColorName(fillPaint.name, fillPaint.tint)
+          : "transparent";
+        const ol = ist?.outline ?? fnEffText.outline ?? fallbackTextStyle?.outline ?? 0;
+        let outlineOverprint = false;
+        if (ol > 0) {
+          const outlinePaint = resolveTextRunPaint(
+            ist,
+            fnEffText,
+            fallbackTextStyle ?? {},
+            "outline",
+            fallbackInheritStyle,
+          );
+          if (outlinePaint.name !== "" && outlinePaint.name !== SYSTEM_SWATCH_NONE) {
+            span.style.webkitTextStroke = `${ol * fs}mm ${resolveCssColorName(outlinePaint.name, outlinePaint.tint)}`;
+            outlineOverprint = outlinePaint.overprint === true;
+          }
+        }
+        if (fillPaint.overprint === true || outlineOverprint) {
+          span.setAttribute("data-overprint", "true");
+        }
         const familyName = ist?.fontFamily ?? defaultFamilyName;
         const family = familyName !== "" ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
         if (family !== "") span.style.fontFamily = family;

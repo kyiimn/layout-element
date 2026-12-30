@@ -38,6 +38,7 @@ import {
   isLegacyCmykColor,
   isPlainObjectRecord,
   isReservedSpotColorantName,
+  isValidIdentifierString,
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
   tryNormalizeSwatchEntry,
@@ -381,6 +382,7 @@ const visitDocumentColorSlots = (
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
   readOnly = false,
+  includeInkManager = true,
 ): void => {
   visitStyle(doc.textStyle, mapper);
 
@@ -410,14 +412,14 @@ const visitDocumentColorSlots = (
     }
   }
 
-  if (isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
+  if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
     for (const [key, value] of Object.entries(doc.inkManager.inks)) {
       if (key !== "") mapper(key);
       if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
         mapper(value.aliasTo);
       }
     }
-  } else if (isPlainObjectRecord(doc.inkManager?.inks)) {
+  } else if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks)) {
     const entries = Object.entries(doc.inkManager.inks)
       .filter((pair): pair is [string, import("@/types").SpotInkOverride] => isPlainObjectRecord(pair[1]))
       .map(([key, value]) => ({
@@ -455,7 +457,7 @@ const visitDocumentColorSlots = (
     // takes precedence over remapped sources.
     const remappedEntries = entries
       .filter((entry) => entry.nextKey !== entry.key)
-      .sort((a, b) => a.key.localeCompare(b.key));
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     for (const { key, nextKey, value } of remappedEntries) {
       if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
       if (nextKey === key) continue;
@@ -588,7 +590,7 @@ const resolveMixedSpotPlateKey = (
   return normalizeSpotPlateKey(rawSpotName);
 };
 
-const mergeMixedComponents = (
+export const mergeMixedComponents = (
   components: MixedInkComponent[],
   colors?: CMYKColorSet,
 ): MixedInkComponent[] => {
@@ -618,7 +620,7 @@ const mergeMixedComponents = (
  * @returns 4색 프로세스 성분 목록 (0 채널은 생략)
  * @throws 없음
  */
-const decomposeProcessSwatch = (
+export const decomposeProcessSwatch = (
   swatch: BaseColorSwatch,
   componentTint: number,
 ): MixedInkComponent[] => {
@@ -839,14 +841,129 @@ const collectAffectedMixedInkKeys = (
  * @returns 이름 변경된 새 문서
  * @throws {Error} 보호된 스와치를 조작하거나 대상 이름이 이미 존재할 때
  */
+const assertValidMutationTargetName = (name: string): void => {
+  if (
+    typeof name !== "string" ||
+    FORBIDDEN_INK_KEYS.has(name) ||
+    name === "default" ||
+    (!SYSTEM_SWATCH_NAMES.has(name) && !isValidIdentifierString(name))
+  ) {
+    throw new Error(`Invalid target swatch name "${String(name)}"`);
+  }
+};
+
+const assertReplacementTargetSafe = (
+  colors: CMYKColorSet | undefined,
+  sourceSet: ReadonlySet<string>,
+  targetName: string,
+): void => {
+  if (!colors || !Object.prototype.hasOwnProperty.call(colors, targetName)) return;
+  const rawTarget = colors[targetName];
+  if (rawTarget === undefined) return;
+  const normalizedTarget = tryNormalizeSwatchEntry(rawTarget);
+  if (normalizedTarget === undefined) return;
+  if (normalizedTarget.kind === "tint" && sourceSet.has(normalizedTarget.parentName)) {
+    throw new Error(
+      `Cannot replace/merge parent swatch into its own dependent tint swatch "${targetName}"`,
+    );
+  }
+  if (normalizedTarget.kind === "mixed-ink") {
+    const dependsOnSource = normalizedTarget.components.some(
+      (comp) => comp.type === "spot" && sourceSet.has(comp.name),
+    );
+    if (dependsOnSource) {
+      throw new Error(
+        `Cannot replace/merge spot swatch into dependent mixed-ink swatch "${targetName}"`,
+      );
+    }
+  }
+};
+
+const roundTintTo4 = (value: number): number => Math.round(value * 10_000) / 10_000;
+
+const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): void => {
+  const colors = doc.colors;
+  if (!colors) return;
+  const rawTarget = Object.prototype.hasOwnProperty.call(colors, targetName)
+    ? colors[targetName]
+    : undefined;
+  const targetNormalized =
+    rawTarget !== undefined ? tryNormalizeSwatchEntry(rawTarget) : undefined;
+  const targetSystemRole =
+    targetName === "[None]"
+      ? "none"
+      : targetName === "[Paper]"
+        ? "paper"
+        : targetNormalized?.kind === "base"
+          ? targetNormalized.systemRole
+          : undefined;
+
+  const degenerateTintKeys = new Set<string>();
+  for (const [tintKey, rawEntry] of Object.entries(colors)) {
+    if (FORBIDDEN_INK_KEYS.has(tintKey)) continue;
+    const normalized = tryNormalizeSwatchEntry(rawEntry);
+    if (normalized === undefined || normalized.kind !== "tint") continue;
+    if (normalized.parentName !== targetName) continue;
+
+    // Case A: valid Base parent (excluding [None] / [Paper])
+    if (
+      targetNormalized?.kind === "base" &&
+      targetSystemRole !== "none" &&
+      targetSystemRole !== "paper"
+    ) {
+      continue;
+    }
+    if (
+      targetNormalized === undefined &&
+      SYSTEM_SWATCH_NAMES.has(targetName) &&
+      targetSystemRole !== "none" &&
+      targetSystemRole !== "paper"
+    ) {
+      continue;
+    }
+
+    // Case B: target is itself a Tint -> flatten to target's Base parent
+    if (targetNormalized?.kind === "tint") {
+      const grandParentName = targetNormalized.parentName;
+      const grandParentRaw = Object.prototype.hasOwnProperty.call(colors, grandParentName)
+        ? colors[grandParentName]
+        : undefined;
+      const grandParentNorm =
+        grandParentRaw !== undefined ? tryNormalizeSwatchEntry(grandParentRaw) : undefined;
+      const grandParentValid =
+        grandParentName !== tintKey &&
+        ((grandParentNorm?.kind === "base" &&
+          grandParentNorm.systemRole !== "none" &&
+          grandParentNorm.systemRole !== "paper") ||
+          (grandParentNorm === undefined &&
+            SYSTEM_SWATCH_NAMES.has(grandParentName) &&
+            grandParentName !== "[None]" &&
+            grandParentName !== "[Paper]"));
+      if (grandParentValid) {
+        const composedTint = roundTintTo4((normalized.tint * targetNormalized.tint) / 100);
+        const mutableTint = rawEntry as { parentName: string; tint: number };
+        mutableTint.parentName = grandParentName;
+        mutableTint.tint = composedTint;
+        continue;
+      }
+    }
+
+    // Case C: target is mixed-ink, [None]/[Paper], missing, or creates self-cycle -> remove tint & remap
+    degenerateTintKeys.add(tintKey);
+    delete colors[tintKey];
+  }
+
+  if (degenerateTintKeys.size > 0) {
+    visitDocumentColorSlots(doc, (name) => (degenerateTintKeys.has(name) ? targetName : name));
+  }
+};
+
 export const renameColorInDocumentData = (
   doc: DocumentData,
   from: string,
   to: string,
 ): DocumentData => {
-  if (FORBIDDEN_INK_KEYS.has(to) || to === "default") {
-    throw new Error(`Invalid target swatch name "${to}"`);
-  }
+  assertValidMutationTargetName(to);
   if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
     throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
   }
@@ -894,12 +1011,11 @@ export const replaceColorInDocumentData = (
   from: string,
   to: string,
 ): DocumentData => {
-  if (FORBIDDEN_INK_KEYS.has(to) || to === "default") {
-    throw new Error(`Invalid target swatch name "${to}"`);
-  }
+  assertValidMutationTargetName(to);
   if (isProtectedSwatchName(from)) {
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
   }
+  assertReplacementTargetSafe(doc.colors, new Set([from]), to);
   if (from === to) return structuredClone(doc);
   const clone = structuredClone(doc);
   const affectedMixed = collectAffectedMixedInkKeys(clone, new Set([from]));
@@ -907,6 +1023,7 @@ export const replaceColorInDocumentData = (
     clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
   }
   visitDocumentColorSlots(clone, (name) => (name === from ? to : name));
+  cleanupTintsAfterReplacement(clone, to);
   cleanupMixedInksAfterReplacement(clone, affectedMixed, to);
   return clone;
 };
@@ -925,9 +1042,7 @@ export const mergeColorsInDocumentData = (
   sourceNames: string[],
   targetName: string,
 ): DocumentData => {
-  if (FORBIDDEN_INK_KEYS.has(targetName) || targetName === "default") {
-    throw new Error(`Invalid target swatch name "${targetName}"`);
-  }
+  assertValidMutationTargetName(targetName);
   const sourceSet = new Set(
     sourceNames.filter((name) => name !== targetName && !FORBIDDEN_INK_KEYS.has(name)),
   );
@@ -936,6 +1051,7 @@ export const mergeColorsInDocumentData = (
       throw new Error(`Cannot merge protected swatch "${name}" as a source`);
     }
   }
+  assertReplacementTargetSafe(doc.colors, sourceSet, targetName);
   const clone = structuredClone(doc);
   if (sourceSet.size === 0) {
     if (clone.colors) {
@@ -957,12 +1073,35 @@ export const mergeColorsInDocumentData = (
       Object.prototype.hasOwnProperty.call(original, targetName) ? original[targetName] : undefined;
     let targetInserted = targetEntry !== undefined;
     if (targetEntry === undefined && !targetIsProtected) {
-      for (const name of sourceSet) {
-        if (Object.prototype.hasOwnProperty.call(original, name)) {
-          targetEntry = original[name];
-          break;
+      const sortedSources = Array.from(sourceSet)
+        .filter((name) => Object.prototype.hasOwnProperty.call(original, name))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const pickPriority = (name: string): number => {
+        const raw = original[name];
+        const norm = raw !== undefined ? tryNormalizeSwatchEntry(raw) : undefined;
+        if (norm === undefined) return 99;
+        if (norm.kind === "base") return 1;
+        if (norm.kind === "mixed-ink") {
+          const dependsOnSource = norm.components.some(
+            (c) => c.type === "spot" && sourceSet.has(c.name),
+          );
+          return dependsOnSource ? 99 : 2;
         }
+        return sourceSet.has(norm.parentName) ? 99 : 3;
+      };
+      const best = sortedSources
+        .map((name) => ({ name, priority: pickPriority(name) }))
+        .filter((cand) => cand.priority < 99)
+        .sort(
+          (a, b) =>
+            a.priority - b.priority || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        )[0];
+      if (best === undefined) {
+        throw new Error(
+          `Cannot merge swatches into new target "${targetName}": no non-self-dependent entry found`,
+        );
       }
+      targetEntry = original[best.name];
     }
     const next: CMYKColorSet = {};
     for (const [key, value] of Object.entries(original)) {
@@ -988,6 +1127,7 @@ export const mergeColorsInDocumentData = (
   }
 
   visitDocumentColorSlots(clone, (name) => (sourceSet.has(name) ? targetName : name));
+  cleanupTintsAfterReplacement(clone, targetName);
   cleanupMixedInksAfterReplacement(clone, affectedMixed, targetName);
   return clone;
 };
@@ -1002,10 +1142,35 @@ export const mergeColorsInDocumentData = (
  */
 export const countSwatchReferences = (doc: DocumentData, name: string): number => {
   let count = 0;
-  visitDocumentColorSlots(doc, (candidate) => {
-    if (candidate === name) count += 1;
-    return candidate;
-  }, undefined, true);
+  const placedSpotNames = new Set<string>();
+  visitDocumentColorSlots(
+    doc,
+    (candidate) => {
+      if (candidate === name) count += 1;
+      return candidate;
+    },
+    (image) => {
+      for (const info of image.placedSpotInks ?? []) {
+        if (typeof info.spotName === "string" && info.spotName !== "") {
+          placedSpotNames.add(normalizeSpotPlateKey(info.spotName));
+        }
+      }
+    },
+    true,
+    true,
+  );
+  if (doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, name)) {
+    const normalized = tryNormalizeSwatchEntry(doc.colors[name]);
+    if (
+      normalized?.kind === "base" &&
+      normalized.linkedExternal === true &&
+      (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
+        (normalized.spotName !== undefined &&
+          placedSpotNames.has(normalizeSpotPlateKey(normalized.spotName))))
+    ) {
+      count += 1;
+    }
+  }
   return count;
 };
 
@@ -1024,14 +1189,22 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
   if (!colors) return [];
   const used = new Set<string>();
   const placedSpotNames = new Set<string>();
-  visitDocumentColorSlots(doc, (name) => {
-    if (name !== "") used.add(name);
-    return name;
-  }, (image) => {
-    for (const info of image.placedSpotInks ?? []) {
-      if (typeof info.spotName === "string" && info.spotName !== "") placedSpotNames.add(info.spotName);
-    }
-  }, true);
+  visitDocumentColorSlots(
+    doc,
+    (name) => {
+      if (name !== "") used.add(name);
+      return name;
+    },
+    (image) => {
+      for (const info of image.placedSpotInks ?? []) {
+        if (typeof info.spotName === "string" && info.spotName !== "") {
+          placedSpotNames.add(normalizeSpotPlateKey(info.spotName));
+        }
+      }
+    },
+    true,
+    false,
+  );
 
   return Object.keys(colors).filter((name) => {
     if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
@@ -1044,7 +1217,9 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     if (
       normalized.kind === "base" &&
       normalized.linkedExternal === true &&
-      (placedSpotNames.has(name) || (normalized.spotName !== undefined && placedSpotNames.has(normalized.spotName)))
+      (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
+        (normalized.spotName !== undefined &&
+          placedSpotNames.has(normalizeSpotPlateKey(normalized.spotName))))
     ) {
       return false;
     }

@@ -1269,4 +1269,94 @@ describe("color-references prototype-key defense (WU-13-09)", () => {
       expect(Object.prototype.hasOwnProperty.call(normalized, key)).toBe(false);
     }
   });
+
+  it("P49 matrix B: enforces invalid target names, DAG self-cycle/dangling guards, tint flattening, deterministic merge, and NFC placedSpotInks", () => {
+    const baseSpot = (spotName: string) => ({
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName,
+    });
+    const doc = {
+      pages: [],
+      colors: {
+        SpotA: baseSpot("SpotA"),
+        SpotB: baseSpot("SpotB"),
+        TintA: { kind: "tint", parentName: "SpotA", tint: 50 },
+        TintB: { kind: "tint", parentName: "SpotB", tint: 50 },
+        MixM: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotA", type: "spot", tint: 60 },
+            { name: "Cyan", type: "process", tint: 20 },
+          ],
+        },
+      },
+    } as unknown as DocumentData;
+
+    // B-01: invalid target names rejected consistently
+    for (const bad of ["", "   ", " Bad ", "Bad\n", "\uD800", "default", "__proto__"]) {
+      expect(() => renameColorInDocumentData(doc, "SpotA", bad)).toThrow();
+      expect(() => replaceColorInDocumentData(doc, "SpotA", bad)).toThrow();
+      expect(() => mergeColorsInDocumentData(doc, ["SpotA"], bad)).toThrow();
+    }
+
+    // B-02 & B-03: self-cycle and dependent mixed-ink target rejected
+    expect(() => replaceColorInDocumentData(doc, "SpotA", "TintA")).toThrow();
+    expect(() => replaceColorInDocumentData(doc, "SpotA", "MixM")).toThrow();
+
+    // B-04: TintA(50% of SpotA) -> TintB(50% of SpotB) flattens to 25% of SpotB
+    const flattened = replaceColorInDocumentData(doc, "SpotA", "TintB");
+    expect(flattened.colors?.TintA).toEqual({ kind: "tint", parentName: "SpotB", tint: 25 });
+
+    // B-05: replacing parent with [None] removes dependent TintA
+    const toNone = replaceColorInDocumentData(doc, "SpotA", "[None]");
+    expect(toNone.colors?.TintA).toBeUndefined();
+
+    // B-06: merge order-independent base selection (SpotA chosen over TintA)
+    const m1 = mergeColorsInDocumentData(doc, ["TintA", "SpotA"], "NewTarget");
+    const m2 = mergeColorsInDocumentData(doc, ["SpotA", "TintA"], "NewTarget");
+    expect((m1.colors?.NewTarget as { kind: string }).kind).toBe("base");
+    expect(m1.colors?.NewTarget).toEqual(m2.colors?.NewTarget);
+
+    // B-07 & B-08: NFC placedSpotInks protected from unused cleanup; inkManager-only counted as unused
+    const nfcDoc = {
+      pages: [
+        {
+          id: "p1",
+          width: 210,
+          height: 297,
+          children: [
+            {
+              id: "f1",
+              type: "frame",
+              x: 0,
+              y: 0,
+              width: 50,
+              height: 50,
+              children: {
+                type: "image",
+                id: "img-nfc",
+                dpi: 300,
+                url: "x.pdf",
+                placedSpotInks: [{ spotName: "가".normalize("NFD") }],
+              },
+            },
+          ],
+        },
+      ],
+      colors: {
+        ExtKor: { ...baseSpot("가".normalize("NFC")), linkedExternal: true },
+        InkOnly: baseSpot("InkOnly"),
+      },
+      inkManager: {
+        inks: {
+          InkOnly: { solidity: 0.5 },
+        },
+      },
+    } as unknown as DocumentData;
+    expect(countSwatchReferences(nfcDoc, "ExtKor")).toBeGreaterThanOrEqual(1);
+    expect(findUnusedSwatches(nfcDoc)).toEqual(["InkOnly"]);
+  });
 });

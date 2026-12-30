@@ -760,13 +760,18 @@ export class ImageEngine {
     };
 
     const colorizeColor = data.colorizeColor;
+    const colorRegistry = resources?.colorRegistry;
     const colorizeColorSpec: PrintColorSpec | undefined =
-      colorizeColor !== undefined && colorizeColor !== "" && resources?.colorRegistry !== undefined
-        ? resources.colorRegistry.getPrintColorSpec(colorizeColor, {
+      colorizeColor !== undefined &&
+      colorizeColor !== "" &&
+      colorRegistry !== undefined &&
+      colorRegistry.ready !== false &&
+      typeof colorRegistry.getPrintColorSpec === "function"
+        ? colorRegistry.getPrintColorSpec(colorizeColor, {
             ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
             ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
             isTextOrLine: false,
-            ...(resources.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
+            ...(resources?.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
           })
         : undefined;
     const placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0

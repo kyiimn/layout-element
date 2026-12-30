@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  mergeCoupledTextColorLayer,
   resolveTextDecorationPaint,
   resolveTextOutlineOverprint,
   resolveTextOutlineOverprintActive,
   resolveTextRunPaint,
   resolveTextRunPaintColor,
 } from "./text-color-inheritance";
+import { resolveFootnoteEffectiveStylesFromBase, resolveNamedStyle } from "./style-resolver";
+import { resolveLineStyle } from "./line-geometry";
 
 describe("text run paint inheritance", () => {
   it("resolves inline, paragraph and inherited paint in priority order", () => {
@@ -120,5 +123,41 @@ describe("text run paint inheritance", () => {
         "underline",
       ),
     ).toEqual({ name: "FillTop", tint: 70, overprint: false });
+  });
+
+  it("P49 matrix C: mergeCoupledTextColorLayer deletes lower tint/overprint on color override and preserves when color omitted", () => {
+    const overridden = mergeCoupledTextColorLayer(
+      { color: "SpotA", colorTint: 40, colorOverprint: true, fontSize: 10 },
+      { color: "SpotB" },
+    );
+    expect(overridden).toEqual({ color: "SpotB", fontSize: 10 });
+    expect("colorTint" in overridden).toBe(false);
+    expect("colorOverprint" in overridden).toBe(false);
+
+    const tintOnly = mergeCoupledTextColorLayer(
+      { color: "SpotA", colorTint: 40, colorOverprint: true },
+      { colorTint: 70 },
+    );
+    expect(tintOnly).toEqual({ color: "SpotA", colorTint: 70, colorOverprint: true });
+
+    const fnStyles = resolveFootnoteEffectiveStylesFromBase(
+      { color: "SpotA", colorTint: 40, colorOverprint: true, fontSize: 9 } as never,
+      {} as never,
+      "ChildFn",
+      [
+        { name: "BaseFn", type: "paragraph", textStyle: { fontWeight: 700, color: "SpotA", colorTint: 30 } },
+        { name: "ChildFn", type: "paragraph", basedOn: "BaseFn", textStyle: { color: "SpotB" } },
+        { name: "CharOnly", type: "character", textStyle: { color: "Wrong" } },
+      ],
+    );
+    expect(fnStyles.textStyle.color).toBe("SpotB");
+    expect("colorTint" in fnStyles.textStyle).toBe(false);
+    expect("colorOverprint" in fnStyles.textStyle).toBe(false);
+    expect(fnStyles.textStyle.fontWeight).toBe(700);
+    expect(resolveNamedStyle("CharOnly", [{ name: "CharOnly", type: "character", textStyle: { color: "Wrong" } }], "paragraph")).toBeNull();
+
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: 120, strokeOverprint: true }),
+    ).toMatchObject({ strokeColor: "SpotA", strokeTint: 100, strokeOverprint: true });
   });
 });

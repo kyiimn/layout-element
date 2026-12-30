@@ -7,6 +7,7 @@ import type { ParagraphBlockStyle } from "../types/layout/text-frame.type";
 import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "../constants/defaults";
 import { resolveLineGap } from "./line-height";
 import { normalizeListLevel } from "./list-numbering";
+import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
 import { createLogger } from "../utils/logger";
 
 const namedStyleLogger = createLogger("named-style");
@@ -113,7 +114,7 @@ export const resolveNamedStyle = (
   const merged: ResolvedNamedStyle = { textStyle: {}, paragraphStyle: {} };
   for (let i = chain.length - 1; i >= 0; i -= 1) {
     const def = chain[i];
-    merged.textStyle = { ...merged.textStyle, ...definedFields(def.textStyle) };
+    merged.textStyle = mergeCoupledTextColorLayer(merged.textStyle, definedFields(def.textStyle));
     merged.paragraphStyle = { ...merged.paragraphStyle, ...definedFields(def.paragraphStyle) };
   }
   return merged;
@@ -145,7 +146,10 @@ export const foldNamedStyle = (
   if (!styleName) return inheritStyle;
   const named = resolveNamedStyle(styleName, styles);
   return named
-    ? { ...inheritStyle, ...named.paragraphStyle, ...named.textStyle }
+    ? mergeCoupledTextColorLayer(
+        { ...inheritStyle, ...named.paragraphStyle },
+        named.textStyle,
+      )
     : inheritStyle;
 };
 
@@ -213,7 +217,7 @@ export const resolveBlockTextStylePatch = (
     ? resolveNamedStyle(block.styleName, styles, "paragraph")?.textStyle
     : undefined;
   const localTs = definedFields(block.textStyle);
-  const merged = { ...definedFields(namedTs), ...localTs };
+  const merged = mergeCoupledTextColorLayer(definedFields(namedTs), localTs);
   return Object.keys(merged).length > 0 ? merged : undefined;
 };
 
@@ -241,7 +245,9 @@ export const resolveBlockBaseTextStyle = (
 ): TextStyle => {
   if (!blockStyleName) return frameEffectiveTs;
   const namedTs = resolveNamedStyle(blockStyleName, styles, "paragraph")?.textStyle;
-  return namedTs ? { ...frameEffectiveTs, ...definedFields(namedTs) } : frameEffectiveTs;
+  return namedTs
+    ? mergeCoupledTextColorLayer(frameEffectiveTs, definedFields(namedTs))
+    : frameEffectiveTs;
 };
 
 /**
@@ -258,11 +264,13 @@ export const resolveRunCharacterStyle = (
     ? resolveNamedStyle(characterStyleName, styles, "character")?.textStyle
     : undefined;
   if (!blockTextPatch && !charTextStyle) return textInlineStyle;
-  const merged: TextInlineStyle = {
-    ...(blockTextPatch && definedFields(blockTextPatch)),
-    ...(charTextStyle && definedFields(charTextStyle)),
-    ...(textInlineStyle && definedFields(textInlineStyle)),
-  };
+  const merged: TextInlineStyle = mergeCoupledTextColorLayer(
+    mergeCoupledTextColorLayer(
+      blockTextPatch ? definedFields(blockTextPatch) : {},
+      charTextStyle ? definedFields(charTextStyle) : undefined,
+    ),
+    textInlineStyle ? definedFields(textInlineStyle) : undefined,
+  );
   return Object.keys(merged).length > 0 ? merged : undefined;
 };
 
@@ -276,7 +284,9 @@ export const resolveRunBaseTextStyle = (
 ): TextStyle => {
   if (!characterStyleName) return blockEffectiveTs;
   const charTs = resolveNamedStyle(characterStyleName, styles, "character")?.textStyle;
-  return charTs ? { ...blockEffectiveTs, ...definedFields(charTs) } : blockEffectiveTs;
+  return charTs
+    ? mergeCoupledTextColorLayer(blockEffectiveTs, definedFields(charTs))
+    : blockEffectiveTs;
 };
 
 /**
@@ -518,16 +528,16 @@ export const resolveFootnoteEffectiveStylesFromBase = (
   namedStyles: readonly NamedStyleDefinition[] | undefined,
 ): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } => {
   const namedFnStyle = footnoteParagraphStyleName
-    ? namedStyles?.find((s) => s.name === footnoteParagraphStyleName)
+    ? resolveNamedStyle(footnoteParagraphStyleName, namedStyles, "paragraph")
     : undefined;
   return {
-    textStyle: {
-      ...baseTextStyle,
-      ...(namedFnStyle?.textStyle ?? {}),
-    },
+    textStyle: mergeCoupledTextColorLayer(
+      baseTextStyle,
+      definedFields(namedFnStyle?.textStyle),
+    ),
     paragraphStyle: {
       ...baseParagraphStyle,
-      ...(namedFnStyle?.paragraphStyle ?? {}),
+      ...definedFields(namedFnStyle?.paragraphStyle),
     },
   };
 };

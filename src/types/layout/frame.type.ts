@@ -124,6 +124,8 @@ export type FrameLineStyle = {
 export type ResolvedLineStyle = {
   strokeWidth: number;
   strokeColor: string;
+  strokeTint?: number;
+  strokeOverprint?: boolean;
   strokeStyle: LineStrokeStyle;
   lineCap: LineCap;
   startArrow: LineArrowhead;

@@ -398,6 +398,10 @@ export type ColorRegistryEngine = {
   init(colorSet: CMYKColorSet): void;
   /**
    * 색상 이름으로 CMYKColor를 반환한다.
+   *
+   * Lab 전용 별색(`colorModel === 'lab'`이고 `cmyk` 캐시 미지정)은 SC-D4(ICC 없는
+   * 간이 Lab→CMYK 폴백 금지) 원칙에 따라 `defaultColor`(K100)를 반환한다. 화면 렌더링은
+   * `getCSSColor()`, 인쇄 출력은 `getPrintColorSpec()`을 사용해야 한다.
    * @param name - CMYKColorSet에 등록된 키. 미등록 이름은 기본 색상.
    * @returns CMYKColor
    */

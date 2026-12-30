@@ -900,4 +900,58 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(Object.prototype.hasOwnProperty.call(inks, "prototype")).toBe(false);
     expect(inks.SpotA).toEqual({ solidity: 0.7 });
   });
+
+  it("P49 matrix D: avoids phantom empty inkManager drift and cleans mixed-ink on spot->process demotion", () => {
+    const base = targetDoc();
+    const source: DocumentData = {
+      ...base,
+      colors: undefined,
+      inkManager: {
+        inks: {
+          "[Paper]": { printingOrder: 1 },
+        },
+      },
+    };
+    const target: DocumentData = {
+      ...base,
+      colors: undefined,
+    };
+    const { document: synced, report } = synchronizeBookDocument(source, target, { colors: true });
+    expect(synced.inkManager).toBeUndefined();
+    expect(report.counts.added).toBe(0);
+    expect(report.counts.updated).toBe(0);
+
+    const demoteSource: DocumentData = {
+      ...sourceDoc(),
+      colors: {
+        SpotA: {
+          kind: "base",
+          colorType: "process",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 100, y: 100, k: 0 },
+        },
+      },
+    };
+    const demoteTarget: DocumentData = {
+      ...targetDoc(),
+      colors: {
+        SpotA: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 100, y: 100, k: 0 },
+          spotName: "SpotA",
+        },
+        MixOnlyA: {
+          kind: "mixed-ink",
+          components: [{ name: "SpotA", type: "spot", tint: 50 }],
+        },
+      },
+    };
+    const { document: demoted } = synchronizeBookDocument(demoteSource, demoteTarget, {
+      colors: true,
+    });
+    expect(demoted.colors?.SpotA).toMatchObject({ colorType: "process" });
+    expect(demoted.colors?.MixOnlyA).toBeUndefined();
+  });
 });
