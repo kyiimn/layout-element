@@ -1383,4 +1383,75 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     expect(engine.getCSSColor("CustomNone")).toBe("transparent");
     expect(engine.getPrintColorSpec("CustomNone")).toEqual({ kind: "none" });
   });
+
+  it("enforces MAX_DEVICEN_CHANNELS, clones getSwatch cache entries, guards init(null), and falls back invalid Lab spots to K100 (P44 / CORE-LE-01~04)", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    // CORE-LE-03: init(null) does not throw
+    engine.init(null as unknown as Record<string, never>);
+    expect(engine.get("[Black]")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+
+    // CORE-LE-01: 16 spot + 4 process = 20 channels -> { kind: "none" }
+    const spots: Record<string, unknown> = {};
+    const twentyComps: Array<{ name: string; type: "spot" | "process"; tint: number }> = [];
+    for (let i = 1; i <= 16; i += 1) {
+      const name = `S${i}`;
+      spots[name] = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 100, y: 0, k: 0 },
+        spotName: name,
+      };
+      twentyComps.push({ name, type: "spot", tint: 50 });
+    }
+    for (const p of ["Cyan", "Magenta", "Yellow", "Black"]) {
+      twentyComps.push({ name: p, type: "process", tint: 20 });
+    }
+    engine.init({
+      ...spots,
+      Mix20: { kind: "mixed-ink", components: twentyComps },
+      Mix16: { kind: "mixed-ink", components: twentyComps.slice(0, 16) },
+      InvalidLabSpot: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 53, a: 80, b: 67 },
+        spotName: "All",
+      },
+    } as unknown as Parameters<typeof engine.init>[0]);
+
+    expect(engine.getPrintColorSpec("Mix20")).toEqual({ kind: "none" });
+    const spec16 = engine.getPrintColorSpec("Mix16");
+    expect(spec16.kind).toBe("devicen");
+    if (spec16.kind === "devicen") {
+      expect(spec16.colorants).toHaveLength(16);
+    }
+
+    // CORE-LE-02: mutating getSwatch() return does not corrupt internal cache
+    const sw = engine.getSwatch("S1");
+    expect(sw?.kind).toBe("base");
+    if (sw?.kind === "base" && sw.cmyk) {
+      sw.cmyk.c = 123;
+    }
+    const swAgain = engine.getSwatch("S1");
+    if (swAgain?.kind === "base") {
+      expect(swAgain.cmyk?.c).toBe(0);
+    }
+    const mixSw = engine.getSwatch("Mix16");
+    if (mixSw?.kind === "mixed-ink") {
+      mixSw.components.push({ name: "S1", type: "spot", tint: 10 });
+    }
+    const mixAgain = engine.getSwatch("Mix16");
+    if (mixAgain?.kind === "mixed-ink") {
+      expect(mixAgain.components).toHaveLength(16);
+    }
+
+    // CORE-LE-04: invalid Lab-only spot ("All") falls back consistently to K100
+    expect(engine.getCSSColor("InvalidLabSpot")).toBe("#000000");
+    expect(engine.get("InvalidLabSpot")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    expect(engine.getPrintColorSpec("InvalidLabSpot")).toEqual({
+      kind: "process",
+      cmyk: { c: 0, m: 0, y: 0, k: 255 },
+    });
+  });
 });

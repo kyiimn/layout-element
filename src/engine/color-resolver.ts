@@ -867,7 +867,7 @@ export class ColorResolver {
    * @throws 없음
    */
   init(colorSet: CMYKColorSet): void {
-    this._colorSet = colorSet;
+    this._colorSet = isPlainObjectRecord(colorSet) ? colorSet : {};
     this._normalizedCache = new Map();
     this._defaultColor = { ...DEFAULT_COLOR_CMYK };
     this._ready = true;
@@ -941,13 +941,18 @@ export class ColorResolver {
       return { r: 255, g: 255, b: 255 };
     }
     if (swatch.colorModel === "lab" && hasValidLab(swatch.lab)) {
-      if (swatch.colorType !== "spot" && hasValidCmyk(swatch.cmyk)) {
-        return cmykToRgb(swatch.cmyk);
+      const isValidSpot =
+        swatch.colorType === "spot" &&
+        normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name)) !== null;
+      if (!isValidSpot) {
+        return hasValidCmyk(swatch.cmyk)
+          ? cmykToRgb(swatch.cmyk)
+          : cmykToRgb(this._defaultColor);
       }
       const rgb = labD50ToSrgb({ l: swatch.lab.l, a: swatch.lab.a, b: swatch.lab.b });
       return { r: rgb.r, g: rgb.g, b: rgb.b };
     }
-    return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : { r: 0, g: 0, b: 0 };
+    return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : cmykToRgb(this._defaultColor);
   }
 
   /**
@@ -1030,6 +1035,9 @@ export class ColorResolver {
           tint: addedTint,
         });
       }
+    }
+    if (ordered.length > MAX_DEVICEN_CHANNELS) {
+      return [];
     }
     return ordered;
   }
@@ -1421,7 +1429,7 @@ export class ColorResolver {
         addColorant({ name: comp.name, type: "process", tint });
       }
     }
-    if (colorants.length === 0) {
+    if (colorants.length === 0 || colorants.length > MAX_DEVICEN_CHANNELS) {
       return { kind: "none" };
     }
 
@@ -1508,7 +1516,23 @@ export class ColorResolver {
    */
   getSwatch(name: string): NormalizedColorSwatch | undefined {
     this._assertReadyName(name, "getSwatch");
-    return this._resolveEntry(name);
+    const entry = this._resolveEntry(name);
+    if (entry === undefined) return undefined;
+    if (entry.kind === "base") {
+      return {
+        ...entry,
+        ...(entry.cmyk !== undefined ? { cmyk: { ...entry.cmyk } } : {}),
+        ...(entry.lab !== undefined ? { lab: { ...entry.lab } } : {}),
+        ...(entry.bookRef !== undefined ? { bookRef: { ...entry.bookRef } } : {}),
+      };
+    }
+    if (entry.kind === "tint") {
+      return { ...entry };
+    }
+    return {
+      ...entry,
+      components: entry.components.map((comp) => ({ ...comp })),
+    };
   }
 
   /**
