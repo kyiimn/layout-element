@@ -40,6 +40,7 @@ import {
   isReservedSpotColorantName,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
+  normalizeSpotColorantName,
   normalizeSpotPlateKey,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
@@ -220,6 +221,7 @@ const visitTableCell = (
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
 ): void => {
+  if (!cell || typeof cell !== "object") return;
   if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
     const next = mapper(cell.backgroundColor);
     if (next !== cell.backgroundColor) cell.backgroundColor = next;
@@ -228,8 +230,10 @@ const visitTableCell = (
     const next = mapper(cell.diagonalColor);
     if (next !== cell.diagonalColor) cell.diagonalColor = next;
   }
-  if (cell.children) {
-    for (const child of cell.children) visitFrame(child, mapper, onImage);
+  if (Array.isArray(cell.children)) {
+    for (const child of cell.children) {
+      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+    }
   }
 };
 
@@ -243,26 +247,29 @@ const visitTableCell = (
  * @throws 없음
  */
 const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
-  if (table.borders) {
-    for (const row of table.borders.h ?? []) {
-      for (const face of row) {
-        if (typeof face.color === "string" && face.color !== "") {
-          const next = mapper(face.color);
-          if (next !== face.color) (face as { color: string }).color = next;
-        }
-      }
-    }
-    for (const row of table.borders.v ?? []) {
-      for (const face of row) {
-        if (typeof face.color === "string" && face.color !== "") {
-          const next = mapper(face.color);
-          if (next !== face.color) (face as { color: string }).color = next;
+  if (!table || typeof table !== "object") return;
+  if (table.borders && typeof table.borders === "object") {
+    for (const matrix of [table.borders.h, table.borders.v]) {
+      if (!Array.isArray(matrix)) continue;
+      for (const row of matrix) {
+        if (!Array.isArray(row)) continue;
+        for (const face of row) {
+          if (!face || typeof face !== "object") continue;
+          if (typeof face.color === "string" && face.color !== "") {
+            const next = mapper(face.color);
+            if (next !== face.color) (face as { color: string }).color = next;
+          }
         }
       }
     }
   }
-  for (const row of table.children ?? []) {
-    for (const cell of row.children ?? []) visitTableCell(cell, mapper, onImage);
+  if (Array.isArray(table.children)) {
+    for (const row of table.children) {
+      if (!row || typeof row !== "object" || !Array.isArray(row.children)) continue;
+      for (const cell of row.children) {
+        if (cell && typeof cell === "object") visitTableCell(cell, mapper, onImage);
+      }
+    }
   }
 };
 
@@ -276,6 +283,7 @@ const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: Imag
  * @throws 없음
  */
 const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  if (!frame || typeof frame !== "object") return;
   if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
     const next = mapper(frame.backgroundColor);
     if (next !== frame.backgroundColor) frame.backgroundColor = next;
@@ -291,9 +299,12 @@ const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: Imag
   const children = frame.children;
   if (!children) return;
   if (Array.isArray(children)) {
-    for (const child of children) visitFrame(child, mapper, onImage);
+    for (const child of children) {
+      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+    }
     return;
   }
+  if (typeof children !== "object") return;
   if (children.type === "text-frame") {
     visitTextFrame(children, mapper);
   } else if (children.type === "text") {
@@ -1100,6 +1111,26 @@ export const remapDocumentColorNamesInPlace = (
   visitDocumentColorSlots(doc, mapper);
 };
 
+const cleanupDependentsFixpoint = (
+  doc: DocumentData,
+  affectedMixed: ReadonlySet<string>,
+  targetName: string,
+): void => {
+  let currentAffected = new Set<string>(affectedMixed);
+  for (;;) {
+    const beforeKeys = doc.colors ? new Set(Object.keys(doc.colors)) : new Set<string>();
+    cleanupTintsAfterReplacement(doc, targetName);
+    cleanupMixedInksAfterReplacement(doc, currentAffected, targetName);
+    const afterKeys = doc.colors ? new Set(Object.keys(doc.colors)) : new Set<string>();
+    const removed = new Set<string>();
+    for (const k of beforeKeys) {
+      if (!afterKeys.has(k)) removed.add(k);
+    }
+    if (removed.size === 0) break;
+    currentAffected = collectAffectedMixedInkKeys(doc, removed);
+  }
+};
+
 export const renameColorInDocumentData = (
   doc: DocumentData,
   from: string,
@@ -1112,6 +1143,37 @@ export const renameColorInDocumentData = (
   }
   if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
+  }
+  if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, from)) {
+    const fromNorm = tryNormalizeSwatchEntry(doc.colors[from]);
+    const isCustomSpot =
+      fromNorm?.kind === "base" &&
+      fromNorm.colorType === "spot" &&
+      fromNorm.systemRole === undefined;
+    if (isCustomSpot) {
+      const rawFrom = doc.colors[from];
+      const isLinkedExternalWithoutSpotName =
+        isPlainObjectRecord(rawFrom) &&
+        "linkedExternal" in rawFrom &&
+        rawFrom.linkedExternal === true &&
+        (!("spotName" in rawFrom) || rawFrom.spotName === undefined || rawFrom.spotName === "");
+      if (!fromNorm.spotName && !isLinkedExternalWithoutSpotName && normalizeSpotColorantName(to) === null) {
+        throw new Error(`Invalid spot target swatch name "${to}"`);
+      }
+      const targetPlateKey = normalizeSpotPlateKey(to);
+      for (const [existingKey, existingRaw] of Object.entries(doc.colors)) {
+        if (existingKey === from || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
+        const existingNorm = tryNormalizeSwatchEntry(existingRaw);
+        if (
+          existingNorm?.kind === "base" &&
+          existingNorm.colorType === "spot" &&
+          existingNorm.systemRole === undefined &&
+          normalizeSpotPlateKey(existingKey) === targetPlateKey
+        ) {
+          throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
+        }
+      }
+    }
   }
   if (from === to) {
     const clone = structuredClone(doc);
@@ -1147,7 +1209,7 @@ export const renameColorInDocumentData = (
           return true;
         }
         const key = ink.type === "spot"
-          ? `spot:${normalizeSpotPlateKey(ink.name)}`
+          ? `spot:${resolveMixedSpotPlateKey(clone.colors, ink.name)}`
           : `${ink.type}:${ink.name}`;
         if (seenInkKeys.has(key)) return false;
         seenInkKeys.add(key);
@@ -1193,8 +1255,7 @@ export const replaceColorInDocumentData = (
     clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
   }
   visitDocumentColorSlots(clone, (name) => (name === from ? to : name));
-  cleanupTintsAfterReplacement(clone, to);
-  cleanupMixedInksAfterReplacement(clone, affectedMixed, to);
+  cleanupDependentsFixpoint(clone, affectedMixed, to);
   return clone;
 };
 
@@ -1270,7 +1331,19 @@ export const mergeColorsInDocumentData = (
         );
       }
       selectedSourceName = best.name;
-      targetEntry = original[best.name];
+      const picked = original[best.name];
+      if (
+        picked !== null &&
+        typeof picked === "object" &&
+        "kind" in picked &&
+        picked.kind === "base" &&
+        picked.linkedExternal === true &&
+        (picked.spotName === undefined || picked.spotName === "")
+      ) {
+        targetEntry = { ...picked, spotName: selectedSourceName };
+      } else {
+        targetEntry = picked;
+      }
     }
     const next: CMYKColorSet = {};
     for (const [key, value] of Object.entries(original)) {
@@ -1296,8 +1369,7 @@ export const mergeColorsInDocumentData = (
   }
 
   visitDocumentColorSlots(clone, (name) => (sourceSet.has(name) ? targetName : name));
-  cleanupTintsAfterReplacement(clone, targetName);
-  cleanupMixedInksAfterReplacement(clone, affectedMixed, targetName);
+  cleanupDependentsFixpoint(clone, affectedMixed, targetName);
   return clone;
 };
 

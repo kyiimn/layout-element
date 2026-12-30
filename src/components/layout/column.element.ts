@@ -12,7 +12,7 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
-import type { InheritStyle } from "@/types";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle } from "@/types";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -819,9 +819,10 @@ export class LayoutColumnElement extends HTMLElement {
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
-      if (outlineEm > 0 && outlinePaint.name !== '' && outlinePaint.name !== '[None]') {
+      if (outlineEm > 0 && outlinePaint.name !== SYSTEM_SWATCH_NONE) {
+        const outlineColorKey = outlinePaint.name !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
         const outlineCssColor = ColorRegistry.getInstance().getCSSColor(
-          outlinePaint.name,
+          outlineColorKey,
           outlinePaint.tint,
         );
         charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;

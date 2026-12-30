@@ -1017,6 +1017,14 @@ export class LayoutFrameElement extends HTMLElement {
    *
    * @throws 없음
    */
+  private _hasVisibleBorderColor(): boolean {
+    return (
+      Boolean(this.borderColor) &&
+      this.borderColor !== SYSTEM_SWATCH_NONE &&
+      (this._borderStyle as string) !== 'none'
+    );
+  }
+
   private _renderEllipseOverlay(): void {
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
@@ -1047,7 +1055,7 @@ export class LayoutFrameElement extends HTMLElement {
           this.borderLeftWidth,
           0,
         );
-    const hasBorder = !!this.borderColor && strokeMm > 0;
+    const hasBorder = this._hasVisibleBorderColor() && strokeMm > 0;
     const hasBackground = !!this._backgroundColor
       && this._backgroundColor !== '[None]'
       && colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) !== 'transparent';
@@ -1105,6 +1113,9 @@ export class LayoutFrameElement extends HTMLElement {
         colorRegistry.getCSSColor(this._backgroundColor!, this._backgroundTint) +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
+      if (isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint)) {
+        bg.setAttribute('data-overprint', 'true');
+      }
       svg.appendChild(bg);
     }
 
@@ -1124,6 +1135,9 @@ export class LayoutFrameElement extends HTMLElement {
           stroke.setAttribute('stroke-dasharray', `${3 * tpx} ${1.5 * tpx}`);
         } else if (style === 'dotted') {
           stroke.setAttribute('stroke-dasharray', `${tpx} ${tpx}`);
+        }
+        if (isVisibleColorOverprint(this.borderColor, this._borderOverprint)) {
+          stroke.setAttribute('data-overprint', 'true');
         }
         svg.appendChild(stroke);
       }
@@ -1376,7 +1390,7 @@ export class LayoutFrameElement extends HTMLElement {
       this._roundedBorderEl = null;
     }
 
-    if (this.borderColor) {
+    if (this._hasVisibleBorderColor() && this.borderColor) {
       this.setAttribute('border', '');
       const borderStyle: Partial<CSSStyleDeclaration> = {
         overflow: 'hidden',
@@ -1584,7 +1598,7 @@ export class LayoutFrameElement extends HTMLElement {
     // `border` 속성 유무가 placeholder 외곽선 CSS(:not([border]))의 입력이다.
     const hasAnyBorderWidth = this.borderTopWidth > 0 || this.borderRightWidth > 0
       || this.borderBottomWidth > 0 || this.borderLeftWidth > 0;
-    if (!this.borderColor || !hasAnyBorderWidth) {
+    if (!this._hasVisibleBorderColor() || !this.borderColor || !hasAnyBorderWidth) {
       this.removeAttribute('border');
       if (this._roundedBorderEl) {
         this._roundedBorderEl.remove();
@@ -1608,17 +1622,28 @@ export class LayoutFrameElement extends HTMLElement {
       borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
       borderLeftWidth: `${Math.ceil(this.borderLeftWidth * ppm)}px`,
     };
+    const roundedBorderOverprint = isVisibleColorOverprint(this.borderColor, this._borderOverprint);
 
     if (this._roundedBorderEl && this._roundedBorderEl.isConnected) {
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
         this._roundedBorderEl.style,
         overlayStyle,
       );
+      if (roundedBorderOverprint) {
+        this._roundedBorderEl.setAttribute('data-overprint', 'true');
+      } else {
+        this._roundedBorderEl.removeAttribute('data-overprint');
+      }
       return;
     }
     this._roundedBorderEl?.remove();
     const overlay = document.createElement('div');
     overlay.setAttribute('border', 'rounded');
+    if (roundedBorderOverprint) {
+      overlay.setAttribute('data-overprint', 'true');
+    } else {
+      overlay.removeAttribute('data-overprint');
+    }
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
       overlay.style,
       overlayStyle,

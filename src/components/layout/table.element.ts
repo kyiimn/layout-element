@@ -5,6 +5,7 @@ import {
   TableRowSizingMode,
   BorderFace,
   InheritStyle,
+  SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
 } from "@/types";
 import {
@@ -610,7 +611,8 @@ export class LayoutTableElement extends HTMLElement {
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
       if (seg.color === SYSTEM_SWATCH_NONE) continue;
-      const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
+      const resolvedSegColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;
+      const cssColor = colorRegistry.getCSSColor(resolvedSegColor, seg.tint);
       const widthPx = Math.ceil(seg.width * ppm);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;

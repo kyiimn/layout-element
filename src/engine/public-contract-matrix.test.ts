@@ -286,6 +286,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const colors: CMYKColorSet = {
         ...createDefaultSystemSwatches(),
         Spot1: makeSpot("Spot1"),
+        spot1: makeSpot("Spot1"),
         Spot1Alias: makeSpot("spot1"),
       };
       const mixed17: ColorSwatchEntry = {
@@ -312,7 +313,14 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
           kind: "mixed-ink",
           components: [
             { name: "Spot1", type: "spot", tint: 30 },
-            { name: "Spot1Alias", type: "spot", tint: 20 },
+            { name: "spot1", type: "spot", tint: 20 },
+          ],
+        },
+        MixSameSpotName: {
+          kind: "mixed-ink",
+          components: [
+            { name: "Spot1", type: "spot", tint: 50 },
+            { name: "Spot1Alias", type: "spot", tint: 50 },
           ],
         },
         MixBadProcess: {
@@ -329,7 +337,15 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolver.getPrintColorSpec("Mix17To16")).toEqual({ kind: "none" });
       expect(resolver.isSpot("MixSparse")).toBe(false);
       expect(resolver.isSpot("MixBadTint")).toBe(false);
+      // P52-T04 (C-01): duplicate normalized swatch keys rejected in both isSpot & PrintColorSpec
       expect(resolver.isSpot("MixDupPlate")).toBe(false);
+      expect(resolver.getPrintColorSpec("MixDupPlate")).toEqual({ kind: "none" });
+      // P52-T05 (C-01): distinct swatch keys sharing spotName subtractively merge (WU-14-20)
+      expect(resolver.isSpot("MixSameSpotName")).toBe(true);
+      expect(resolver.getPrintColorSpec("MixSameSpotName")).toMatchObject({
+        kind: "devicen",
+        colorants: [{ name: "Spot1", type: "spot", tint: 75 }],
+      });
       expect(resolver.isSpot("MixBadProcess")).toBe(false);
     });
 
@@ -703,6 +719,231 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const renamed = renameColorInDocumentData(doc, "SpotA", "SpotB");
       expect(renamed.mixedInkGroups![0]!.inks).toHaveLength(1);
       expect(renamed.mixedInkGroups![0]!.inks[0]!.name).toBe("SpotB");
+    });
+
+    it("P52-T01 (C-14): rejects '#' and control chars in isValidInkManagerKey while preserving Patch 38/41/42 slash swatch key contract", () => {
+      // Frozen packages/core cross-package-ssot-parity.test.ts (P38-T04 / Patch 41 & 42)
+      // requires swatch key 'Brand/Red' to remain allowed in isValidInkManagerKey.
+      expect(isValidInkManagerKey("Brand/Red")).toBe(true);
+      expect(isValidInkManagerKey("Spot#1")).toBe(false);
+      expect(isValidInkManagerKey("Spot\nA")).toBe(false);
+      expect(isValidInkManagerKey("SpotRed")).toBe(true);
+    });
+
+    it("P52-T02 (C-15, C-17): tolerates null/malformed table borders, rows, and frames", () => {
+      const doc = makeMinimalDoc({
+        pages: [
+          {
+            id: "p1",
+            width: 210,
+            height: 297,
+            children: [
+              null as unknown as NonNullable<NonNullable<DocumentData["pages"]>[number]["children"]>[number],
+              {
+                type: "frame",
+                id: "f1",
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                children: {
+                  type: "table",
+                  id: "t1",
+                  colWidths: [50],
+                  borders: { h: [null as never, [null as never]], v: [] },
+                  children: [null as never],
+                },
+              },
+            ],
+          } as unknown as NonNullable<DocumentData["pages"]>[number],
+        ],
+      });
+      expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
+      expect(() => renameColorInDocumentData(doc, "ProcessBlue", "ProcessBlue2")).not.toThrow();
+      expect(() => normalizeDocumentData(doc)).not.toThrow();
+    });
+
+    it("P52-T03 (C-17): normalizes -0 tints to +0 in normalizeDocumentData", () => {
+      const doc = makeMinimalDoc({
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "SpotA", colorTint: -0 },
+        pages: [
+          {
+            id: "p1",
+            width: 210,
+            height: 297,
+            children: [
+              {
+                type: "frame",
+                id: "f1",
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                backgroundColor: "SpotA",
+                backgroundTint: -0,
+              },
+            ],
+          } as unknown as NonNullable<DocumentData["pages"]>[number],
+        ],
+      });
+      const norm = normalizeDocumentData(doc);
+      expect(Object.is(norm.textStyle?.colorTint, +0)).toBe(true);
+      const frame = norm.pages![0]!.children![0] as { backgroundTint?: number };
+      expect(Object.is(frame.backgroundTint, +0)).toBe(true);
+    });
+
+    it("P52-T11 (C-03): fixpoint-cleans TintOfMixed when MixedOnlyA degenerates on replace/merge", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          MixedOnlyA: {
+            kind: "mixed-ink",
+            components: [
+              { name: "SpotA", type: "spot", tint: 50 },
+              { name: "Cyan", type: "process", tint: 20 },
+            ],
+          },
+          TintOfMixed: { kind: "tint", parentName: "MixedOnlyA", tint: 40 },
+        },
+      });
+      const replaced = replaceColorInDocumentData(doc, "SpotA", SYSTEM_SWATCH_PAPER);
+      expect(replaced.colors!.MixedOnlyA).toBeUndefined();
+      expect(replaced.colors!.TintOfMixed).toBeUndefined();
+
+      const merged = mergeColorsInDocumentData(doc, ["SpotA"], SYSTEM_SWATCH_PAPER);
+      expect(merged.colors!.MixedOnlyA).toBeUndefined();
+      expect(merged.colors!.TintOfMixed).toBeUndefined();
+    });
+
+    it("P52-T12 (C-04): removes target local Tint pointing to spot demoted to mixed-ink/tint while keeping process Tint", () => {
+      const makeTarget = () =>
+        makeMinimalDoc({
+          id: "tgt",
+          colors: {
+            ...createDefaultSystemSwatches(),
+            SpotA: makeSpot("SpotA"),
+            SpotB: makeSpot("SpotB"),
+            TintA: { kind: "tint", parentName: "SpotA", tint: 50 },
+          },
+          textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "TintA" },
+        });
+
+      const srcTint = makeMinimalDoc({
+        id: "src-tint",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotB: makeSpot("SpotB"),
+          SpotA: { kind: "tint", parentName: "SpotB", tint: 40 },
+        },
+      });
+      const { document: syncedTint } = synchronizeBookDocument(srcTint, makeTarget(), { colors: true });
+      expect(syncedTint.colors!.TintA).toBeUndefined();
+      expect(syncedTint.textStyle?.color).toBe(SYSTEM_SWATCH_BLACK);
+
+      const srcProcess = makeMinimalDoc({
+        id: "src-proc",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotB: makeSpot("SpotB"),
+          SpotA: makeProcess(0, 100, 100, 0),
+        },
+      });
+      const { document: syncedProc } = synchronizeBookDocument(srcProcess, makeTarget(), { colors: true });
+      expect(syncedProc.colors!.TintA).toBeDefined();
+    });
+  });
+
+  describe("M-10: Book-Sync <-> Normalize SSOT & Rename/Merge spot integrity", () => {
+    it("P52-T17 (C-05): rejects invalid PDF spot target names & plate collisions on rename while allowing process '/'", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotNoName: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+          SpotOther: makeSpot("Other"),
+          Proc: makeProcess(10, 20, 30, 0),
+        },
+      });
+      expect(() => renameColorInDocumentData(doc, "SpotNoName", "Bad/Name")).toThrow(Error);
+      expect(() => renameColorInDocumentData(doc, "SpotNoName", "spotother")).toThrow(Error);
+      expect(() => renameColorInDocumentData(doc, "Proc", "Red/Blue")).not.toThrow();
+    });
+
+    it("P52-T06 / P52-T18 (C-06): preserves linkedExternal spotName when merge creates a new target without mutating frozen input", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          ExtSpot: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 0, k: 0 },
+            linkedExternal: true,
+          },
+        },
+      });
+      Object.freeze(doc.colors!.ExtSpot);
+      const merged = mergeColorsInDocumentData(doc, ["ExtSpot"], "MergedSpot");
+      expect(merged.colors!.MergedSpot).toMatchObject({
+        kind: "base",
+        linkedExternal: true,
+        spotName: "ExtSpot",
+      });
+      expect((doc.colors!.ExtSpot as { spotName?: string }).spotName).toBeUndefined();
+    });
+
+    it("P52-T19 (C-07, C-08): aligns planInkManager & planMixedInkGroups validation with normalizeDocumentData", () => {
+      const source = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          ProcessBlue: makeProcess(255, 128, 0, 0),
+        },
+        inkManager: {
+          allSpotsToProcess: "yes" as unknown as boolean,
+          defaultOverprintMode: 9 as unknown as 0 | 1,
+          inks: {
+            SpotA: { aliasTo: "ExternalPlaced", solidity: 2 },
+            SpotToProc: { aliasTo: "ProcessBlue" },
+          },
+        },
+        mixedInkGroups: [
+          {
+            id: "bad-ramp",
+            name: "BadRamp",
+            inks: [{ name: "SpotA", type: "spot", initialPct: 80, repeat: 5, incrementPct: 10 }],
+          },
+        ],
+      });
+      const target = makeMinimalDoc({ id: "tgt", colors: source.colors });
+      const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+      expect(synced.mixedInkGroups).toBeUndefined();
+      expect(synced.inkManager?.allSpotsToProcess).toBeUndefined();
+      expect(synced.inkManager?.defaultOverprintMode).toBeUndefined();
+      expect(synced.inkManager?.inks?.SpotA?.solidity).toBe(1);
+      expect(synced.inkManager?.inks?.SpotA?.aliasTo).toBe("ExternalPlaced");
+      expect(synced.inkManager?.inks?.SpotToProc).toBeUndefined();
+
+      const drift = detectBookSyncDrift(
+        {
+          id: "b",
+          name: "b",
+          styleSourceDocumentId: "src",
+          documents: [
+            { id: "src", name: "s", path: "s" },
+            { id: "tgt", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src", source],
+          ["tgt", synced],
+        ]),
+        { colors: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
     });
   });
 });

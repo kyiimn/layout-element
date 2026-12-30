@@ -380,7 +380,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     // `effectiveTextStyle`(DEFAULT 채움)이 아니라 `model.inheritStyle`(fold, 미채움)을
     // 써서 미지정 필드의 기존 상속 의미를 보존한다.
     const foldedInherit = this._model?.inheritStyle ?? this._inheritStyle;
-    const hasOwnColor = typeof this.textStyle.color === 'string' && this.textStyle.color.length > 0;
+    const hasOwnColor = typeof this.textStyle.color === 'string' && this.textStyle.color.trim().length > 0;
     const color = hasOwnColor ? this.textStyle.color : foldedInherit.color;
     const colorTint = hasOwnColor
       ? this.textStyle.colorTint

@@ -8336,7 +8336,8 @@ export class TextFrameEngine {
     if (this._effectiveTsCache !== null && !this._effectiveTsDirty) {
       return this._effectiveTsCache;
     }
-    const merged = { ...DEFAULT_TEXT_STYLE, ...this._inheritStyle, ...this._textStyle };
+    const withInherit = mergeCoupledTextColorLayer(DEFAULT_TEXT_STYLE, this._inheritStyle);
+    const merged = mergeCoupledTextColorLayer(withInherit, this._textStyle) as TextStyle;
     // undefined 키 정리 — DEFAULT 값으로 폴백되도록 한다.
     for (const key of Object.keys(merged) as (keyof TextStyle)[]) {
       if (merged[key] === undefined) {

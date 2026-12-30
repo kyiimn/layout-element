@@ -38,6 +38,11 @@ import {
   remapDocumentColorNamesInPlace,
 } from "./color-references";
 import { isValidMixedInkSpotComponent } from "./color-resolver";
+import {
+  sanitizeInkManagerScalars,
+  sanitizeMixedInkGroupInks,
+  sanitizeSpotInkOverride,
+} from "./document-normalize";
 
 export type BookSyncDocumentReport = {
   documentId: string;
@@ -104,17 +109,6 @@ import {
 } from "./ink-alias";
 
 const clone = <T>(value: T): T => structuredClone(value);
-
-const omitUndefinedFields = (entry: unknown): SpotInkOverride => {
-  if (!isPlainObjectRecord(entry)) return {};
-  const cleaned: SpotInkOverride = {};
-  for (const [field, val] of Object.entries(entry)) {
-    if (val !== undefined) {
-      (cleaned as Record<string, unknown>)[field] = clone(val);
-    }
-  }
-  return cleaned;
-};
 
 const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
   if (cfg.inks !== undefined && Object.keys(cfg.inks).length === 0) {
@@ -370,16 +364,29 @@ const planColors = (
       if (FORBIDDEN_INK_KEYS.has(entryKey)) continue;
       const norm = tryNormalizeSwatchEntry(entry);
       if (!norm) continue;
-      if (norm.kind === "tint" && deletedMixedKeys.has(norm.parentName)) {
-        delete next[entryKey];
-        deletedMixedKeys.add(entryKey);
-        invalidatedKeys.add(entryKey);
-        changed = true;
-        if (!recordedUpdatedMixed.has(entryKey)) {
-          recordedUpdatedMixed.add(entryKey);
-          events.push({ category: "colors", kind: "updated", key: entryKey });
+      if (norm.kind === "tint") {
+        const parentEntry = Object.prototype.hasOwnProperty.call(next, norm.parentName)
+          ? next[norm.parentName]
+          : undefined;
+        const parentNorm = parentEntry !== undefined ? tryNormalizeSwatchEntry(parentEntry) : undefined;
+        const parentInvalidForTint =
+          deletedMixedKeys.has(norm.parentName) ||
+          (invalidatedKeys.has(norm.parentName) &&
+            (parentNorm === undefined ||
+              parentNorm.kind !== "base" ||
+              parentNorm.systemRole === "none" ||
+              parentNorm.systemRole === "paper"));
+        if (parentInvalidForTint) {
+          delete next[entryKey];
+          deletedMixedKeys.add(entryKey);
+          invalidatedKeys.add(entryKey);
+          changed = true;
+          if (!recordedUpdatedMixed.has(entryKey)) {
+            recordedUpdatedMixed.add(entryKey);
+            events.push({ category: "colors", kind: "updated", key: entryKey });
+          }
+          continue;
         }
-        continue;
       }
       if (norm.kind !== "mixed-ink") continue;
       const touchesInvalidated = norm.components.some(
@@ -503,21 +510,12 @@ const planMixedInkGroups = (
     const filtered: MixedInkGroupDef[] = [];
     for (const group of next) {
       const key = `mixedInkGroup:${group.id}`;
-      if (!Array.isArray(group.inks)) {
+      const validInks = sanitizeMixedInkGroupInks(group.inks, colors);
+      if (validInks === undefined) {
         recordDroppedGroup(group.id, key);
         continue;
       }
-      const validInks = group.inks.filter(
-        (ink) =>
-          isPlainObjectRecord(ink) &&
-          (ink.type === "process" ||
-            (ink.type === "spot" && isValidMixedInkSpotComponent(colors, ink.name))),
-      );
-      if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
-        recordDroppedGroup(group.id, key);
-        continue;
-      }
-      if (validInks.length !== group.inks.length) {
+      if (!areStructuredValuesEqual(group.inks, validInks)) {
         filtered.push({ ...group, inks: validInks });
         recordEvent("updated", key);
         mutated = true;
@@ -575,17 +573,15 @@ const planInkManager = (
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName)) continue;
-    if (!isPlainObjectRecord(rawValue)) continue;
-    const cleaned = omitUndefinedFields(rawValue);
-    if (Object.keys(cleaned).length > 0) mergedInks[inkName] = cleaned;
+    const cleaned = sanitizeSpotInkOverride(rawValue);
+    if (cleaned !== undefined) mergedInks[inkName] = cleaned;
   }
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(source.inks) ? source.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName)) continue;
-    if (!isPlainObjectRecord(rawValue)) continue;
-    const cleaned = omitUndefinedFields(rawValue);
-    if (Object.keys(cleaned).length === 0) continue;
+    const cleaned = sanitizeSpotInkOverride(rawValue);
+    if (cleaned === undefined) continue;
     const previous = Object.prototype.hasOwnProperty.call(mergedInks, inkName)
       ? mergedInks[inkName]
       : undefined;
@@ -603,17 +599,14 @@ const planInkManager = (
             changed = true;
             continue;
           }
-          // mergedInks 키 허용은 문서 colors에 정의되지 않은 외부 배치 별색
-          // (placedSpotInks)의 inkManager.inks 엔트리를 alias 대상으로 보존하기
-          // 위한 것이다. colors에 명시된 커스텀 process/tint/mixed-ink/손상
-          // 스와치와 시스템/PDF 예약명은 제거한다.
           const isExplicitlyDefinedInColors =
             definedColors !== undefined
             && Object.prototype.hasOwnProperty.call(definedColors, aliasTo);
-          const isAllowedExternalPlacedSpot =
-            !isExplicitlyDefinedInColors
-            && Object.prototype.hasOwnProperty.call(mergedInks, aliasTo);
-          if (!validColorNames.has(aliasTo) && !isAllowedExternalPlacedSpot) {
+          const isAllowedAlias =
+            PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
+            || !isExplicitlyDefinedInColors
+            || validColorNames.has(aliasTo);
+          if (!isAllowedAlias) {
             delete entry.aliasTo;
             changed = true;
           }
@@ -630,27 +623,11 @@ const planInkManager = (
   breakInkAliasCycles(mergedInks);
   pruneEmptyInkEntries(mergedInks);
   const hasInks = Object.keys(mergedInks).length > 0;
+  const targetScalars = target ? sanitizeInkManagerScalars(target) : {};
+  const sourceScalars = sanitizeInkManagerScalars(source);
   const merged: InkManagerConfig = {
-    ...(source.allSpotsToProcess !== undefined
-      ? { allSpotsToProcess: source.allSpotsToProcess }
-      : target?.allSpotsToProcess !== undefined
-        ? { allSpotsToProcess: target.allSpotsToProcess }
-        : {}),
-    ...(source.useStandardLabValues !== undefined
-      ? { useStandardLabValues: source.useStandardLabValues }
-      : target?.useStandardLabValues !== undefined
-        ? { useStandardLabValues: target.useStandardLabValues }
-        : {}),
-    ...(source.overprintBlack100 !== undefined
-      ? { overprintBlack100: source.overprintBlack100 }
-      : target?.overprintBlack100 !== undefined
-        ? { overprintBlack100: target.overprintBlack100 }
-        : {}),
-    ...(source.defaultOverprintMode !== undefined
-      ? { defaultOverprintMode: source.defaultOverprintMode }
-      : target?.defaultOverprintMode !== undefined
-        ? { defaultOverprintMode: target.defaultOverprintMode }
-        : {}),
+    ...targetScalars,
+    ...sourceScalars,
     ...(hasInks ? { inks: mergedInks } : {}),
   };
   const hasMergedFields = Object.keys(merged).length > 0;

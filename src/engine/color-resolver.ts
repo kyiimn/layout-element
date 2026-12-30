@@ -1498,11 +1498,7 @@ export class ColorResolver {
         name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
       });
     };
-    if (
-      !Array.isArray(swatch.components) ||
-      swatch.components.length === 0 ||
-      swatch.components.length > MAX_DEVICEN_CHANNELS
-    ) {
+    if (!this._validateMixedInkComponents(swatch.components)) {
       return { kind: "none" };
     }
     for (const comp of swatch.components) {
@@ -1599,15 +1595,19 @@ export class ColorResolver {
         normalizeSpotColorantName(effectiveSpotName) !== null
       );
     }
-    if (!Array.isArray(entry.components)) return false;
-    const componentCount = entry.components.length;
+    return this._validateMixedInkComponents(entry.components);
+  }
+
+  private _validateMixedInkComponents(components: unknown): boolean {
+    if (!Array.isArray(components)) return false;
+    const componentCount = components.length;
     if (componentCount < 1 || componentCount > MAX_DEVICEN_CHANNELS) return false;
     const seenNames = new Set<string>();
-    const seenSpotPlates = new Set<string>();
+    const seenSpotKeys = new Set<string>();
     let hasSpot = false;
     for (let i = 0; i < componentCount; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(entry.components, i)) return false;
-      const comp: unknown = entry.components[i];
+      if (!Object.prototype.hasOwnProperty.call(components, i)) return false;
+      const comp: unknown = components[i];
       if (!isPlainObjectRecord(comp)) return false;
       const compName = readOwnEnumerableProp(comp, "name");
       const compType = readOwnEnumerableProp(comp, "type");
@@ -1628,15 +1628,15 @@ export class ColorResolver {
         continue;
       }
       if (compType === "spot") {
+        const keyPlate = normalizeSpotPlateKey(compName);
+        if (seenSpotKeys.has(keyPlate)) return false;
+        seenSpotKeys.add(keyPlate);
         const resolved = this._resolveSpotBaseAndTint(compName);
         if (!resolved) return false;
         const normalizedSpotName = normalizeSpotColorantName(
           resolveEffectiveSpotName(resolved.base.spotName, resolved.baseName),
         );
         if (normalizedSpotName === null) return false;
-        const plateKey = normalizeSpotPlateKey(normalizedSpotName);
-        if (seenSpotPlates.has(plateKey)) return false;
-        seenSpotPlates.add(plateKey);
         hasSpot = true;
         continue;
       }

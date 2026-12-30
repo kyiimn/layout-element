@@ -237,6 +237,10 @@ const normalizeMasterFrameTree = (
   let changed = false;
   const result: FrameData[] = [];
   for (const frame of children) {
+    if (!frame || typeof frame !== "object") {
+      changed = true;
+      continue;
+    }
     if (frame._masterProjected === true) {
       changed = true;
       continue;
@@ -530,7 +534,7 @@ const cleanStyleColorDefaults = <T extends object>(
         continue;
       }
       delete ensure()[field];
-    } else if (normalized !== value) {
+    } else if (!Object.is(normalized, value)) {
       ensure()[field] = normalized;
     }
   }
@@ -556,7 +560,7 @@ const cleanParagraphBlocksColorDefaults = (
   if (!blocks?.length) return blocks;
   let changed = false;
   const next = blocks.map((block) => {
-    if (!block.textStyle) return block;
+    if (!block || typeof block !== "object" || !block.textStyle) return block;
     const cleaned = cleanStyleColorDefaults(block.textStyle);
     if (cleaned === block.textStyle) return block;
     changed = true;
@@ -582,7 +586,7 @@ const cleanInlineContentColorDefaults = (
   if (!Array.isArray(content)) return content;
   let changed = false;
   const next = content.map((item) => {
-    if (typeof item === "string" || item.textInlineStyle === undefined) return item;
+    if (!item || typeof item !== "object" || item.textInlineStyle === undefined) return item;
     const cleaned = cleanStyleColorDefaults(item.textInlineStyle) as TextInlineStyle | undefined;
     if (cleaned === item.textInlineStyle) return item;
     changed = true;
@@ -610,7 +614,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   if (columnRule) {
     const record = columnRule as unknown as Record<string, unknown>;
     const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
-    const changedTint = "tint" in record && nextTint !== record.tint;
+    const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
     const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
@@ -655,7 +659,7 @@ const cleanImageColorDefaults = (image: ImageData): ImageData => {
     if (normalized === undefined) {
       delete out.colorizeTint;
       changed = true;
-    } else if (normalized !== out.colorizeTint) {
+    } else if (!Object.is(normalized, out.colorizeTint)) {
       out.colorizeTint = normalized;
       changed = true;
     }
@@ -688,7 +692,7 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
     if (normalized === undefined) {
       delete out[field];
       changed = true;
-    } else if (normalized !== value) {
+    } else if (!Object.is(normalized, value)) {
       out[field] = normalized;
       changed = true;
     }
@@ -723,9 +727,10 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
   let borders = table.borders;
   if (table.borders) {
     const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
+      if (!face || typeof face !== "object") return face;
       const record = face as unknown as Record<string, unknown>;
       const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
-      const changedTint = "tint" in record && nextTint !== record.tint;
+      const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
       const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
       if (!changedTint && !changedOverprint) return face;
       const out = { ...record };
@@ -788,6 +793,7 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
  * @throws 없음
  */
 const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
+  if (!frame || typeof frame !== "object") return frame;
   const out: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>) };
   let changed = false;
   for (const field of ["backgroundTint", "borderTint"] as const) {
@@ -797,7 +803,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
     if (normalized === undefined) {
       delete out[field];
       changed = true;
-    } else if (normalized !== value) {
+    } else if (!Object.is(normalized, value)) {
       out[field] = normalized;
       changed = true;
     }
@@ -811,7 +817,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
   if (frame.lineStyle) {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
     const nextTint = "strokeTint" in ls ? normalizeOptionalTint(ls.strokeTint) : undefined;
-    const changedTint = "strokeTint" in ls && nextTint !== ls.strokeTint;
+    const changedTint = "strokeTint" in ls && !Object.is(nextTint, ls.strokeTint);
     const changedOverprint = "strokeOverprint" in ls && typeof ls.strokeOverprint !== "boolean";
     if (changedTint || changedOverprint) {
       const nextLs = { ...ls };
@@ -916,7 +922,7 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
     const nextTint = "tint" in r ? normalizeOptionalTint(r.tint) : undefined;
-    const changedTint = "tint" in r && nextTint !== r.tint;
+    const changedTint = "tint" in r && !Object.is(nextTint, r.tint);
     const changedOverprint = "overprint" in r && typeof r.overprint !== "boolean";
     if (!changedTint && !changedOverprint) continue;
     const nextRule = { ...r };
@@ -1087,64 +1093,127 @@ const normalizeMixedInkGroups = (
     ) {
       continue;
     }
-    const seenInkKeys = new Set<string>();
-    const seenResolvedSpotNames = new Set<string>();
-    const inks = candidate.inks.filter(
-      (ink): ink is MixedInkGroupDef["inks"][number] => {
-        if (
-          !isPlainObjectRecord(ink) ||
-          !isValidIdentifierString(ink.name) ||
-          (ink.type !== "process" && ink.type !== "spot") ||
-          (ink.type === "process" && !VALID_PROCESS_INK_NAMES.has(ink.name)) ||
-          (ink.type === "spot" && SYSTEM_SWATCH_NAMES.has(ink.name)) ||
-          typeof ink.initialPct !== "number" ||
-          !Number.isFinite(ink.initialPct) || ink.initialPct < 0 || ink.initialPct > 100 ||
-          typeof ink.repeat !== "number" ||
-          !Number.isInteger(ink.repeat) || ink.repeat < 0 || ink.repeat > 100 ||
-          typeof ink.incrementPct !== "number" ||
-          !Number.isFinite(ink.incrementPct) || ink.incrementPct < 0 || ink.incrementPct > 100 ||
-          ink.initialPct + ink.repeat * ink.incrementPct > 100 + MIXED_INK_RAMP_EPSILON
-        ) {
-          return false;
-        }
-        if (seenInkKeys.has(ink.name)) return false;
-        if (ink.type === "spot") {
-          if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
-          const target = colors[ink.name];
-          const rawSpotName =
-            target && typeof target === "object" && "kind" in target && target.kind === "base" && typeof target.spotName === "string"
-              ? target.spotName
-              : ink.name;
-          const resolvedName = normalizeSpotPlateKey(rawSpotName);
-          if (seenResolvedSpotNames.has(resolvedName)) return false;
-          seenResolvedSpotNames.add(resolvedName);
-        }
-        seenInkKeys.add(ink.name);
-        return true;
-      },
-    );
-    if (inks.length === 0) continue;
-    if (!inks.some((ink) => ink.type === "spot")) continue;
-    let totalCombinations = 1;
-    let combinationsExceeded = false;
-    for (const ink of inks) {
-      const factor = ink.repeat + 1;
-      if (totalCombinations > Math.floor(MAX_MIXED_INK_GROUP_COMBINATIONS / factor)) {
-        combinationsExceeded = true;
-        break;
-      }
-      totalCombinations *= factor;
-    }
-    if (combinationsExceeded) continue;
+    const inks = sanitizeMixedInkGroupInks(candidate.inks, colors);
+    if (inks === undefined) continue;
     seenIds.add(candidate.id);
     result.push({
       id: candidate.id,
       name: candidate.name,
-      inks: inks.map((ink) => ({ ...ink })),
+      inks,
     });
   }
   return result.length > 0 ? result : undefined;
 };
+
+/**
+ * Mixed Ink Group의 `inks` 배열을 SSOT 규칙(프로세스 4종·중복 색판·ramp·4096 상한)으로 검증한다.
+ */
+export const sanitizeMixedInkGroupInks = (
+  rawInks: unknown,
+  colors: CMYKColorSet | undefined,
+): MixedInkGroupDef["inks"] | undefined => {
+  if (!Array.isArray(rawInks) || rawInks.length > MAX_DEVICEN_CHANNELS) return undefined;
+  const seenInkKeys = new Set<string>();
+  const seenResolvedSpotNames = new Set<string>();
+  const inks = rawInks.filter(
+    (ink): ink is MixedInkGroupDef["inks"][number] => {
+      if (
+        !isPlainObjectRecord(ink) ||
+        !isValidIdentifierString(ink.name) ||
+        (ink.type !== "process" && ink.type !== "spot") ||
+        (ink.type === "process" && !VALID_PROCESS_INK_NAMES.has(ink.name)) ||
+        (ink.type === "spot" && SYSTEM_SWATCH_NAMES.has(ink.name)) ||
+        typeof ink.initialPct !== "number" ||
+        !Number.isFinite(ink.initialPct) || ink.initialPct < 0 || ink.initialPct > 100 ||
+        typeof ink.repeat !== "number" ||
+        !Number.isInteger(ink.repeat) || ink.repeat < 0 || ink.repeat > 100 ||
+        typeof ink.incrementPct !== "number" ||
+        !Number.isFinite(ink.incrementPct) || ink.incrementPct < 0 || ink.incrementPct > 100 ||
+        ink.initialPct + ink.repeat * ink.incrementPct > 100 + MIXED_INK_RAMP_EPSILON
+      ) {
+        return false;
+      }
+      if (seenInkKeys.has(ink.name)) return false;
+      if (ink.type === "spot") {
+        if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
+        const target = colors![ink.name];
+        const rawSpotName =
+          target && typeof target === "object" && "kind" in target && target.kind === "base" && typeof target.spotName === "string"
+            ? target.spotName
+            : ink.name;
+        const resolvedName = normalizeSpotPlateKey(rawSpotName);
+        if (seenResolvedSpotNames.has(resolvedName)) return false;
+        seenResolvedSpotNames.add(resolvedName);
+      }
+      seenInkKeys.add(ink.name);
+      return true;
+    },
+  );
+  if (inks.length === 0) return undefined;
+  if (!inks.some((ink) => ink.type === "spot")) return undefined;
+  let totalCombinations = 1;
+  for (const ink of inks) {
+    const factor = ink.repeat + 1;
+    if (totalCombinations > Math.floor(MAX_MIXED_INK_GROUP_COMBINATIONS / factor)) {
+      return undefined;
+    }
+    totalCombinations *= factor;
+  }
+  return inks.map((ink) => ({ ...ink }));
+};
+
+const VALID_INK_TYPES = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
+
+/**
+ * `inkManager.inks[key]` 단일 오버라이드 엔트리를 SSOT 규칙으로 정규화한다.
+ */
+export const sanitizeSpotInkOverride = (
+  rawValue: unknown,
+): import("@/types").SpotInkOverride | undefined => {
+  if (!isPlainObjectRecord(rawValue)) return undefined;
+  const value = rawValue as Partial<import("@/types").SpotInkOverride>;
+  const aliasTo =
+    typeof value.aliasTo === "string" && value.aliasTo.length > 0
+      ? value.aliasTo
+      : undefined;
+  const printingOrder =
+    typeof value.printingOrder === "number"
+    && Number.isFinite(value.printingOrder)
+    && Number.isInteger(value.printingOrder)
+    && value.printingOrder >= 1
+      ? value.printingOrder
+      : undefined;
+  const inkType =
+    typeof value.inkType === "string" && VALID_INK_TYPES.has(value.inkType)
+      ? value.inkType as import("@/types").InkType
+      : undefined;
+  const solidity =
+    typeof value.solidity === "number" && Number.isFinite(value.solidity)
+      ? Math.max(0, Math.min(1, value.solidity))
+      : undefined;
+  const override: import("@/types").SpotInkOverride = {
+    ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
+    ...(aliasTo !== undefined && { aliasTo }),
+    ...(printingOrder !== undefined && { printingOrder }),
+    ...(inkType !== undefined && { inkType }),
+    ...(solidity !== undefined && { solidity }),
+  };
+  return Object.keys(override).length > 0 ? override : undefined;
+};
+
+/**
+ * `InkManagerConfig`의 스칼라 필드만 SSOT 규칙으로 추출한다.
+ */
+export const sanitizeInkManagerScalars = (
+  raw: Partial<InkManagerConfig>,
+): Omit<InkManagerConfig, "inks"> => ({
+  ...(typeof raw.allSpotsToProcess === "boolean" && { allSpotsToProcess: raw.allSpotsToProcess }),
+  ...(typeof raw.useStandardLabValues === "boolean" && { useStandardLabValues: raw.useStandardLabValues }),
+  ...(typeof raw.overprintBlack100 === "boolean" && { overprintBlack100: raw.overprintBlack100 }),
+  ...((raw.defaultOverprintMode === 0 || raw.defaultOverprintMode === 1) && {
+    defaultOverprintMode: raw.defaultOverprintMode,
+  }),
+});
 
 /**
  * InkManagerConfig를 omit-when-undefined 규약으로 정규화한다.
@@ -1156,26 +1225,18 @@ const normalizeMixedInkGroups = (
 const normalizeInkManager = (raw: unknown, colors?: CMYKColorSet): InkManagerConfig | undefined => {
   if (!isPlainObjectRecord(raw)) return undefined;
   const candidate = raw as Partial<InkManagerConfig>;
-  const validInkTypes = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
-  const out: InkManagerConfig = {
-    ...(typeof candidate.allSpotsToProcess === "boolean" && { allSpotsToProcess: candidate.allSpotsToProcess }),
-    ...(typeof candidate.useStandardLabValues === "boolean" && { useStandardLabValues: candidate.useStandardLabValues }),
-    ...(typeof candidate.overprintBlack100 === "boolean" && { overprintBlack100: candidate.overprintBlack100 }),
-    ...((candidate.defaultOverprintMode === 0 || candidate.defaultOverprintMode === 1) && {
-      defaultOverprintMode: candidate.defaultOverprintMode,
-    }),
-  };
+  const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
   if (isPlainObjectRecord(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
       if (!isValidInkManagerKey(key)) continue;
-      if (!isPlainObjectRecord(rawValue)) continue;
-      const value = rawValue as Partial<import("@/types").SpotInkOverride>;
+      const sanitized = sanitizeSpotInkOverride(rawValue);
+      if (sanitized === undefined) continue;
       const rawAliasTo =
-        typeof value.aliasTo === "string"
-        && isValidInkAliasTargetName(value.aliasTo)
-        && !isSameInkPlate(key, value.aliasTo)
-          ? value.aliasTo
+        typeof sanitized.aliasTo === "string"
+        && isValidInkAliasTargetName(sanitized.aliasTo)
+        && !isSameInkPlate(key, sanitized.aliasTo)
+          ? sanitized.aliasTo
           : undefined;
       const aliasTo =
         rawAliasTo !== undefined
@@ -1187,27 +1248,10 @@ const normalizeInkManager = (raw: unknown, colors?: CMYKColorSet): InkManagerCon
         )
           ? rawAliasTo
           : undefined;
-      const printingOrder =
-        typeof value.printingOrder === "number"
-        && Number.isFinite(value.printingOrder)
-        && Number.isInteger(value.printingOrder)
-        && value.printingOrder >= 1
-          ? value.printingOrder
-          : undefined;
-      const inkType =
-        typeof value.inkType === "string" && validInkTypes.has(value.inkType)
-          ? value.inkType as import("@/types").InkType
-          : undefined;
-      const solidity =
-        typeof value.solidity === "number" && Number.isFinite(value.solidity)
-          ? Math.max(0, Math.min(1, value.solidity))
-          : undefined;
+      const { aliasTo: _ignoredAlias, ...rest } = sanitized;
       const override: import("@/types").SpotInkOverride = {
-        ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
+        ...rest,
         ...(aliasTo !== undefined && { aliasTo }),
-        ...(printingOrder !== undefined && { printingOrder }),
-        ...(inkType !== undefined && { inkType }),
-        ...(solidity !== undefined && { solidity }),
       };
       if (Object.keys(override).length > 0) inks[key] = override;
     }

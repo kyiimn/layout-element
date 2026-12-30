@@ -276,6 +276,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonals(): Array<'tl-br' | 'tr-bl'> | undefined { return this._diagonals; }
   set diagonals(value: Array<'tl-br' | 'tr-bl'> | undefined) {
     this._diagonals = value;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) {
       this._renderDiagonals();
       this._renderPlaceholderBorder();
@@ -308,6 +309,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonalColor(): string | undefined { return this._diagonalColor; }
   set diagonalColor(value: string | undefined) {
     this._diagonalColor = value;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
 

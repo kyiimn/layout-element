@@ -18,7 +18,7 @@ import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import { DEFAULT_COLOR_CMYK } from "./color-resolver";
 import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
-import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
+import { SYSTEM_SWATCH_BLACK, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { PageEngine } from "./page-engine";
@@ -1012,8 +1012,8 @@ export class TableEngine {
       );
       for (const seg of segments) {
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
-        const segColor = firstNonEmptyColorName(seg.color);
-        const edgeColorSpec = colorRegistry && segColor !== undefined
+        const segColor = firstNonEmptyColorName(seg.color) ?? SYSTEM_SWATCH_BLACK;
+        const edgeColorSpec = colorRegistry
           ? colorRegistry.getPrintColorSpec(segColor, {
               ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
               ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
@@ -1027,7 +1027,7 @@ export class TableEngine {
           y: segOrigin.y,
           length: seg.length,
           width: seg.width,
-          color: colorRegistry && segColor !== undefined ? colorRegistry.get(segColor) : { ...DEFAULT_COLOR_CMYK },
+          color: colorRegistry ? colorRegistry.get(segColor) : { ...DEFAULT_COLOR_CMYK },
           ...(edgeColorSpec !== undefined ? { colorSpec: edgeColorSpec } : {}),
           style: seg.style,
           lineIndex: seg.lineIndex,

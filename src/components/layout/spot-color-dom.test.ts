@@ -846,4 +846,129 @@ describe("spot color DOM component regressions", () => {
     frame.layout();
     expect(frame.getAttribute("data-overprint")).toBe("true");
   });
+
+  it("P52-T09 (C-18): treats whitespace-only textStyle.color as inherited in text-frame host", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as HTMLElement & {
+      model: { inheritStyle: Record<string, unknown>; textStyle: Record<string, unknown> };
+      layout(): void;
+    };
+    tf.model.textStyle = { color: "   ", colorOverprint: true };
+    tf.model.inheritStyle = { ...tf.model.inheritStyle, color: "[None]", colorOverprint: true };
+    tf.layout();
+    expect(tf.getAttribute("data-overprint")).toBeNull();
+    docEl.remove();
+  });
+
+  it("P52-T13 / P52-T14 (C-10, C-11): guards ellipse/rounded/rect borders on borderStyle !== 'none' & [None] and syncs data-overprint", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame element missing");
+    frame.backgroundColor = "SpotA";
+    frame.backgroundOverprint = true;
+    frame.borderColor = "[None]";
+    frame.borderOverprint = true;
+    frame.borderTopWidth = 1;
+    frame.shape = "ellipse";
+    frame.layout();
+    expect(frame.hasAttribute("border")).toBe(false);
+    const ellipses = frame.shadowRoot?.querySelectorAll("svg[data-ellipse-overlay] ellipse") ?? [];
+    // bg ellipse (data-overprint="true") + placeholder dashed ellipse (#aaaaaa); no [None] border ellipse
+    expect(ellipses.length).toBe(2);
+    expect(ellipses[0]?.getAttribute("data-overprint")).toBe("true");
+    expect(ellipses[1]?.getAttribute("stroke")).toBe("#aaaaaa");
+
+    frame.borderColor = "SpotB";
+    frame.borderOverprint = true;
+    frame.borderStyle = "solid";
+    frame.layout();
+    const ellipsesWithBorder = frame.shadowRoot?.querySelectorAll("svg[data-ellipse-overlay] ellipse") ?? [];
+    expect(ellipsesWithBorder.length).toBe(2);
+    expect(ellipsesWithBorder[1]?.getAttribute("data-overprint")).toBe("true");
+
+    frame.shape = "rect";
+    frame.borderRadius = 4;
+    frame.layout();
+    const rounded = frame.shadowRoot?.querySelector('div[border="rounded"]');
+    expect(rounded?.getAttribute("data-overprint")).toBe("true");
+
+    frame.borderOverprint = false;
+    frame.layout();
+    expect(rounded?.hasAttribute("data-overprint")).toBe(false);
+    docEl.remove();
+  });
+
+  it("P52-T16 (C-13): syncs td host data-overprint immediately when diagonals or diagonalColor change", async () => {
+    const docEl = await mountDocument();
+    const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
+    if (!td) throw new Error("td element missing");
+    td.backgroundOverprint = undefined;
+    td.diagonals = ["tl-br"];
+    td.diagonalColor = "SpotA";
+    td.diagonalOverprint = true;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+
+    td.diagonals = [];
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    td.diagonals = ["tl-br"];
+    expect(td.getAttribute("data-overprint")).toBe("true");
+
+    td.diagonalColor = "[None]";
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+    docEl.remove();
+  });
+
+  it("P52-T07 (C-02): TextFrameEngine.effectiveTextStyle resets coupled tint/overprint on color override", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as unknown as {
+      engine: {
+        inheritStyle: Record<string, unknown>;
+        textStyle: Record<string, unknown>;
+        effectiveTextStyle: Record<string, unknown>;
+        getEffectiveStyleAt: (offset: number) => Record<string, unknown>;
+      };
+    };
+    tf.engine.inheritStyle = { color: "SpotA", colorTint: 40, colorOverprint: true };
+    tf.engine.textStyle = { color: "SpotB" };
+    expect(tf.engine.effectiveTextStyle.color).toBe("SpotB");
+    expect(tf.engine.effectiveTextStyle.colorTint).toBeUndefined();
+    expect(tf.engine.effectiveTextStyle.colorOverprint).toBeUndefined();
+    const at0 = tf.engine.getEffectiveStyleAt(0);
+    expect(at0.color).toBe("SpotB");
+    expect(at0.colorTint).toBeUndefined();
+    expect(at0.colorOverprint).toBeUndefined();
+    docEl.remove();
+  });
+
+  it("P52-T08 (C-09): column _applyInlineOverrides resolves empty outlineColor to [Black] matching Canvas", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      "[Black]": {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        systemRole: "black",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      },
+    });
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column element missing");
+    const span = document.createElement("span");
+    column._applyInlineOverrides(span, { outline: 0.1, outlineColorTint: 80 });
+    const expected = document.createElement("span");
+    expected.style.webkitTextStroke = `0.4mm ${ColorRegistry.getInstance().getCSSColor("[Black]", 80)}`;
+    expect(span.style.webkitTextStroke).toBe(expected.style.webkitTextStroke);
+    docEl.remove();
+  });
 });

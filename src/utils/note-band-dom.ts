@@ -1,6 +1,6 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
-import { SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
 import { isVisibleColorOverprint, resolveCssColorName } from "@/utils";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
@@ -188,8 +188,9 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             "outline",
             fallbackInheritStyle,
           );
-          if (outlinePaint.name !== "" && outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-            span.style.webkitTextStroke = `${ol * fs}mm ${resolveCssColorName(outlinePaint.name, outlinePaint.tint)}`;
+          if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
+            const outlineColorKey = outlinePaint.name !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+            span.style.webkitTextStroke = `${ol * fs}mm ${resolveCssColorName(outlineColorKey, outlinePaint.tint)}`;
             outlineOverprint = outlinePaint.overprint === true;
           }
         }

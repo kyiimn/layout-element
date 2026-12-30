@@ -19,7 +19,8 @@
 export const clampTintPercent = (tint: number | undefined | null): number => {
   if (tint === undefined || tint === null) return 100;
   if (!Number.isFinite(tint)) return 0;
-  return Math.max(0, Math.min(100, tint));
+  const clamped = Math.max(0, Math.min(100, tint));
+  return clamped === 0 ? 0 : clamped;
 };
 
 /**
@@ -32,7 +33,8 @@ export const clampTintPercent = (tint: number | undefined | null): number => {
 export const clampUnitTint = (tint: number | undefined | null): number => {
   if (tint === undefined || tint === null) return 1;
   if (!Number.isFinite(tint)) return 0;
-  return Math.max(0, Math.min(1, tint));
+  const clamped = Math.max(0, Math.min(1, tint));
+  return clamped === 0 ? 0 : clamped;
 };
 
 
