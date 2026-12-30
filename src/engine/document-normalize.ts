@@ -47,16 +47,22 @@ import {
   isPlainObjectRecord,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
-  normalizeSpotColorantName,
   normalizeSpotPlateKey,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
-import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
+import {
+  breakInkAliasCycles,
+  FORBIDDEN_INK_KEYS,
+  isSameInkPlate,
+  isValidInkAliasTargetName,
+  isValidInkManagerKey,
+} from "./ink-alias";
+
+export { FORBIDDEN_INK_KEYS };
 
 const logger = createLogger("DocumentNormalize");
 
 const MAX_AREA_PERCENT_UNLIMITED = 100;
-export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
  * 명명 스타일 레지스트리 입력을 정규화한다 (omit-when-empty + name 중복 치유).
@@ -1147,19 +1153,13 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
   if (isPlainObjectRecord(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
-      if (FORBIDDEN_INK_KEYS.has(key)) continue;
-      if (key.trim() === "" || key !== key.trim() || key === "default") continue;
+      if (!isValidInkManagerKey(key)) continue;
       if (!isPlainObjectRecord(rawValue)) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =
         typeof value.aliasTo === "string"
-        && value.aliasTo === value.aliasTo.trim()
-        && value.aliasTo !== ""
-        && value.aliasTo !== key
-        && value.aliasTo !== "default"
-        && !INVALID_ALIAS_TARGETS.has(value.aliasTo)
-        && !FORBIDDEN_INK_KEYS.has(value.aliasTo)
-        && (VALID_PROCESS_INK_NAMES.has(value.aliasTo) || normalizeSpotColorantName(value.aliasTo) !== null)
+        && isValidInkAliasTargetName(value.aliasTo)
+        && !isSameInkPlate(key, value.aliasTo)
           ? value.aliasTo
           : undefined;
       const printingOrder =

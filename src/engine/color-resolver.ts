@@ -1518,6 +1518,7 @@ export class ColorResolver {
    * @throws 없음
    */
   has(name: string): boolean {
+    if (name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) return false;
     return Object.prototype.hasOwnProperty.call(this._colorSet, name) || SYSTEM_SWATCH_NAMES.has(name);
   }
 
@@ -1528,7 +1529,9 @@ export class ColorResolver {
    * @throws 없음
    */
   keys(): string[] {
-    return Object.keys(this._colorSet);
+    return Object.keys(this._colorSet).filter(
+      (key) => key !== "default" && !FORBIDDEN_SWATCH_KEYS.has(key),
+    );
   }
 
   /**

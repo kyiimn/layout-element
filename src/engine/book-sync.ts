@@ -28,7 +28,6 @@ import type {
   TocStyleDefinition,
 } from "../types";
 import { PDF_PROCESS_COLORANT_NAMES, SYSTEM_SWATCH_NAMES } from "../types";
-import { FORBIDDEN_INK_KEYS } from "./document-normalize";
 
 export type BookSyncDocumentReport = {
   documentId: string;
@@ -80,12 +79,23 @@ export type BookSyncDriftResult = {
 };
 
 import { areStructuredValuesEqual } from "./style-resolver";
-import { normalizeSwatchEntry } from "./color-resolver";
-import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
+import {
+  isPlainObjectRecord,
+  tryNormalizeSwatchEntry,
+} from "./color-resolver";
+import {
+  breakInkAliasCycles,
+  FORBIDDEN_INK_KEYS,
+  INVALID_ALIAS_TARGETS,
+  isSameInkPlate,
+  isValidInkAliasTargetName,
+  isValidInkManagerKey,
+} from "./ink-alias";
 
 const clone = <T>(value: T): T => structuredClone(value);
 
-const omitUndefinedFields = (entry: SpotInkOverride): SpotInkOverride => {
+const omitUndefinedFields = (entry: unknown): SpotInkOverride => {
+  if (!isPlainObjectRecord(entry)) return {};
   const cleaned: SpotInkOverride = {};
   for (const [field, val] of Object.entries(entry)) {
     if (val !== undefined) {
@@ -270,12 +280,18 @@ const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
     }
     const entry = colors[name];
     if (entry === undefined) return;
-    const normalized = normalizeSwatchEntry(entry);
+    const normalized = tryNormalizeSwatchEntry(entry);
+    if (normalized === undefined) {
+      state.set(name, 2);
+      return;
+    }
     const parents: string[] =
       normalized.kind === "tint"
-        ? [normalized.parentName]
-        : normalized.kind === "mixed-ink"
-          ? normalized.components.filter((comp) => comp.type === "spot").map((comp) => comp.name)
+        ? (typeof normalized.parentName === "string" ? [normalized.parentName] : [])
+        : normalized.kind === "mixed-ink" && Array.isArray(normalized.components)
+          ? normalized.components
+              .filter((comp) => isPlainObjectRecord(comp) && comp.type === "spot" && typeof comp.name === "string")
+              .map((comp) => comp.name)
           : [];
     state.set(name, 1);
     for (const parent of parents) {
@@ -359,10 +375,13 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
     ...Object.entries(colors ?? {})
-      .filter(([name, value]) =>
-        !INVALID_ALIAS_TARGETS.has(name)
-        && value !== undefined
-        && normalizeSwatchEntry(value).kind === "base")
+      .filter(([name, value]) => {
+        if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
+        if (INVALID_ALIAS_TARGETS.has(name)) return false;
+        if (value === undefined) return false;
+        const normalized = tryNormalizeSwatchEntry(value);
+        return normalized !== undefined && normalized.kind === "base";
+      })
       .map(([name]) => name),
   ]);
 
@@ -378,20 +397,20 @@ const planInkManager = (
   const key = "inkManager";
   const isAdded = target === undefined;
   const mergedInks: Record<string, SpotInkOverride> = {};
-  for (const [inkName, rawValue] of Object.entries(target?.inks ?? {})) {
-    if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
-    if (inkName.trim() === "") continue;
-    const value: SpotInkOverride | undefined = rawValue;
-    if (value === undefined) continue;
-    const cleaned = omitUndefinedFields(value);
+  for (const [inkName, rawValue] of Object.entries(
+    isPlainObjectRecord(target?.inks) ? target.inks : {},
+  )) {
+    if (!isValidInkManagerKey(inkName)) continue;
+    if (!isPlainObjectRecord(rawValue)) continue;
+    const cleaned = omitUndefinedFields(rawValue);
     if (Object.keys(cleaned).length > 0) mergedInks[inkName] = cleaned;
   }
-  for (const [inkName, rawValue] of Object.entries(source.inks ?? {})) {
-    if (FORBIDDEN_INK_KEYS.has(inkName)) continue;
-    if (inkName.trim() === "") continue;
-    const value: SpotInkOverride | undefined = rawValue;
-    if (value === undefined) continue;
-    const cleaned = omitUndefinedFields(value);
+  for (const [inkName, rawValue] of Object.entries(
+    isPlainObjectRecord(source.inks) ? source.inks : {},
+  )) {
+    if (!isValidInkManagerKey(inkName)) continue;
+    if (!isPlainObjectRecord(rawValue)) continue;
+    const cleaned = omitUndefinedFields(rawValue);
     if (Object.keys(cleaned).length === 0) continue;
     const previous = Object.prototype.hasOwnProperty.call(mergedInks, inkName)
       ? mergedInks[inkName]
@@ -402,10 +421,10 @@ const planInkManager = (
     let changed = true;
     while (changed) {
       changed = false;
-      for (const entry of Object.values(mergedInks)) {
+      for (const [inkName, entry] of Object.entries(mergedInks)) {
         const aliasTo = entry.aliasTo;
         if (typeof aliasTo === "string" && aliasTo !== "") {
-          if (INVALID_ALIAS_TARGETS.has(aliasTo)) {
+          if (!isValidInkAliasTargetName(aliasTo) || isSameInkPlate(inkName, aliasTo)) {
             delete entry.aliasTo;
             changed = true;
             continue;
@@ -420,6 +439,9 @@ const planInkManager = (
             delete entry.aliasTo;
             changed = true;
           }
+        } else if (aliasTo !== undefined) {
+          delete entry.aliasTo;
+          changed = true;
         }
       }
       if (pruneEmptyInkEntries(mergedInks)) {

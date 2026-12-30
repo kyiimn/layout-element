@@ -36,13 +36,18 @@ import {
 import {
   combineSubtractiveTintPercent,
   isLegacyCmykColor,
+  isPlainObjectRecord,
   isReservedSpotColorantName,
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
-import { FORBIDDEN_INK_KEYS } from "./document-normalize";
-import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
+import {
+  breakInkAliasCycles,
+  FORBIDDEN_INK_KEYS,
+  isSameInkPlate,
+  isValidInkAliasTargetName,
+} from "./ink-alias";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
@@ -78,7 +83,7 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
 };
 
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
-  if (INVALID_ALIAS_TARGETS.has(name)) return true;
+  if (!isValidInkAliasTargetName(name)) return true;
   const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
     ? doc.colors[name]
     : undefined;
@@ -391,25 +396,30 @@ const visitDocumentColorSlots = (
   }
 
   for (const group of doc.mixedInkGroups ?? []) {
+    if (!Array.isArray(group?.inks)) continue;
     for (const ink of group.inks) {
-      if (ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
+      if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
         const next = mapper(ink.name);
         if (next !== ink.name) ink.name = next;
       }
     }
   }
 
-  if (doc.inkManager?.inks && readOnly) {
+  if (isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
     for (const [key, value] of Object.entries(doc.inkManager.inks)) {
       if (key !== "") mapper(key);
-      if (typeof value.aliasTo === "string" && value.aliasTo !== "") mapper(value.aliasTo);
+      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
+        mapper(value.aliasTo);
+      }
     }
-  } else if (doc.inkManager?.inks) {
-    const entries = Object.entries(doc.inkManager.inks).map(([key, value]) => ({
-      key,
-      nextKey: key !== "" ? mapper(key) : key,
-      value,
-    }));
+  } else if (isPlainObjectRecord(doc.inkManager?.inks)) {
+    const entries = Object.entries(doc.inkManager.inks)
+      .filter((pair): pair is [string, import("@/types").SpotInkOverride] => isPlainObjectRecord(pair[1]))
+      .map(([key, value]) => ({
+        key,
+        nextKey: key !== "" ? mapper(key) : key,
+        value,
+      }));
     const mappedInks: Record<string, import("@/types").SpotInkOverride> = {};
     const remapValue = (
       value: import("@/types").SpotInkOverride,
@@ -428,7 +438,9 @@ const visitDocumentColorSlots = (
       if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
       if (nextKey !== key) continue;
       const nextValue = remapValue(value);
-      if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
+      if (nextValue.aliasTo !== undefined && isSameInkPlate(nextKey, nextValue.aliasTo)) {
+        delete nextValue.aliasTo;
+      }
       mappedInks[nextKey] = nextValue;
     }
     // Pass 2: remapped keys only fill slots not already owned by surviving keys.
@@ -445,7 +457,9 @@ const visitDocumentColorSlots = (
       if (isNonSpotInkTarget(doc, nextKey)) continue;
       if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
         const nextValue = remapValue(value);
-        if (nextValue.aliasTo === nextKey) delete nextValue.aliasTo;
+        if (nextValue.aliasTo !== undefined && isSameInkPlate(nextKey, nextValue.aliasTo)) {
+          delete nextValue.aliasTo;
+        }
         mappedInks[nextKey] = nextValue;
       }
     }
@@ -470,9 +484,14 @@ const visitDocumentColorSlots = (
           const next = mapper(entry.parentName);
           if (next !== entry.parentName) entry.parentName = next;
         }
-      } else if (entry.kind === "mixed-ink") {
+      } else if (entry.kind === "mixed-ink" && Array.isArray(entry.components)) {
         for (const comp of entry.components) {
-          if (comp.type === "spot" && typeof comp.name === "string" && comp.name !== "") {
+          if (
+            isPlainObjectRecord(comp)
+            && comp.type === "spot"
+            && typeof comp.name === "string"
+            && comp.name !== ""
+          ) {
             const next = mapper(comp.name);
             if (next !== comp.name) comp.name = next;
           }
@@ -819,6 +838,9 @@ export const renameColorInDocumentData = (
   from: string,
   to: string,
 ): DocumentData => {
+  if (FORBIDDEN_INK_KEYS.has(to) || to === "default") {
+    throw new Error(`Invalid target swatch name "${to}"`);
+  }
   if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
     throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
   }
@@ -866,6 +888,9 @@ export const replaceColorInDocumentData = (
   from: string,
   to: string,
 ): DocumentData => {
+  if (FORBIDDEN_INK_KEYS.has(to) || to === "default") {
+    throw new Error(`Invalid target swatch name "${to}"`);
+  }
   if (isProtectedSwatchName(from)) {
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
   }
@@ -894,7 +919,7 @@ export const mergeColorsInDocumentData = (
   sourceNames: string[],
   targetName: string,
 ): DocumentData => {
-  if (FORBIDDEN_INK_KEYS.has(targetName)) {
+  if (FORBIDDEN_INK_KEYS.has(targetName) || targetName === "default") {
     throw new Error(`Invalid target swatch name "${targetName}"`);
   }
   const sourceSet = new Set(
