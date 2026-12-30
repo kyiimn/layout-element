@@ -74,13 +74,16 @@ const isProtectedSwatchName = (name: string): boolean =>
  */
 const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
   if (isProtectedSwatchName(name)) return true;
-  const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
-    ? doc.colors[name]
-    : undefined;
+  const entry =
+    isPlainObjectRecord(doc.colors)
+    && Object.prototype.hasOwnProperty.call(doc.colors, name)
+      ? doc.colors[name]
+      : undefined;
   if (entry === undefined) return false;
   const normalized = tryNormalizeSwatchEntry(entry);
   if (normalized === undefined) return true;
-  return normalized.kind !== "base" || normalized.colorType === "process";
+  if (normalized.kind !== "base" || normalized.colorType === "process") return true;
+  return normalized.systemRole !== undefined;
 };
 
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
@@ -481,7 +484,7 @@ const visitDocumentColorSlots = (
   if (isPlainObjectRecord(doc.colors)) {
     for (const [swatchKey, entry] of Object.entries(doc.colors)) {
       if (FORBIDDEN_INK_KEYS.has(swatchKey) || swatchKey === "default") continue;
-      if (typeof entry !== "object" || entry === null || !("kind" in entry)) continue;
+      if (!isPlainObjectRecord(entry) || !("kind" in entry)) continue;
       if (entry.kind === "tint") {
         if (typeof entry.parentName === "string" && entry.parentName !== "") {
           const next = mapper(entry.parentName);

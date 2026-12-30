@@ -839,7 +839,13 @@ const planDocumentSyncEvents = (
   ...planNamedStyles(source.styles, target.styles, options).events,
   ...colorsOutcome.events,
   ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options).events,
-  ...planInkManager(source.inkManager, target.inkManager, options, validColorNames).events,
+  ...planInkManager(
+    source.inkManager,
+    target.inkManager,
+    options,
+    validColorNames,
+    colorsOutcome.next,
+  ).events,
   ...planMasters(source.masters, target.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(
     source.tocStyles,

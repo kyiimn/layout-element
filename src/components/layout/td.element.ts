@@ -651,11 +651,13 @@ export class LayoutTableCellElement extends HTMLElement {
     }
 
     const colorRegistry = ColorRegistry.getInstance();
-    const backgroundNone = this._backgroundColor === '[None]';
-    const bg = this._backgroundColor && !backgroundNone
-      ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) +
-      colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
+    const resolvedBgCss = this._backgroundColor && this._backgroundColor !== '[None]'
+      ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint)
       : 'transparent';
+    const backgroundNone = resolvedBgCss === 'transparent';
+    const bg = backgroundNone
+      ? 'transparent'
+      : resolvedBgCss + colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1);
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
     const hostStyle: Partial<CSSStyleDeclaration> = {

@@ -16,6 +16,7 @@
 
 import {
   MAX_DEVICEN_CHANNELS,
+  PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
   type CMYKColorSet,
   type DocumentData,
@@ -54,6 +55,7 @@ import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
   isSameInkPlate,
+  isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
 } from "./ink-alias";
@@ -1137,7 +1139,7 @@ const normalizeMixedInkGroups = (
  * @returns 정규화된 설정 또는 undefined
  * @throws 없음
  */
-const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
+const normalizeInkManager = (raw: unknown, colors?: CMYKColorSet): InkManagerConfig | undefined => {
   if (!isPlainObjectRecord(raw)) return undefined;
   const candidate = raw as Partial<InkManagerConfig>;
   const validInkTypes = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
@@ -1155,11 +1157,21 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
       if (!isValidInkManagerKey(key)) continue;
       if (!isPlainObjectRecord(rawValue)) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
-      const aliasTo =
+      const rawAliasTo =
         typeof value.aliasTo === "string"
         && isValidInkAliasTargetName(value.aliasTo)
         && !isSameInkPlate(key, value.aliasTo)
           ? value.aliasTo
+          : undefined;
+      const aliasTo =
+        rawAliasTo !== undefined
+        && (
+          PDF_PROCESS_COLORANT_NAMES.has(rawAliasTo)
+          || colors === undefined
+          || !Object.prototype.hasOwnProperty.call(colors, rawAliasTo)
+          || isValidCustomSpotAliasSwatch(rawAliasTo, colors[rawAliasTo])
+        )
+          ? rawAliasTo
           : undefined;
       const printingOrder =
         typeof value.printingOrder === "number"
@@ -1268,7 +1280,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
   const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors ?? {});
-  const normalizedInkManager = normalizeInkManager(raw.inkManager);
+  const normalizedInkManager = normalizeInkManager(raw.inkManager, normalizedColors);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
     base.styleName = base.styleName.trim();

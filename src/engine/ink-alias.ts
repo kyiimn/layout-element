@@ -78,7 +78,7 @@ export const isValidCustomSpotAliasSwatch = (
   name: string,
   entry: unknown,
 ): boolean => {
-  if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
+  if (!isValidInkManagerKey(name)) return false;
   if (INVALID_ALIAS_TARGETS.has(name)) return false;
   if (!isPlainObjectRecord(entry)) return false;
   const normalized = tryNormalizeSwatchEntry(entry as Parameters<typeof tryNormalizeSwatchEntry>[0]);

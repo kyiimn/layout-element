@@ -718,13 +718,13 @@ export class LayoutFrameElement extends HTMLElement {
       : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    const backgroundNone = this._backgroundColor === '[None]';
-    const backgroundCss = this._shape === 'ellipse' || this._shape === 'line'
+    const resolvedBgCss = this._backgroundColor && this._backgroundColor !== '[None]'
+      ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint)
+      : 'transparent';
+    const backgroundNone = resolvedBgCss === 'transparent';
+    const backgroundCss = this._shape === 'ellipse' || this._shape === 'line' || backgroundNone
       ? 'transparent'
-      : this._backgroundColor && !backgroundNone
-        ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) +
-          colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
-        : 'transparent';
+      : resolvedBgCss + colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1);
     const hostStyle: Partial<CSSStyleDeclaration> = {
       display: this._visible === false ? 'none' : 'inline-block',
       boxSizing: 'border-box',
@@ -1034,7 +1034,9 @@ export class LayoutFrameElement extends HTMLElement {
           0,
         );
     const hasBorder = !!this.borderColor && strokeMm > 0;
-    const hasBackground = !!this._backgroundColor && this._backgroundColor !== '[None]';
+    const hasBackground = !!this._backgroundColor
+      && this._backgroundColor !== '[None]'
+      && colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) !== 'transparent';
 
     // `border` 속성은 placeholder 외곽선 CSS(`:not([border])`)의 입력 계약이다 —
     // rect/rounded 경로와 동일하게 타원에서도 유지해, 타원 프레임에 직사각형
@@ -1775,9 +1777,16 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.id !== undefined) this.id = data.id;
       if (data.position !== undefined) this._position = data.position;
       if (data.zIndex !== undefined && this._role !== 'ad' && this._role !== 'header') this._zIndex = data.zIndex;
-      if (data.backgroundColor !== undefined) this._backgroundColor = data.backgroundColor;
-      this._backgroundTint = normalizeTint(data.backgroundTint);
-      this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
+      if (data.backgroundColor !== undefined) {
+        this._backgroundColor = data.backgroundColor;
+        this._backgroundTint = normalizeTint(data.backgroundTint);
+        this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
+      } else {
+        if (data.backgroundTint !== undefined) this._backgroundTint = normalizeTint(data.backgroundTint);
+        if (data.backgroundOverprint !== undefined) {
+          this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
+        }
+      }
       if (data.backgroundOpacity !== undefined) this._backgroundOpacity = data.backgroundOpacity;
       this._opacity = FrameEngine.normalizeOpacity(data.opacity);
       if (data.borderTopWidth !== undefined) this._borderTopWidth = data.borderTopWidth;
@@ -1785,9 +1794,16 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.borderLeftWidth !== undefined) this._borderLeftWidth = data.borderLeftWidth;
       if (data.borderRightWidth !== undefined) this._borderRightWidth = data.borderRightWidth;
       if (data.borderStyle !== undefined) this._borderStyle = data.borderStyle;
-      if (data.borderColor !== undefined) this._borderColor = data.borderColor;
-      this._borderTint = normalizeTint(data.borderTint);
-      this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
+      if (data.borderColor !== undefined) {
+        this._borderColor = data.borderColor;
+        this._borderTint = normalizeTint(data.borderTint);
+        this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
+      } else {
+        if (data.borderTint !== undefined) this._borderTint = normalizeTint(data.borderTint);
+        if (data.borderOverprint !== undefined) {
+          this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
+        }
+      }
       // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
       // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
