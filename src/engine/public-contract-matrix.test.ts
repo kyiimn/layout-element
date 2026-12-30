@@ -337,9 +337,15 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolver.getPrintColorSpec("Mix17To16")).toEqual({ kind: "none" });
       expect(resolver.isSpot("MixSparse")).toBe(false);
       expect(resolver.isSpot("MixBadTint")).toBe(false);
-      // P52-T04 (C-01): duplicate normalized swatch keys rejected in both isSpot & PrintColorSpec
+      // P52-T04 (C-01) / P52.1-T01 (REG-02): duplicate normalized swatch keys & sparse arrays fail-closed across all 4 APIs
       expect(resolver.isSpot("MixDupPlate")).toBe(false);
       expect(resolver.getPrintColorSpec("MixDupPlate")).toEqual({ kind: "none" });
+      expect(resolver.getCSSColor("MixDupPlate")).toBe("transparent");
+      expect(resolver.get("MixDupPlate")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
+      expect(resolver.isSpot("MixSparse")).toBe(false);
+      expect(resolver.getPrintColorSpec("MixSparse")).toEqual({ kind: "none" });
+      expect(resolver.getCSSColor("MixSparse")).toBe("transparent");
+      expect(resolver.get("MixSparse")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
       // P52-T05 (C-01): distinct swatch keys sharing spotName subtractively merge (WU-14-20)
       expect(resolver.isSpot("MixSameSpotName")).toBe(true);
       expect(resolver.getPrintColorSpec("MixSameSpotName")).toMatchObject({
@@ -944,6 +950,55 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         { colors: true },
       );
       expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P52.1-T02 (WU-P52.1-01): keeps permissive 3-way synthesis for NullEntry and MissingSpot while isSpot stays strict false", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        NullEntry: {
+          kind: "mixed-ink",
+          components: [
+            null as unknown as { name: string; type: "spot"; tint: number },
+            { name: "SpotA", type: "spot", tint: 50 },
+          ],
+        },
+        MixedMissingPlusProcess: {
+          kind: "mixed-ink",
+          components: [
+            { name: "MissingSpot", type: "spot", tint: 40 },
+            { name: "Cyan", type: "process", tint: 50 },
+          ],
+        },
+      });
+
+      expect(resolver.isSpot("NullEntry")).toBe(false);
+      expect(resolver.getPrintColorSpec("NullEntry")).toMatchObject({
+        kind: "devicen",
+        colorants: [{ name: "SpotA", type: "spot", tint: 50 }],
+      });
+      expect(resolver.getCSSColor("NullEntry")).not.toBe("transparent");
+
+      expect(resolver.isSpot("MixedMissingPlusProcess")).toBe(false);
+      expect(resolver.getPrintColorSpec("MixedMissingPlusProcess")).toMatchObject({
+        kind: "devicen",
+        colorants: [{ name: "Cyan", type: "process", tint: 50 }],
+      });
+      expect(resolver.getCSSColor("MixedMissingPlusProcess")).not.toBe("transparent");
+    });
+
+    it("P52.1-T04 (REG-03): resolveCssColorName falls back to #000000 when ColorRegistry throws on uninitialized state", () => {
+      const reg = ColorRegistry.getInstance();
+      const origGetCSSColor = reg.getCSSColor.bind(reg);
+      reg.getCSSColor = () => {
+        throw new Error("not initialized");
+      };
+      try {
+        expect(resolveCssColorName("", 80)).toBe("#000000");
+      } finally {
+        reg.getCSSColor = origGetCSSColor;
+      }
     });
   });
 });

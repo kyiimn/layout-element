@@ -613,6 +613,7 @@ export class LayoutTableElement extends HTMLElement {
       if (seg.color === SYSTEM_SWATCH_NONE) continue;
       const resolvedSegColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;
       const cssColor = colorRegistry.getCSSColor(resolvedSegColor, seg.tint);
+      const segOverprintActive = isVisibleColorOverprint(resolvedSegColor, seg.overprint);
       const widthPx = Math.ceil(seg.width * ppm);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
@@ -638,7 +639,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (isVisibleColorOverprint(seg.color, seg.overprint)) lineEl.setAttribute('data-overprint', 'true');
+        if (segOverprintActive) lineEl.setAttribute('data-overprint', 'true');
         lines.push(lineEl);
       } else {
         let cx: number;
@@ -660,7 +661,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (isVisibleColorOverprint(seg.color, seg.overprint)) lineEl.setAttribute('data-overprint', 'true');
+        if (segOverprintActive) lineEl.setAttribute('data-overprint', 'true');
         lines.push(lineEl);
       }
     }

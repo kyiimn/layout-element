@@ -1082,11 +1082,7 @@ export class ColorResolver {
     > = [];
     const indexByKey = new Map<string, number>();
 
-    if (
-      !Array.isArray(entry.components) ||
-      entry.components.length === 0 ||
-      entry.components.length > MAX_DEVICEN_CHANNELS
-    ) {
+    if (!this._hasValidMixedInkStructure(entry.components)) {
       return ordered;
     }
     for (const comp of entry.components) {
@@ -1498,7 +1494,7 @@ export class ColorResolver {
         name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
       });
     };
-    if (!this._validateMixedInkComponents(swatch.components)) {
+    if (!this._hasValidMixedInkStructure(swatch.components)) {
       return { kind: "none" };
     }
     for (const comp of swatch.components) {
@@ -1596,6 +1592,26 @@ export class ColorResolver {
       );
     }
     return this._validateMixedInkComponents(entry.components);
+  }
+
+  private _hasValidMixedInkStructure(components: unknown): components is MixedInkColorSwatch["components"] {
+    if (!Array.isArray(components)) return false;
+    const componentCount = components.length;
+    if (componentCount < 1 || componentCount > MAX_DEVICEN_CHANNELS) return false;
+    const seenSpotKeys = new Set<string>();
+    for (let i = 0; i < componentCount; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(components, i)) return false;
+      const comp: unknown = components[i];
+      if (!isPlainObjectRecord(comp)) continue;
+      const compType = readOwnEnumerableProp(comp, "type");
+      const compName = readOwnEnumerableProp(comp, "name");
+      if (compType === "spot" && typeof compName === "string") {
+        const keyPlate = normalizeSpotPlateKey(compName);
+        if (seenSpotKeys.has(keyPlate)) return false;
+        seenSpotKeys.add(keyPlate);
+      }
+    }
+    return true;
   }
 
   private _validateMixedInkComponents(components: unknown): boolean {

@@ -919,7 +919,7 @@ describe("spot color DOM component regressions", () => {
     docEl.remove();
   });
 
-  it("P52-T07 (C-02): TextFrameEngine.effectiveTextStyle resets coupled tint/overprint on color override", async () => {
+  it("P52-T07 / P52.1-T05 (C-02, REG-04): TextFrameEngine.effectiveTextStyle restores DEFAULT colorTint=100 on color override and preserves inherited tint without override", async () => {
     const docEl = await mountDocument();
     const tf = docEl.querySelector("#tf-dom") as unknown as {
       engine: {
@@ -932,12 +932,16 @@ describe("spot color DOM component regressions", () => {
     tf.engine.inheritStyle = { color: "SpotA", colorTint: 40, colorOverprint: true };
     tf.engine.textStyle = { color: "SpotB" };
     expect(tf.engine.effectiveTextStyle.color).toBe("SpotB");
-    expect(tf.engine.effectiveTextStyle.colorTint).toBeUndefined();
+    expect(tf.engine.effectiveTextStyle.colorTint).toBe(100);
     expect(tf.engine.effectiveTextStyle.colorOverprint).toBeUndefined();
     const at0 = tf.engine.getEffectiveStyleAt(0);
     expect(at0.color).toBe("SpotB");
-    expect(at0.colorTint).toBeUndefined();
+    expect(at0.colorTint).toBe(100);
     expect(at0.colorOverprint).toBeUndefined();
+
+    // Without color override, inherited colorTint is preserved
+    tf.engine.textStyle = {};
+    expect(tf.engine.effectiveTextStyle.colorTint).toBe(40);
     docEl.remove();
   });
 
@@ -969,6 +973,38 @@ describe("spot color DOM component regressions", () => {
     const expected = document.createElement("span");
     expected.style.webkitTextStroke = `0.4mm ${ColorRegistry.getInstance().getCSSColor("[Black]", 80)}`;
     expect(span.style.webkitTextStroke).toBe(expected.style.webkitTextStroke);
+    docEl.remove();
+  });
+
+  it("P52.1-T03 / P52.1-T06 (REG-01): table SVG borders use resolvedSegColor for data-overprint on '' and skip [None]", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      "[Black]": {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        systemRole: "black",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      },
+    });
+    const table = docEl.querySelector("#table-dom") as unknown as {
+      _gridResolution: { rowCount: number; colCount: number; rowHeights: number[]; colWidths: number[] };
+      _renderBorderLayer: (svg: SVGSVGElement, segments: Array<Record<string, unknown>>) => void;
+    };
+    expect(table).toBeTruthy();
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    table._renderBorderLayer(svg, [
+      { direction: "horizontal", lineIndex: 0, x: 0, y: 0, length: 50, width: 1, color: "", tint: 100, overprint: true, style: "solid" },
+      { direction: "vertical", lineIndex: 0, x: 0, y: 0, length: 20, width: 1, color: "", tint: 100, overprint: true, style: "solid" },
+      { direction: "horizontal", lineIndex: 1, x: 0, y: 20, length: 50, width: 1, color: "[None]", tint: 100, overprint: true, style: "solid" },
+    ]);
+    const lines = Array.from(svg.querySelectorAll("line"));
+    expect(lines.length).toBe(2);
+    for (const line of lines) {
+      expect(line.getAttribute("data-overprint")).toBe("true");
+      expect(line.getAttribute("stroke")).toBe("#000000");
+    }
     docEl.remove();
   });
 });
