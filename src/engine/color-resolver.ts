@@ -171,12 +171,21 @@ const hasLoneUtf16Surrogate = (value: string): boolean => {
 const getPdfNameInternalByteLength = (rawName: string): number =>
   UTF8_ENCODER.encode(rawName).byteLength;
 
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
+
 export const isValidIdentifierString = (value: unknown): value is string =>
   typeof value === "string" &&
   value.trim().length > 0 &&
   value === value.trim() &&
   value !== "default" &&
   !FORBIDDEN_SWATCH_KEYS.has(value) &&
+  !hasControlChar(value) &&
   !hasLoneUtf16Surrogate(value);
 
 const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
@@ -238,14 +247,6 @@ const PROCESS_COLORANT_CMYK: Readonly<Record<string, CMYKColor>> = {
   Magenta: { c: 0, m: 255, y: 0, k: 0 },
   Yellow: { c: 0, m: 0, y: 255, k: 0 },
   Black: { c: 0, m: 0, y: 0, k: 255 },
-};
-
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
 };
 
 const isValidBookRefText = (value: unknown): value is string =>
