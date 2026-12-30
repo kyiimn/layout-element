@@ -20,6 +20,7 @@ import type {
   NoteItemData,
   PageData,
   ParagraphBlockStyle,
+  ParagraphStyle,
   StoryData,
   TableCellData,
   TableData,
@@ -137,13 +138,31 @@ const visitInlineContent = (
 ): void => {
   if (!Array.isArray(content)) return;
   for (const item of content) {
-    if (typeof item === "string") continue;
+    if (!item || typeof item !== "object") continue;
     visitStyle(item.textInlineStyle, mapper);
   }
 };
 
 /**
- * 문단 블록 스타일 배열의 textStyle을 방문한다.
+ * ParagraphStyle의 `listStyle.markerStyle`을 방문한다.
+ *
+ * @param ps - 문단 스타일
+ * @param mapper - 색상 이름 변환 함수
+ * @returns 없음
+ * @throws 없음
+ */
+const visitParagraphStyle = (
+  ps: ParagraphStyle | undefined,
+  mapper: NameMapper,
+): void => {
+  if (!ps || typeof ps !== "object") return;
+  const listStyle = ps.listStyle;
+  if (!listStyle || typeof listStyle !== "object") return;
+  visitStyle(listStyle.markerStyle, mapper);
+};
+
+/**
+ * 문단 블록 스타일 배열의 textStyle 및 paragraphStyle.listStyle.markerStyle을 방문한다.
  *
  * @param paragraphs - 문단 블록 배열
  * @param mapper - 색상 이름 변환 함수
@@ -154,9 +173,11 @@ const visitParagraphBlocks = (
   paragraphs: ParagraphBlockStyle[] | undefined,
   mapper: NameMapper,
 ): void => {
-  if (!paragraphs) return;
+  if (!Array.isArray(paragraphs)) return;
   for (const block of paragraphs) {
+    if (!block || typeof block !== "object") continue;
     visitStyle(block.textStyle, mapper);
+    visitParagraphStyle(block.paragraphStyle, mapper);
   }
 };
 
@@ -170,9 +191,10 @@ const visitParagraphBlocks = (
  */
 const visitTextFrame = (tf: TextFrameData, mapper: NameMapper): void => {
   visitStyle(tf.textStyle, mapper);
+  visitParagraphStyle(tf.paragraphStyle, mapper);
   visitParagraphBlocks(tf.paragraphs, mapper);
   visitInlineContent(tf.content, mapper);
-  if (tf.columnRule && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
+  if (tf.columnRule && typeof tf.columnRule === "object" && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
     const next = mapper(tf.columnRule.color);
     if (next !== tf.columnRule.color) tf.columnRule.color = next;
   }
@@ -375,9 +397,19 @@ const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
  * @throws 없음
  */
 const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
+  if (!page || typeof page !== "object") return;
   visitStyle(page.textStyle, mapper);
-  for (const child of page.children ?? []) visitFrame(child, mapper, onImage);
-  for (const story of page.stories ?? []) visitStory(story, mapper);
+  visitParagraphStyle(page.paragraphStyle, mapper);
+  if (Array.isArray(page.children)) {
+    for (const child of page.children) {
+      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+    }
+  }
+  if (Array.isArray(page.stories)) {
+    for (const story of page.stories) {
+      if (story && typeof story === "object") visitStory(story, mapper);
+    }
+  }
 };
 
 /**
@@ -397,6 +429,7 @@ const visitDocumentColorSlots = (
   includeInkManager = true,
 ): void => {
   visitStyle(doc.textStyle, mapper);
+  visitParagraphStyle(doc.paragraphStyle, mapper);
 
   if (Array.isArray(doc.pages)) {
     for (const page of doc.pages) {
@@ -409,6 +442,7 @@ const visitDocumentColorSlots = (
       if (!master || typeof master !== "object") continue;
       const masterStyle = master.textStyle;
       if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
+      visitParagraphStyle((master as { paragraphStyle?: ParagraphStyle }).paragraphStyle, mapper);
       if (Array.isArray(master.pages)) {
         for (const page of master.pages) {
           if (!page || typeof page !== "object") continue;
@@ -421,6 +455,7 @@ const visitDocumentColorSlots = (
     for (const style of doc.styles) {
       if (!style || typeof style !== "object") continue;
       visitStyle(style.textStyle, mapper);
+      visitParagraphStyle(style.paragraphStyle, mapper);
     }
   }
   if (Array.isArray(doc.stories)) {

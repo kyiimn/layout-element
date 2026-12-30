@@ -20,7 +20,7 @@ export type TextColorLayer = {
   breaklineColorOverprint?: boolean;
 };
 
-const COUPLED_TEXT_COLOR_CHANNELS = [
+export const COUPLED_TEXT_COLOR_CHANNELS = [
   ["color", "colorTint", "colorOverprint"],
   ["outlineColor", "outlineColorTint", "outlineColorOverprint"],
   ["underlineColor", "underlineColorTint", "underlineColorOverprint"],
@@ -43,10 +43,14 @@ export const mergeCoupledTextColorLayer = <
 ): TBase & TOverride => {
   if (!override) return { ...base } as TBase & TOverride;
   const merged: Record<string, unknown> = { ...base };
-  for (const [k, v] of Object.entries(override)) {
-    if (v !== undefined) merged[k] = v;
-  }
   const isNonEmptyColor = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
+  const isBlankColor = (v: unknown): boolean => typeof v === "string" && v.trim() === "";
+  const colorKeySet = new Set<string>(COUPLED_TEXT_COLOR_CHANNELS.map(([ck]) => ck));
+  for (const [k, v] of Object.entries(override)) {
+    if (v === undefined) continue;
+    if (colorKeySet.has(k) && isBlankColor(v)) continue;
+    merged[k] = v;
+  }
   for (const [colorKey, tintKey, opKey] of COUPLED_TEXT_COLOR_CHANNELS) {
     if (isNonEmptyColor(override[colorKey])) {
       if (override[tintKey] === undefined) delete merged[tintKey];

@@ -562,6 +562,7 @@ const planInkManager = (
   options: BookSyncOptions,
   validColorNames?: ReadonlySet<string>,
   definedColors?: CMYKColorSet,
+  deletedMixedKeys?: ReadonlySet<string>,
 ): BookSyncPlanOutcome<InkManagerConfig> => {
   if (options.colors === false || source === undefined) {
     return { events: [], next: target };
@@ -573,6 +574,7 @@ const planInkManager = (
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName)) continue;
+    if (deletedMixedKeys?.has(inkName)) continue;
     const cleaned = sanitizeSpotInkOverride(rawValue);
     if (cleaned !== undefined) mergedInks[inkName] = cleaned;
   }
@@ -848,6 +850,7 @@ export const synchronizeBookDocument = (
   if (styles !== undefined) working.styles = styles;
   else delete working.styles;
 
+  const targetInkManagerSnapshot = target.inkManager !== undefined ? clone(target.inkManager) : undefined;
   const colorsOutcome = planColors(source.colors, working.colors, options);
   const colors = recordOutcome(colorsOutcome);
   if (colors !== undefined) working.colors = colors;
@@ -866,7 +869,14 @@ export const synchronizeBookDocument = (
   else delete working.mixedInkGroups;
 
   const inkManager = recordOutcome(
-    planInkManager(source.inkManager, working.inkManager, options, buildValidColorNames(colors), colors),
+    planInkManager(
+      source.inkManager,
+      targetInkManagerSnapshot,
+      options,
+      buildValidColorNames(colors),
+      colors,
+      colorsOutcome.deletedMixedKeys,
+    ),
   );
   if (inkManager !== undefined) working.inkManager = inkManager;
   else delete working.inkManager;
@@ -1009,6 +1019,7 @@ const planDocumentSyncEvents = (
     options,
     validColorNames,
     colorsOutcome.next,
+    colorsOutcome.deletedMixedKeys,
   ).events,
   ...planMasters(source.masters, target.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(

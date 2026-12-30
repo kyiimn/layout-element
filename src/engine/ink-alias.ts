@@ -103,19 +103,24 @@ export const isValidInkAliasTargetName = (name: string): boolean => {
  * ```
  */
 export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void => {
+  if (!isPlainObjectRecord(inks)) return;
   const plateToKey = new Map<string, string>();
   for (const key of Object.keys(inks)) {
+    if (FORBIDDEN_INK_KEYS.has(key)) continue;
     const plate = normalizeSpotPlateKey(key);
     if (!plateToKey.has(plate)) plateToKey.set(plate, key);
   }
   for (const startName of Object.keys(inks)) {
+    if (FORBIDDEN_INK_KEYS.has(startName)) continue;
     const visitedPlates = new Set<string>([normalizeSpotPlateKey(startName)]);
     let current = startName;
     while (true) {
-      const entry = inks[current];
-      if (entry === null || typeof entry !== "object") break;
+      const entry = Object.prototype.hasOwnProperty.call(inks, current)
+        ? inks[current]
+        : undefined;
+      if (!isPlainObjectRecord(entry)) break;
       const next = entry.aliasTo;
-      if (typeof next !== "string" || next === "") break;
+      if (typeof next !== "string" || next === "" || FORBIDDEN_INK_KEYS.has(next)) break;
       const nextPlate = normalizeSpotPlateKey(next);
       if (visitedPlates.has(nextPlate)) {
         delete entry.aliasTo;
@@ -124,7 +129,7 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
       const resolvedNext = Object.prototype.hasOwnProperty.call(inks, next)
         ? next
         : plateToKey.get(nextPlate);
-      if (resolvedNext === undefined) break;
+      if (resolvedNext === undefined || FORBIDDEN_INK_KEYS.has(resolvedNext)) break;
       visitedPlates.add(nextPlate);
       current = resolvedNext;
     }

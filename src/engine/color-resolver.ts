@@ -950,6 +950,7 @@ export class ColorResolver {
     if (entry.kind === "base") {
       const snap: Record<string, unknown> = {};
       for (const key of Object.keys(entry)) {
+        if (FORBIDDEN_SWATCH_KEYS.has(key)) continue;
         const val = (entry as unknown as Record<string, unknown>)[key];
         if (key === "cmyk" || key === "lab" || key === "bookRef") {
           snap[key] = isPlainObjectRecord(val) ? { ...val } : val;
@@ -969,6 +970,7 @@ export class ColorResolver {
     }
     const snap: Record<string, unknown> = {};
     for (const key of Object.keys(entry)) {
+      if (FORBIDDEN_SWATCH_KEYS.has(key)) continue;
       const val = (entry as unknown as Record<string, unknown>)[key];
       if (key === "components") {
         snap[key] = Array.isArray(val)
@@ -1148,6 +1150,9 @@ export class ColorResolver {
     if (entry.kind === "base") {
       if (entry.systemRole === "none" || entry.systemRole === "paper") {
         return { c: 0, m: 0, y: 0, k: 0 };
+      }
+      if (entry.systemRole === "registration") {
+        return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
       }
       const source = hasValidCmyk(entry.cmyk) ? entry.cmyk : this._defaultColor;
       return scaleCmykRounded(source, normalizeTint(scaleTint));

@@ -849,7 +849,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
         components: [{ name: "CycleA", type: "spot", tint: 50 }],
       },
     });
-    expect(engine.getCSSColor("mixedCycle")).toBe("#FFFFFF");
+    expect(engine.getCSSColor("mixedCycle")).toBe("transparent");
   });
 
   it("rejects process base swatches and nested mixed-ink targets in cmyk, rgb, and print spec", () => {
@@ -882,7 +882,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
 
     for (const name of ["MixedProcessBase", "MixedProcessTint", "MixedNestedInk"] as const) {
       expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: 0 });
-      expect(engine.getCSSColor(name)).toBe("#FFFFFF");
+      expect(engine.getCSSColor(name)).toBe("transparent");
       expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
     }
   });
@@ -911,7 +911,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
 
     expect(engine.getPrintColorSpec("MixedRegistration")).toEqual({ kind: "none" });
     expect(engine.get("MixedRegistration")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
-    expect(engine.getCSSColor("MixedRegistration")).toBe("#FFFFFF");
+    expect(engine.getCSSColor("MixedRegistration")).toBe("transparent");
     expect(engine.getPrintColorSpec("MixedCustomRegistration")).toEqual({ kind: "none" });
   });
 
@@ -953,7 +953,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
 
     expect(engine.getPrintColorSpec("MixedBlackOverride")).toEqual({ kind: "none" });
     expect(engine.get("MixedBlackOverride")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
-    expect(engine.getCSSColor("MixedBlackOverride")).toBe("#FFFFFF");
+    expect(engine.getCSSColor("MixedBlackOverride")).toBe("transparent");
   });
 
   it("rejects PDF-reserved spotName values in mixed-ink spot targets", () => {
@@ -1123,7 +1123,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
 
     for (const name of ["MixedPaper", "MixedNone"] as const) {
       expect(engine.get(name)).toEqual({ c: 0, m: 0, y: 0, k: 0 });
-      expect(engine.getCSSColor(name)).toBe("#FFFFFF");
+      expect(engine.getCSSColor(name)).toBe("transparent");
       expect(engine.getPrintColorSpec(name)).toEqual({ kind: "none" });
     }
     for (const name of ["MixedPaperProcess", "MixedNoneProcess"] as const) {

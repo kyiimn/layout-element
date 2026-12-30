@@ -4,6 +4,7 @@ import {
   isParagraphBlockStyleEmpty,
   resolveBlockBaseParagraphStyle,
 } from "@/engine/style-resolver";
+import { mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
 import type { NamedStyleDefinition, NoteItemData, ParagraphStyle, TextInlineStyle, TextStyle } from "@/types";
 import type { ParagraphStyleQueryResult, StyleQueryResult, TextRange } from "../core";
 import {
@@ -45,7 +46,7 @@ export const queryNoteRunStyleAt = (
     text,
     { start: probe, ...(entry?.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }) },
   );
-  return { style: { ...runBase, ...(entry?.style ?? {}) }, entry };
+  return { style: mergeCoupledTextColorLayer(runBase, entry?.style), entry };
 };
 
 /**
@@ -75,7 +76,7 @@ export const queryNoteCommonStyle = (
       plain,
       { start: Math.max(entry.start, start), ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }) },
     );
-    const eff: Partial<TextInlineStyle> = { ...runBase, ...(entry.style ?? {}) };
+    const eff: Partial<TextInlineStyle> = mergeCoupledTextColorLayer(runBase, entry.style);
     for (const field of TEXT_INLINE_STYLE_FIELDS) {
       const val = eff[field];
       if (first) {

@@ -1007,4 +1007,65 @@ describe("spot color DOM component regressions", () => {
     }
     docEl.remove();
   });
+
+  it("P53-D01 (E-18): syncs data-overprint on 4-div rect borders and suppresses on transparent BrokenMixed", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame missing");
+    frame.backgroundOverprint = undefined;
+    frame.borderColor = "SpotB";
+    frame.borderOverprint = true;
+    frame.borderTopWidth = 1;
+    frame.borderStyle = "solid";
+    frame.borderRadius = 0;
+    frame.layout();
+    const topDiv = frame.shadowRoot?.querySelector('div[border="top"]');
+    expect(topDiv?.getAttribute("data-overprint")).toBe("true");
+
+    frame.borderOverprint = false;
+    frame.layout();
+    expect(topDiv?.hasAttribute("data-overprint")).toBe(false);
+
+    frame.borderColor = "BrokenMixed";
+    frame.borderOverprint = true;
+    frame.layout();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+    docEl.remove();
+  });
+
+  it("P53-D04 (E-18): skips 0mm diagonal rendering and suppresses host data-overprint", async () => {
+    const docEl = await mountDocument();
+    const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
+    if (!td) throw new Error("td missing");
+    td.backgroundOverprint = undefined;
+    td.diagonals = ["tl-br"];
+    td.diagonalColor = "SpotA";
+    td.diagonalWidth = 0;
+    td.diagonalOverprint = true;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+    expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+    docEl.remove();
+  });
+
+  it("P53-D05 (E-18): suppresses data-overprint on table SVG borders resolving to transparent", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const table = docEl.querySelector("#table-dom") as unknown as {
+      _renderBorderLayer: (svg: SVGSVGElement, segments: Array<Record<string, unknown>>) => void;
+    };
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    table._renderBorderLayer(svg, [
+      { direction: "horizontal", lineIndex: 0, x: 0, y: 0, length: 50, width: 1, color: "BrokenMixed", tint: 100, overprint: true, style: "solid" },
+    ]);
+    const line = svg.querySelector("line");
+    expect(line?.hasAttribute("data-overprint")).toBe(false);
+    docEl.remove();
+  });
 });

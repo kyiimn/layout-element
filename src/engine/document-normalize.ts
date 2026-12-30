@@ -23,6 +23,7 @@ import {
   type FrameData,
   type ImageData,
   type InkManagerConfig,
+  type ParagraphStyle,
   type ListDefinition,
   type MasterPageData,
   type MixedInkGroupDef,
@@ -554,21 +555,47 @@ const cleanStyleColorDefaults = <T extends object>(
  * @returns 정리된 배열 (변경 없으면 원본 참조)
  * @throws 없음
  */
+const cleanParagraphStyleColorDefaults = (
+  ps: ParagraphStyle | undefined,
+): ParagraphStyle | undefined => {
+  if (!ps || typeof ps !== "object") return ps;
+  const listStyle = ps.listStyle;
+  if (!listStyle || typeof listStyle !== "object" || !listStyle.markerStyle) return ps;
+  const nextMarkerStyle = cleanStyleColorDefaults(listStyle.markerStyle) as Partial<TextStyle> | undefined;
+  if (nextMarkerStyle === listStyle.markerStyle) return ps;
+  return {
+    ...ps,
+    listStyle: {
+      ...listStyle,
+      ...(nextMarkerStyle !== undefined ? { markerStyle: nextMarkerStyle } : {}),
+    },
+  };
+};
+
 const cleanParagraphBlocksColorDefaults = (
   blocks: ParagraphBlockStyle[] | undefined,
 ): ParagraphBlockStyle[] | undefined => {
   if (!blocks?.length) return blocks;
   let changed = false;
   const next = blocks.map((block) => {
-    if (!block || typeof block !== "object" || !block.textStyle) return block;
-    const cleaned = cleanStyleColorDefaults(block.textStyle);
-    if (cleaned === block.textStyle) return block;
+    if (!block || typeof block !== "object") return block;
+    const cleanedText = block.textStyle ? cleanStyleColorDefaults(block.textStyle) : block.textStyle;
+    const cleanedPara = block.paragraphStyle
+      ? cleanParagraphStyleColorDefaults(block.paragraphStyle)
+      : block.paragraphStyle;
+    if (cleanedText === block.textStyle && cleanedPara === block.paragraphStyle) return block;
     changed = true;
-    if (cleaned === undefined || Object.keys(cleaned).length === 0) {
-      const { textStyle: _omitted, ...rest } = block;
-      return rest as ParagraphBlockStyle;
+    const out: Record<string, unknown> = { ...block };
+    if (cleanedText === undefined || (typeof cleanedText === "object" && Object.keys(cleanedText).length === 0)) {
+      delete out.textStyle;
+    } else {
+      out.textStyle = cleanedText;
     }
-    return { ...block, textStyle: cleaned };
+    if (cleanedPara !== block.paragraphStyle) {
+      if (cleanedPara === undefined) delete out.paragraphStyle;
+      else out.paragraphStyle = cleanedPara;
+    }
+    return out as ParagraphBlockStyle;
   });
   return changed ? next : blocks;
 };
@@ -611,7 +638,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   const paragraphs = cleanParagraphBlocksColorDefaults(tf.paragraphs);
   const content = cleanInlineContentColorDefaults(tf.content);
   let columnRule = tf.columnRule;
-  if (columnRule) {
+  if (columnRule && typeof columnRule === "object") {
     const record = columnRule as unknown as Record<string, unknown>;
     const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
     const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
@@ -814,7 +841,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
       changed = true;
     }
   }
-  if (frame.lineStyle) {
+  if (frame.lineStyle && typeof frame.lineStyle === "object") {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
     const nextTint = "strokeTint" in ls ? normalizeOptionalTint(ls.strokeTint) : undefined;
     const changedTint = "strokeTint" in ls && !Object.is(nextTint, ls.strokeTint);
@@ -946,6 +973,7 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
  */
 const cleanPageColorDefaults = (page: PageData): PageData => {
   const textStyle = cleanStyleColorDefaults(page.textStyle);
+  const paragraphStyle = cleanParagraphStyleColorDefaults(page.paragraphStyle);
   let children = page.children;
   if (Array.isArray(page.children)) {
     const nextChildren = page.children.map((c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c));
@@ -956,10 +984,18 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
     const nextStories = page.stories.map((st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
     if (nextStories.some((st, i) => st !== page.stories![i])) stories = nextStories;
   }
-  if (textStyle === page.textStyle && children === page.children && stories === page.stories) return page;
+  if (
+    textStyle === page.textStyle &&
+    paragraphStyle === page.paragraphStyle &&
+    children === page.children &&
+    stories === page.stories
+  ) {
+    return page;
+  }
   return {
     ...page,
     ...(textStyle !== undefined ? { textStyle } : {}),
+    ...(paragraphStyle !== undefined ? { paragraphStyle } : {}),
     ...(children !== undefined ? { children } : {}),
     ...(stories !== undefined ? { stories } : {}),
   };
@@ -974,10 +1010,12 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
  */
 const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefinition => {
   const textStyle = cleanStyleColorDefaults(def.textStyle) as Partial<TextStyle> | undefined;
-  if (textStyle === def.textStyle) return def;
+  const paragraphStyle = cleanParagraphStyleColorDefaults(def.paragraphStyle);
+  if (textStyle === def.textStyle && paragraphStyle === def.paragraphStyle) return def;
   return {
     ...def,
     ...(textStyle !== undefined ? { textStyle } : {}),
+    ...(paragraphStyle !== undefined ? { paragraphStyle } : {}),
   };
 };
 
@@ -990,6 +1028,10 @@ const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefi
  */
 const cleanDocumentColorDefaults = (base: DocumentData): void => {
   base.textStyle = cleanStyleColorDefaults(base.textStyle, { stripDefaultTint: true }) as TextStyle;
+  const cleanedDocParagraphStyle = cleanParagraphStyleColorDefaults(base.paragraphStyle);
+  if (cleanedDocParagraphStyle !== base.paragraphStyle && cleanedDocParagraphStyle !== undefined) {
+    base.paragraphStyle = cleanedDocParagraphStyle;
+  }
 
   if (Array.isArray(base.styles)) {
     const nextStyles = base.styles.map((st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st));
@@ -1222,7 +1264,11 @@ export const sanitizeInkManagerScalars = (
  * @returns 정규화된 설정 또는 undefined
  * @throws 없음
  */
-const normalizeInkManager = (raw: unknown, colors?: CMYKColorSet): InkManagerConfig | undefined => {
+const normalizeInkManager = (
+  raw: unknown,
+  colors?: CMYKColorSet,
+  droppedColorKeys?: ReadonlySet<string>,
+): InkManagerConfig | undefined => {
   if (!isPlainObjectRecord(raw)) return undefined;
   const candidate = raw as Partial<InkManagerConfig>;
   const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
@@ -1240,6 +1286,7 @@ const normalizeInkManager = (raw: unknown, colors?: CMYKColorSet): InkManagerCon
           : undefined;
       const aliasTo =
         rawAliasTo !== undefined
+        && !droppedColorKeys?.has(rawAliasTo)
         && (
           PDF_PROCESS_COLORANT_NAMES.has(rawAliasTo)
           || colors === undefined
@@ -1336,9 +1383,21 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       })();
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
+  const rawColorsRecord = isPlainObjectRecord(raw.colors) ? raw.colors : undefined;
   const normalizedColors = normalizeColorSet(raw.colors);
+  const droppedColorKeys = new Set<string>();
+  if (rawColorsRecord !== undefined) {
+    for (const key of Object.keys(rawColorsRecord)) {
+      if (
+        normalizedColors === undefined ||
+        !Object.prototype.hasOwnProperty.call(normalizedColors, key)
+      ) {
+        droppedColorKeys.add(key);
+      }
+    }
+  }
   const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors ?? {});
-  const normalizedInkManager = normalizeInkManager(raw.inkManager, normalizedColors);
+  const normalizedInkManager = normalizeInkManager(raw.inkManager, normalizedColors, droppedColorKeys);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
     base.styleName = base.styleName.trim();

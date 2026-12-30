@@ -168,6 +168,9 @@ const linearToSrgbChannel = (linear: number): number =>
  * ```
  */
 export function cmykToRgb(cmyk: CMYKColor): RGBColor {
+  if (typeof cmyk !== 'object' || cmyk === null) {
+    return { r: 0, g: 0, b: 0 };
+  }
   const { c, m, y, k } = cmyk;
 
   const safe = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v / 255)) : 0);
@@ -232,12 +235,15 @@ export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } 
   if (typeof lab !== 'object' || lab === null) {
     throw new RangeError('labD50ToSrgb requires a non-null Lab color object');
   }
-  if (!Number.isFinite(lab.l) || !Number.isFinite(lab.a) || !Number.isFinite(lab.b)) {
+  const labL = lab.l;
+  const labA = lab.a;
+  const labB = lab.b;
+  if (!Number.isFinite(labL) || !Number.isFinite(labA) || !Number.isFinite(labB)) {
     throw new RangeError(
-      `labD50ToSrgb requires finite Lab coordinates, got (${String(lab.l)}, ${String(lab.a)}, ${String(lab.b)})`,
+      `labD50ToSrgb requires finite Lab coordinates, got (${String(labL)}, ${String(labA)}, ${String(labB)})`,
     );
   }
-  const xyzD50 = labD50ToXyzD50(lab);
+  const xyzD50 = labD50ToXyzD50({ l: labL, a: labA, b: labB });
   const xyzD65 = applyMatrix3(BRADFORD_D50_TO_D65, xyzD50);
   const linear = applyMatrix3(XYZ_D65_TO_LINEAR_SRGB, xyzD65);
   const outOfGamut =
@@ -309,13 +315,20 @@ export function blendSubtractiveInksToRgb(
   let blueReflectance = 1;
 
   for (const ink of inks) {
-    if (typeof ink !== 'object' || ink === null || typeof ink.rgb !== 'object' || ink.rgb === null) {
+    if (typeof ink !== 'object' || ink === null) {
       throw new RangeError('blendSubtractiveInksToRgb requires each ink to have a non-null rgb object');
     }
+    const rgb = ink.rgb;
+    if (typeof rgb !== 'object' || rgb === null) {
+      throw new RangeError('blendSubtractiveInksToRgb requires each ink to have a non-null rgb object');
+    }
+    const r = rgb.r;
+    const g = rgb.g;
+    const b = rgb.b;
     const tint = clampPercent(ink.tintPct) / 100;
-    redReflectance *= 1 - (1 - clampByte(ink.rgb.r) / 255) * tint;
-    greenReflectance *= 1 - (1 - clampByte(ink.rgb.g) / 255) * tint;
-    blueReflectance *= 1 - (1 - clampByte(ink.rgb.b) / 255) * tint;
+    redReflectance *= 1 - (1 - clampByte(r) / 255) * tint;
+    greenReflectance *= 1 - (1 - clampByte(g) / 255) * tint;
+    blueReflectance *= 1 - (1 - clampByte(b) / 255) * tint;
   }
 
   return {

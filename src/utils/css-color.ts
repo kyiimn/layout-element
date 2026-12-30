@@ -7,11 +7,14 @@ import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 export const isVisibleColorOverprint = (
   colorName: string | undefined,
   overprint: boolean | undefined,
-): boolean =>
-  overprint === true &&
-  typeof colorName === "string" &&
-  colorName !== "" &&
-  colorName !== SYSTEM_SWATCH_NONE;
+  resolvedCssColor?: string,
+): boolean => {
+  if (overprint !== true || typeof colorName !== "string") return false;
+  const trimmed = colorName.trim();
+  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE) return false;
+  if (resolvedCssColor === "transparent") return false;
+  return true;
+};
 
 /**
  * 텍스트 채움(빈 이름 = 기본 `[Black]`)용 overprint 활성 여부를 반환한다.
@@ -19,8 +22,11 @@ export const isVisibleColorOverprint = (
 export const isTextFillOverprintActive = (
   colorName: string | undefined,
   overprint: boolean | undefined,
+  resolvedCssColor?: string,
 ): boolean =>
-  overprint === true && colorName !== SYSTEM_SWATCH_NONE;
+  overprint === true &&
+  colorName?.trim() !== SYSTEM_SWATCH_NONE &&
+  resolvedCssColor !== "transparent";
 
 /**
  * 색상 이름을 CSS hex로 해석한다 — DOM 표면(각주 glyph 렌더·노트 커밋 DOM 커서 등)이

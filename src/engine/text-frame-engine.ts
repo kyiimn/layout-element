@@ -7166,6 +7166,8 @@ export class TextFrameEngine {
   set inheritStyle(inheritStyle: InheritStyle) {
     this._inheritStyle = inheritStyle;
     this._data = { ...this._data, inheritStyle };
+    this._effectiveTsDirty = true;
+    this._drawListCache = null;
     this._initLayoutMetrics();
   }
 
@@ -7708,6 +7710,7 @@ export class TextFrameEngine {
     if (this._textStyle === value) return;
     this._textStyle = value;
     this._effectiveTsDirty = true;
+    this._drawListCache = null;
     this._initLayoutMetrics();
     this._dirty = true;
   }

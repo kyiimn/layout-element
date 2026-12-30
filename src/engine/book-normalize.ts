@@ -25,7 +25,7 @@ const DEFAULT_CHAPTER_FORMAT: BookNumberFormat = "decimal";
 const normalizeNumberingOptions = (
   raw: BookNumberingOptions | undefined,
 ): BookNumberingOptions | undefined => {
-  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
   const normalized: BookNumberingOptions = {
     ...(raw.pageOrder !== undefined && raw.pageOrder !== DEFAULT_PAGE_ORDER && { pageOrder: raw.pageOrder }),
     ...(raw.insertBlankPage === true && { insertBlankPage: true }),
@@ -38,7 +38,7 @@ const normalizeNumberingOptions = (
 const normalizeSyncOptions = (
   raw: BookSyncOptions | undefined,
 ): BookSyncOptions | undefined => {
-  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
   const normalized: BookSyncOptions = {
     ...(raw.paragraphStyles === false && { paragraphStyles: false }),
     ...(raw.characterStyles === false && { characterStyles: false }),
@@ -61,8 +61,8 @@ const normalizePositiveInt = (value: number | undefined): number | undefined => 
 const normalizeDocumentNumbering = (
   raw: BookDocumentNumberingOverride | undefined,
 ): BookDocumentNumberingOverride | undefined => {
-  if (raw === undefined) return undefined;
-  const prefix = raw.pageNumberPrefix?.trim();
+  if (!raw || typeof raw !== "object") return undefined;
+  const prefix = typeof raw.pageNumberPrefix === "string" ? raw.pageNumberPrefix.trim() : undefined;
   const startPageNumber = normalizePositiveInt(raw.startPageNumber);
   const startChapterNumber = normalizePositiveInt(raw.startChapterNumber);
   const normalized: BookDocumentNumberingOverride = {
@@ -81,7 +81,7 @@ const normalizeDocumentNumbering = (
 const normalizeListSeeds = (
   raw: Readonly<Record<string, ListCounterState>> | undefined,
 ): Readonly<Record<string, ListCounterState>> | undefined => {
-  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
   const cloned: Record<string, ListCounterState> = {};
   for (const [key, state] of Object.entries(raw)) {
     if (state === undefined) continue;
@@ -98,7 +98,7 @@ const normalizeNoteSeedValue = (value: number | undefined): number | undefined =
 const normalizeNoteSeeds = (
   raw: BookDocumentEntry["cachedNoteSeeds"],
 ): BookDocumentEntry["cachedNoteSeeds"] => {
-  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
   const footnote = normalizeNoteSeedValue(raw.footnote);
   const endnote = normalizeNoteSeedValue(raw.endnote);
   if (footnote === undefined && endnote === undefined) return undefined;
@@ -150,7 +150,7 @@ const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => 
 export const normalizeBookData = (raw: BookData): BookData => {
   const seenIds = new Set<string>();
   const documents: BookDocumentEntry[] = [];
-  for (const entry of raw.documents ?? []) {
+  for (const entry of Array.isArray(raw.documents) ? raw.documents : []) {
     if (typeof entry?.id !== "string" || entry.id.length === 0) continue;
     if (seenIds.has(entry.id)) continue;
     seenIds.add(entry.id);

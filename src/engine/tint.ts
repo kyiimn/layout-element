@@ -40,14 +40,14 @@ export const clampUnitTint = (tint: number | undefined | null): number => {
 
 /**
  * 선택적(optional) tint 필드를 저장/정규화 계약으로 변환한다.
- * - undefined → undefined (생략 = 기본 100%)
- * - 명시적 number non-finite(NaN, ±Infinity) → 0 (SSOT fail-safe)
+ * - undefined/null → undefined (생략 = 기본 100%)
+ * - 그 외 비숫자 또는 non-finite(NaN, ±Infinity) → 0 (SSOT fail-safe)
  * - 100 또는 >100 클램핑 결과 → undefined (기본값 생략)
  * - [0, 100) → 클램핑된 값 유지
  */
 export const normalizeOptionalTint = (value: unknown): number | undefined => {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number") return undefined;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number") return 0;
   const clamped = clampTintPercent(value);
   return clamped === 100 ? undefined : clamped;
 };

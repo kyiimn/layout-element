@@ -55,7 +55,20 @@ import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { resolveCssColorName } from "@/utils";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
+import {
+  applyTintToRgb,
+  blendSubtractiveInksToRgb,
+  cmykToRgb,
+  hexToRgb,
+  labD50ToSrgb,
+  opacityToHex,
+  rgbToHex,
+} from "./color-conversion";
+import { normalizeBookData } from "./book-normalize";
+import { queryNoteRunStyleAt } from "@/edit/note/note-style-query";
+import { extractStyleOverridePayload } from "@/edit/core/paragraph-style";
+import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import {
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
@@ -999,6 +1012,252 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       } finally {
         reg.getCSSColor = origGetCSSColor;
       }
+    });
+  });
+
+  describe("Patch 53 Public Contract Matrix (P53-T01..T16)", () => {
+    it("P53-T01 (E-01): _snapshotNormalizedSwatch strips forbidden __proto__ key", () => {
+      const poisoned = JSON.parse(
+        '{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0},"__proto__":{"polluted":true}}',
+      ) as ColorSwatchEntry;
+      const resolver = new ColorResolver();
+      resolver.init({ ...createDefaultSystemSwatches(), Custom: poisoned });
+      const snap = resolver.getSwatch("Custom");
+      expect(snap).toBeDefined();
+      expect(Object.getPrototypeOf(snap)).toBe(Object.prototype);
+      expect("polluted" in (snap as object)).toBe(false);
+    });
+
+    it("P53-T02 (E-02): CustomReg with systemRole='registration' matches standard [Registration] across 4 APIs", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        CustomReg: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          systemRole: "registration",
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+        },
+      });
+      expect(resolver.get("CustomReg")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+      expect(resolver.getCSSColor("CustomReg")).toBe("#000000");
+      expect(resolver.getPrintColorSpec("CustomReg")).toMatchObject({ kind: "registration", tint: 100 });
+      expect(resolver.getPrintColorSpec("CustomReg", { tint: 50 })).toMatchObject({ kind: "registration", tint: 50 });
+    });
+
+    it("P53-T03 (E-03): color-conversion boundary guards do not throw on null/non-finite inputs", () => {
+      expect(cmykToRgb(null as never)).toEqual({ r: 0, g: 0, b: 0 });
+      expect(rgbToHex(null as never)).toBe("#000000");
+      expect(opacityToHex(Number.NaN)).toBe("00");
+      expect(hexToRgb("transparent")).toBeNull();
+    });
+
+    it("P53-T04 (E-04): labD50ToSrgb and blendSubtractiveInksToRgb read each property once", () => {
+      let lReads = 0;
+      const lab = {
+        get l() {
+          lReads += 1;
+          return lReads === 1 ? 50 : Number.NaN;
+        },
+        a: 0,
+        b: 0,
+      };
+      expect(() => labD50ToSrgb(lab)).not.toThrow();
+      expect(lReads).toBe(1);
+
+      let rgbReads = 0;
+      const ink = {
+        get rgb() {
+          rgbReads += 1;
+          return rgbReads === 1 ? { r: 100, g: 150, b: 200 } : { r: Number.NaN, g: 0, b: 0 };
+        },
+        tintPct: 50,
+      };
+      expect(() => blendSubtractiveInksToRgb([ink])).not.toThrow();
+      expect(rgbReads).toBe(1);
+      expect(applyTintToRgb({ r: 0, g: 0, b: 0 }, 0)).toEqual({ r: 255, g: 255, b: 255 });
+    });
+
+    it("P53-T05 (E-05): normalizeOptionalTint returns 0 fail-safe for non-number runtime values", () => {
+      expect(normalizeOptionalTint(undefined)).toBeUndefined();
+      expect(normalizeOptionalTint(null)).toBeUndefined();
+      expect(normalizeOptionalTint(-0)).toBe(0);
+      expect(normalizeOptionalTint("50" as never)).toBe(0);
+      expect(normalizeOptionalTint({} as never)).toBe(0);
+      expect(clampTintPercent("50" as never)).toBe(0);
+    });
+
+    it("P53-T06 (E-06): breakInkAliasCycles ignores null and forbidden __proto__ keys", () => {
+      expect(() => breakInkAliasCycles(null as never)).not.toThrow();
+      const inks = JSON.parse('{"SpotA":{"aliasTo":"__proto__"},"__proto__":{"aliasTo":"SpotA"}}');
+      expect(() => breakInkAliasCycles(inks)).not.toThrow();
+      expect(inks.SpotA.aliasTo).toBe("__proto__");
+    });
+
+    it("P53-T07 (E-09): mergeCoupledTextColorLayer ignores blank color overrides while resetting on non-empty override", () => {
+      const base = { color: "SpotA", colorTint: 40, colorOverprint: true };
+      expect(mergeCoupledTextColorLayer(base, { color: "" })).toEqual(base);
+      expect(mergeCoupledTextColorLayer(base, { color: "   " })).toEqual(base);
+      expect(mergeCoupledTextColorLayer(base, { color: "SpotB" })).toEqual({ color: "SpotB" });
+    });
+
+    it("P53-T08 (E-07, E-08): note query uses coupled color merge & character style extraction drops orphan tint/overprint", () => {
+      const noteResult = queryNoteRunStyleAt(
+        {
+          note: {
+            id: "fn-1",
+            content: [{ content: "Hi", textInlineStyle: { color: "SpotB" } }],
+          },
+          effectiveTextStyle: { color: "SpotA", colorTint: 50, colorOverprint: true },
+          effectiveParagraphStyle: {},
+          documentStyles: undefined,
+        },
+        0,
+      );
+      expect(noteResult.style.color).toBe("SpotB");
+      expect(noteResult.style.colorTint).toBeUndefined();
+      expect(noteResult.style.colorOverprint).toBeUndefined();
+
+      const extracted = extractStyleOverridePayload({
+        targetType: "character",
+        styleName: "CharStyle",
+        mixed: false,
+        override: { color: "SpotA" },
+        plain: "AB",
+        runMap: [
+          { start: 0, end: 1, style: { color: "SpotA", colorTint: 50, colorOverprint: true } },
+          { start: 1, end: 2, style: { color: "SpotB", colorTint: 50, colorOverprint: true } },
+        ],
+        offset: 0,
+        selection: { start: 0, end: 2 },
+        startBlock: 0,
+        baseTextStyle: {},
+        baseParagraphStyle: {},
+        block: undefined,
+      } as never);
+      expect(extracted?.textStylePatch.color).toBeUndefined();
+      expect(extracted?.textStylePatch.colorTint).toBeUndefined();
+      expect(extracted?.textStylePatch.colorOverprint).toBeUndefined();
+    });
+
+    it("P53-T10 (E-11, E-12): traverses and normalizes paragraphStyle.listStyle.markerStyle", () => {
+      const doc = makeMinimalDoc({
+        paragraphStyle: {
+          listStyle: {
+            type: "bullet",
+            markerStyle: {
+              color: "SpotMarker",
+              colorTint: -0,
+              colorOverprint: "bad" as unknown as boolean,
+            },
+          },
+        },
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotMarker: makeSpot("Marker"),
+        },
+      });
+      expect(countSwatchReferences(doc, "SpotMarker")).toBeGreaterThanOrEqual(1);
+      expect(findUnusedSwatches(doc)).not.toContain("SpotMarker");
+      const renamed = renameColorInDocumentData(doc, "SpotMarker", "SpotRenamed");
+      expect(renamed.paragraphStyle?.listStyle?.markerStyle?.color).toBe("SpotRenamed");
+      const norm = normalizeDocumentData(doc);
+      expect(Object.is(norm.paragraphStyle?.listStyle?.markerStyle?.colorTint, +0)).toBe(true);
+      expect(norm.paragraphStyle?.listStyle?.markerStyle?.colorOverprint).toBeUndefined();
+    });
+
+    it("P53-T11 (E-13): synchronizeBookDocument and detectBookSyncDrift agree on deletedMixedKeys in inkManager", () => {
+      const source = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeProcess(0, 100, 100, 0),
+        },
+        inkManager: { inks: { SpotB: { solidity: 0.8 } } },
+      });
+      const target = makeMinimalDoc({
+        id: "tgt",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          MixedLocal: {
+            kind: "mixed-ink",
+            components: [
+              { name: "SpotA", type: "spot", tint: 50 },
+              { name: "Cyan", type: "process", tint: 20 },
+            ],
+          },
+        },
+        inkManager: { inks: { MixedLocal: { solidity: 0.5 } } },
+      });
+      const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+      expect(synced.inkManager?.inks?.MixedLocal).toBeUndefined();
+      const drift = detectBookSyncDrift(
+        {
+          id: "b",
+          name: "b",
+          styleSourceDocumentId: "src",
+          documents: [
+            { id: "src", name: "s", path: "s" },
+            { id: "tgt", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src", source],
+          ["tgt", synced],
+        ]),
+        { colors: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P53-T12 (E-14): rejects aliasTo pointing to dropped corrupted color while keeping external placed spot", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          BadProc: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 999, m: 0, y: 0, k: 0 } } as never,
+        },
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "BadProc" },
+            SpotB: { aliasTo: "PlacedSpot" },
+          },
+        },
+      });
+      const norm = normalizeDocumentData(doc);
+      expect(norm.inkManager?.inks?.SpotA?.aliasTo).toBeUndefined();
+      expect(norm.inkManager?.inks?.SpotB?.aliasTo).toBe("PlacedSpot");
+    });
+
+    it("P53-T14 (E-15): normalizeBookData handles malformed/null fields without throwing", () => {
+      const bad = {
+        id: "b",
+        name: "B",
+        documents: {} as never,
+        numberingOptions: null as never,
+        syncOptions: null as never,
+      };
+      const norm = normalizeBookData(bad);
+      expect(norm.documents).toEqual([]);
+      expect(norm.numberingOptions).toBeUndefined();
+      expect(norm.syncOptions).toBeUndefined();
+    });
+
+    it("P53-T15 (E-20): ColorRegistryEngineImpl tolerates null init and blank/forbidden keys", () => {
+      const impl = ColorRegistryEngineImpl.create();
+      expect(() => impl.init(null as never)).not.toThrow();
+      expect(impl.getSwatch("__proto__")).toBeUndefined();
+    });
+
+    it("P53-T16 (E-16): isVisibleColorOverprint & isTextFillOverprintActive reject whitespace and transparent", () => {
+      expect(isVisibleColorOverprint("   ", true)).toBe(false);
+      expect(isVisibleColorOverprint("SpotA", true, "transparent")).toBe(false);
+      expect(isVisibleColorOverprint("[None]", true)).toBe(false);
+      expect(isVisibleColorOverprint("SpotA", true, "#FF0000")).toBe(true);
+      expect(isTextFillOverprintActive("SpotA", true, "transparent")).toBe(false);
+      expect(isTextFillOverprintActive("SpotA", true, "#FF0000")).toBe(true);
     });
   });
 });

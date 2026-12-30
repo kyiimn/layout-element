@@ -792,7 +792,7 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
     if (hasColorOverride) {
-      charEl.style.color = fillPaint.name !== ''
+      charEl.style.color = fillPaint.name.trim() !== ''
         ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
         : '';
     }
@@ -820,7 +820,7 @@ export class LayoutColumnElement extends HTMLElement {
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
       if (outlineEm > 0 && outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-        const outlineColorKey = outlinePaint.name !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+        const outlineColorKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
         const outlineCssColor = ColorRegistry.getInstance().getCSSColor(
           outlineColorKey,
           outlinePaint.tint,

@@ -7,7 +7,7 @@ import type {
 } from "@/types";
 import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "@/constants/defaults";
 import { normalizeListLevel } from "@/engine/list-numbering";
-import { mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
+import { COUPLED_TEXT_COLOR_CHANNELS, mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
 import {
   areParagraphFieldValuesEqual,
   resolveBlockBaseParagraphStyle,
@@ -343,6 +343,16 @@ export const extractStyleOverridePayload = (params: {
         if (val === undefined) continue;
         if (matchingEntries.every((e) => (e.style as Record<string, unknown> | undefined)?.[key] === val)) {
           (textStylePatch as Record<string, unknown>)[key] = val;
+        }
+      }
+      for (const [colorKey, tintKey, opKey] of COUPLED_TEXT_COLOR_CHANNELS) {
+        const anyHasExplicitColor = matchingEntries.some((e) => {
+          const c = (e.style as Record<string, unknown> | undefined)?.[colorKey];
+          return typeof c === "string" && c.trim() !== "";
+        });
+        if (anyHasExplicitColor && (textStylePatch as Record<string, unknown>)[colorKey] === undefined) {
+          delete (textStylePatch as Record<string, unknown>)[tintKey];
+          delete (textStylePatch as Record<string, unknown>)[opKey];
         }
       }
     }

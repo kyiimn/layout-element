@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -748,14 +748,23 @@ export class LayoutFrameElement extends HTMLElement {
         (this._borderBottomWidth ?? 0) > 0 ||
         (this._borderLeftWidth ?? 0) > 0 ||
         (this._borderRightWidth ?? 0) > 0);
-    const resolvedLineColorForOp = this._shape === 'line'
-      ? resolveLineStyle(this._lineStyle).strokeColor
+    const resolvedLineForOp = this._shape === 'line'
+      ? resolveLineStyle(this._lineStyle)
+      : undefined;
+    const resolvedLineCssForOp = resolvedLineForOp
+      ? resolveCssColorName(resolvedLineForOp.strokeColor, resolvedLineForOp.strokeTint)
+      : undefined;
+    const resolvedBgCssForOp = this._backgroundColor
+      ? resolveCssColorName(this._backgroundColor, this._backgroundTint)
+      : undefined;
+    const resolvedBorderCssForOp = this._borderColor
+      ? resolveCssColorName(this._borderColor, this._borderTint)
       : undefined;
     const hasActiveHostOverprint =
       this._shape === 'line'
-        ? isVisibleColorOverprint(resolvedLineColorForOp, this._lineStyle?.strokeOverprint)
-        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint))
-          || (hasVisibleBorder && isVisibleColorOverprint(this._borderColor, this._borderOverprint));
+        ? isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp)
+        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCssForOp))
+          || (hasVisibleBorder && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp));
     if (hasActiveHostOverprint) {
       this.setAttribute('data-overprint', 'true');
     } else {
@@ -1018,11 +1027,14 @@ export class LayoutFrameElement extends HTMLElement {
    * @throws 없음
    */
   private _hasVisibleBorderColor(): boolean {
-    return (
-      Boolean(this.borderColor) &&
-      this.borderColor !== SYSTEM_SWATCH_NONE &&
-      (this._borderStyle as string) !== 'none'
-    );
+    if (
+      !this.borderColor ||
+      this.borderColor === SYSTEM_SWATCH_NONE ||
+      (this._borderStyle as string) === 'none'
+    ) {
+      return false;
+    }
+    return resolveCssColorName(this.borderColor, this._borderTint) !== 'transparent';
   }
 
   private _renderEllipseOverlay(): void {
@@ -1190,7 +1202,7 @@ export class LayoutFrameElement extends HTMLElement {
 
     const colorRegistry = ColorRegistry.getInstance();
     const resolved = resolveLineStyle(this._lineStyle);
-    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor, this._lineStyle?.strokeTint);
+    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor, resolved.strokeTint);
     const cy = hMm / 2;
 
     if (this._lineOverlayEl) {
@@ -1231,8 +1243,8 @@ export class LayoutFrameElement extends HTMLElement {
     const endPrim = computeArrowheadGeometry(resolved.endArrow, resolved.strokeWidth, resolved.arrowScale, wMm, cy, 1);
     const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
 
-    const lineVisible = resolved.strokeColor !== SYSTEM_SWATCH_NONE;
-    const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint);
+    const lineVisible = resolved.strokeColor !== SYSTEM_SWATCH_NONE && cssColor !== 'transparent';
+    const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor);
 
     // 3. 선 본체 스트로크
     if (seg !== null && lineVisible) {
@@ -1452,10 +1464,13 @@ export class LayoutFrameElement extends HTMLElement {
         return;
       }
 
-      for (const { dir, outerStyle, innerStyle } of directions) {
+      for (const { dir, width, outerStyle, innerStyle } of directions) {
+        const dirOverprint = this._hasVisibleBorderColor() && width > 0 && isVisibleColorOverprint(this.borderColor, this._borderOverprint);
         if (this._borderEls[dir] && this._borderEls[dir]!.isConnected) {
           const border = this._borderEls[dir]!;
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
+          if (dirOverprint) border.setAttribute('data-overprint', 'true');
+          else border.removeAttribute('data-overprint');
           const borderInside = border.firstElementChild as HTMLDivElement | null;
           if (borderInside) {
             Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(borderInside.style, innerStyle);
@@ -1463,6 +1478,7 @@ export class LayoutFrameElement extends HTMLElement {
         } else {
           const border = document.createElement('div');
           border.setAttribute('border', dir);
+          if (dirOverprint) border.setAttribute('data-overprint', 'true');
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
           const borderInside = document.createElement('div');
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(borderInside.style, innerStyle);

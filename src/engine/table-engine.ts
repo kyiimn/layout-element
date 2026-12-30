@@ -1157,13 +1157,16 @@ export class TableEngine {
         }
 
         const cellOrigin = tPoint(cellAbsRect.absLeft, cellAbsRect.absTop);
-        const resolvedBg = cellData?.backgroundColor && colorRegistry
-          ? colorRegistry.get(cellData.backgroundColor)
+        const cellBgName = typeof cellData?.backgroundColor === 'string' && cellData.backgroundColor.trim() !== ''
+          ? cellData.backgroundColor
           : undefined;
-        const resolvedBgSpec = cellData?.backgroundColor && colorRegistry
-          ? colorRegistry.getPrintColorSpec(cellData.backgroundColor, {
-              ...(cellData.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
-              ...(cellData.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
+        const resolvedBg = cellBgName !== undefined && colorRegistry
+          ? colorRegistry.get(cellBgName)
+          : undefined;
+        const resolvedBgSpec = cellBgName !== undefined && colorRegistry
+          ? colorRegistry.getPrintColorSpec(cellBgName, {
+              ...(cellData?.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
+              ...(cellData?.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
               isTextOrLine: false,
               ...(inkManager !== undefined ? { inkManager } : {}),
             })

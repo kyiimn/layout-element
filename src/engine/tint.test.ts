@@ -12,7 +12,7 @@ describe("tint SSOT non-finite normalization (WU-11-05/06)", () => {
     expect(normalizeOptionalTint(42.5)).toBe(42.5);
     expect(normalizeOptionalTint(100)).toBeUndefined();
     expect(normalizeOptionalTint(150)).toBeUndefined();
-    expect(normalizeOptionalTint("bad")).toBeUndefined();
+    expect(normalizeOptionalTint("bad")).toBe(0);
   });
 
   it("keeps firstTint clamping consistent with clampTintPercent", () => {

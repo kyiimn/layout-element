@@ -23,7 +23,7 @@ import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
-import { SYSTEM_SWATCH_NONE } from "@/types";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 import type { TextFrameEngineData } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -494,8 +494,9 @@ export class LayoutTextFrameElement extends HTMLElement {
         .filter((seg) => seg.color !== SYSTEM_SWATCH_NONE)
         .map((seg) => {
           const line = document.createElement('div');
-          const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
-          if (isVisibleColorOverprint(seg.color, seg.overprint)) line.setAttribute('data-overprint', 'true');
+          const resolvedRuleColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;
+          const cssColor = colorRegistry.getCSSColor(resolvedRuleColor, seg.tint);
+          if (isVisibleColorOverprint(resolvedRuleColor, seg.overprint, cssColor)) line.setAttribute('data-overprint', 'true');
           Object.assign(line.style, {
             position: 'absolute',
             left: `${seg.x}mm`,

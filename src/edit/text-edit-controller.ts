@@ -3383,8 +3383,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint);
-    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint);
+    const fillCss = fillPaint.name.trim() !== '' && fillPaint.name !== '[None]'
+      ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
+      : undefined;
+    const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== '' && outlinePaint.name !== '[None]'
+      ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
+      : undefined;
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss);
+    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {
@@ -3516,7 +3522,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (isVisibleColorOverprint(colorName, colorOverprint)) decoEl.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(colorName, colorOverprint, cssColor)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;

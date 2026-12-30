@@ -179,6 +179,8 @@ export type LineSpan = {
   lineTopMm: number;
   /** 이 스팬이 산출된 라인 데이터 (동등 판정 소스 — live 참조) */
   lineData: TextLineData;
+  /** 라인 데코에 베이크된 기본 텍스트 페인트 키 */
+  defaultMainPaintKey?: string;
 };
 
 /**
@@ -437,9 +439,22 @@ export function buildTextFrameDrawList(
       // 명령 객체 신규 할당 0. 라인 명령은 (lineLeftMm, lineTopMm)이 bake되어 있으므로
       // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
       // cumulativeTop이 이동) 판정 실패 — 재구성.
+      const defaultMainPaint = resolveTextRunPaint(
+        undefined,
+        paragraphStyleRef.textStyle,
+        paragraphStyleRef.inheritStyle,
+        'color',
+      );
+      const defaultMainPaintKey = `${defaultMainPaint.name}\0${defaultMainPaint.tint ?? ''}\0${defaultMainPaint.overprint ?? ''}`;
       const prevSpan = prevSpans.get(colIdx * 10000 + li);
       const prev = previous;
-      if (prev !== null && prev !== undefined && prevSpan && lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)) {
+      if (
+        prev !== null &&
+        prev !== undefined &&
+        prevSpan &&
+        prevSpan.defaultMainPaintKey === defaultMainPaintKey &&
+        lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)
+      ) {
         // 라인 내용 불변 — 명령 객체 공유 (slice 복사, 객체 할당 없음)
         const reuseStart = chars.length;
         const reuseDecoStart = decos.length;
@@ -477,7 +492,7 @@ export function buildTextFrameDrawList(
         // 이후 스팬의 [start, end)가 어긋나 paint slice가 다른 라인의 명령을
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
-        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, lineData });
+        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, lineData, defaultMainPaintKey });
         cumulativeTopMm += sb + lineH + sa;
         continue;
       }
@@ -564,12 +579,6 @@ export function buildTextFrameDrawList(
 
       // deco.x는 파트 로컬 좌표다 — 글자 루프와 동일하게 left+width를 누적해야
       // 둘째 파트부터 어긋나지 않는다 (part.left는 이전 파트 끝에서의 갭).
-      const defaultMainPaint = resolveTextRunPaint(
-        undefined,
-        paragraphStyleRef.textStyle,
-        paragraphStyleRef.inheritStyle,
-        'color',
-      );
       let decoStartMm = 0;
       for (const part of lineData.parts) {
         if (!part || part.content.length === 0) {
@@ -629,7 +638,7 @@ export function buildTextFrameDrawList(
         decoStartMm += part.width;
       }
 
-      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, lineData });
+      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, lineData, defaultMainPaintKey });
       cumulativeTopMm += sb + lineH + sa;
     }
   }
