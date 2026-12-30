@@ -216,7 +216,7 @@ export function opacityToHex(opacity: number): string {
  *
  * @param lab - CIE Lab 색상 (D50 백색점)
  * @returns sRGB 채널 (0~255) 및 색역 이탈 여부
- * @throws 없음 — 입력 범위를 벗어난 값은 클램프된다
+ * @throws {RangeError} lab이 null/비객체이거나 l/a/b 중 비유한 값이 포함된 경우
  *
  * @example
  * ```ts

@@ -14,6 +14,7 @@ import type {
   CMYKColor,
   CMYKColorSet,
   ColorSwatchEntry,
+  LabColor,
   MixedInkColorSwatch,
   PrintColorSpec,
   PrintColorSpecOptions,
@@ -99,6 +100,15 @@ const hasValidCmyk = (cmyk: unknown): cmyk is CMYKColor =>
   isValidCmykByte((cmyk as CMYKColor).m) &&
   isValidCmykByte((cmyk as CMYKColor).y) &&
   isValidCmykByte((cmyk as CMYKColor).k);
+
+const isFiniteInRange = (v: unknown, min: number, max: number): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+
+const hasValidLab = (lab: unknown): lab is LabColor =>
+  isPlainObjectRecord(lab) &&
+  isFiniteInRange((lab as LabColor).l, 0, 100) &&
+  isFiniteInRange((lab as LabColor).a, -128, 127) &&
+  isFiniteInRange((lab as LabColor).b, -128, 127);
 
 const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
 const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
@@ -810,15 +820,24 @@ const combineCmykSubtractive = (base: CMYKColor, addition: CMYKColor): CMYKColor
  * @throws 없음
  */
 const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
-  if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
+  if (swatch.colorModel === "lab" && hasValidLab(swatch.lab)) {
     return {
       model: "lab",
-      lab: { ...swatch.lab },
-      ...(hasValidCmyk(swatch.cmyk) ? { fallbackCmyk: { ...swatch.cmyk } } : {}),
+      lab: { l: swatch.lab.l, a: swatch.lab.a, b: swatch.lab.b },
+      ...(hasValidCmyk(swatch.cmyk)
+        ? {
+            fallbackCmyk: {
+              c: swatch.cmyk.c,
+              m: swatch.cmyk.m,
+              y: swatch.cmyk.y,
+              k: swatch.cmyk.k,
+            },
+          }
+        : {}),
     };
   }
   const safeCmyk = hasValidCmyk(swatch.cmyk)
-    ? { ...swatch.cmyk }
+    ? { c: swatch.cmyk.c, m: swatch.cmyk.m, y: swatch.cmyk.y, k: swatch.cmyk.k }
     : { c: 0, m: 0, y: 0, k: 255 };
   return { model: "cmyk", cmyk: safeCmyk };
 };
@@ -920,19 +939,12 @@ export class ColorResolver {
     if (swatch.systemRole === "paper" || swatch.systemRole === "none" || name === SYSTEM_SWATCH_PAPER) {
       return { r: 255, g: 255, b: 255 };
     }
-    if (swatch.colorModel === "lab" && swatch.lab !== undefined) {
+    if (swatch.colorModel === "lab" && hasValidLab(swatch.lab)) {
       if (swatch.colorType !== "spot" && hasValidCmyk(swatch.cmyk)) {
         return cmykToRgb(swatch.cmyk);
       }
-      if (
-        Number.isFinite(swatch.lab.l) &&
-        Number.isFinite(swatch.lab.a) &&
-        Number.isFinite(swatch.lab.b)
-      ) {
-        const rgb = labD50ToSrgb(swatch.lab);
-        return { r: rgb.r, g: rgb.g, b: rgb.b };
-      }
-      return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : { r: 0, g: 0, b: 0 };
+      const rgb = labD50ToSrgb({ l: swatch.lab.l, a: swatch.lab.a, b: swatch.lab.b });
+      return { r: rgb.r, g: rgb.g, b: rgb.b };
     }
     return hasValidCmyk(swatch.cmyk) ? cmykToRgb(swatch.cmyk) : { r: 0, g: 0, b: 0 };
   }
@@ -977,7 +989,7 @@ export class ColorResolver {
 
     if (!Array.isArray(entry.components)) return ordered;
     for (const comp of entry.components) {
-      if (typeof comp !== "object" || comp === null) continue;
+      if (!isPlainObjectRecord(comp)) continue;
       const compTint = normalizeTint(comp.tint) * factor;
       if (comp.type === "process") {
         if (!Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)) continue;
@@ -989,6 +1001,9 @@ export class ColorResolver {
           indexByKey.set(key, ordered.length);
           ordered.push({ type: "process", name: comp.name, tint: compTint });
         }
+        continue;
+      }
+      if (comp.type !== "spot" || typeof comp.name !== "string") {
         continue;
       }
       if (comp.name === SYSTEM_SWATCH_NONE || comp.name === SYSTEM_SWATCH_PAPER) {
@@ -1061,6 +1076,25 @@ export class ColorResolver {
     return result;
   }
 
+  private _resolvesToNone(name: string): boolean {
+    const visited = new Set<string>();
+    let current = name;
+    while (!visited.has(current)) {
+      if (current === SYSTEM_SWATCH_NONE) return true;
+      visited.add(current);
+      const entry = this._resolveEntry(current);
+      if (!entry) return false;
+      if (entry.kind === "base") return entry.systemRole === "none";
+      if (entry.kind === "tint") {
+        if (typeof entry.parentName !== "string") return false;
+        current = entry.parentName;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
   /**
    * 색상 이름으로 CSS 색상 문자열을 반환한다 (Tint는 불투명 망점 보간).
    *
@@ -1071,10 +1105,8 @@ export class ColorResolver {
    */
   getCSSColor(name: string, tint?: number): string {
     this._assertReadyName(name, "getCSSColor");
-    if (name === SYSTEM_SWATCH_NONE) return "transparent";
     if (name === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
-    const entry = this._resolveEntry(name);
-    if (entry?.kind === "base" && entry.systemRole === "none") return "transparent";
+    if (this._resolvesToNone(name)) return "transparent";
 
     return rgbToHex(this._resolveRgb(name, normalizeTint(tint), new Set()));
   }
@@ -1361,7 +1393,7 @@ export class ColorResolver {
     };
     if (!Array.isArray(swatch.components)) return { kind: "none" };
     for (const comp of swatch.components) {
-      if (typeof comp !== "object" || comp === null) continue;
+      if (!isPlainObjectRecord(comp)) continue;
       const tint = normalizeTint(comp.tint) * tintFactor;
       if (comp.type === "spot") {
         const resolved = this._resolveSpotBaseAndTint(comp.name);
@@ -1456,8 +1488,7 @@ export class ColorResolver {
     if (!Array.isArray(entry.components)) return false;
     return entry.components.some(
       (comp) =>
-        typeof comp === "object" &&
-        comp !== null &&
+        isPlainObjectRecord(comp) &&
         comp.type === "spot" &&
         isValidMixedInkSpotComponent(this._colorSet, comp.name),
     );
