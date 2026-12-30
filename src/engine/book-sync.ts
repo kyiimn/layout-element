@@ -396,16 +396,27 @@ const planMixedInkGroups = (
   options: BookSyncOptions,
   colors?: CMYKColorSet,
 ): BookSyncPlanOutcome<MixedInkGroupDef[]> => {
-  if (options.colors === false || !Array.isArray(source) || source.length === 0) {
+  if (options.colors === false) {
     return { events: [], next: target };
   }
+  const sourceGroups = Array.isArray(source) ? source : [];
+  const targetGroups = Array.isArray(target) ? target : [];
+  if (sourceGroups.length === 0 && targetGroups.length === 0) {
+    return { events: [], next: target };
+  }
+
   const events: BookSyncPlanEvent[] = [];
-  const next: MixedInkGroupDef[] = Array.isArray(target)
-    ? target
-        .filter((g): g is MixedInkGroupDef => isPlainObjectRecord(g) && typeof g.id === "string")
-        .map((g) => clone(g))
-    : [];
-  for (const sourceGroup of source) {
+  let mutated = false;
+  const next: MixedInkGroupDef[] = [];
+  for (const g of targetGroups) {
+    if (isPlainObjectRecord(g) && typeof g.id === "string") {
+      next.push(clone(g));
+    } else {
+      mutated = true;
+    }
+  }
+
+  for (const sourceGroup of sourceGroups) {
     if (!isPlainObjectRecord(sourceGroup) || typeof sourceGroup.id !== "string") continue;
     const key = `mixedInkGroup:${sourceGroup.id}`;
     const idx = next.findIndex((g) => g.id === sourceGroup.id);
@@ -413,6 +424,7 @@ const planMixedInkGroups = (
     if (idx < 0) {
       next.push(incoming);
       events.push({ category: "colors", kind: "added", key });
+      mutated = true;
       continue;
     }
     const existing = next[idx];
@@ -421,12 +433,18 @@ const planMixedInkGroups = (
     } else {
       next[idx] = incoming;
       events.push({ category: "colors", kind: "updated", key });
+      mutated = true;
     }
   }
+
   if (colors) {
     const filtered: MixedInkGroupDef[] = [];
     for (const group of next) {
-      if (!Array.isArray(group.inks)) continue;
+      if (!Array.isArray(group.inks)) {
+        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        mutated = true;
+        continue;
+      }
       const validInks = group.inks.filter(
         (ink) =>
           isPlainObjectRecord(ink) &&
@@ -435,16 +453,25 @@ const planMixedInkGroups = (
       );
       if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
         events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        mutated = true;
         continue;
       }
       if (validInks.length !== group.inks.length) {
         filtered.push({ ...group, inks: validInks });
         events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        mutated = true;
       } else {
         filtered.push(group);
       }
     }
+    if (!mutated && sourceGroups.length === 0) {
+      return { events: [], next: target };
+    }
     return { events, next: filtered.length > 0 ? filtered : undefined };
+  }
+
+  if (!mutated && sourceGroups.length === 0) {
+    return { events: [], next: target };
   }
   return { events, next: next.length > 0 ? next : undefined };
 };
@@ -560,10 +587,15 @@ const planInkManager = (
     }
     return { events: [{ category: "colors", kind: "added", key }], next: merged };
   }
-  if (areStructuredValuesEqual(target === undefined ? undefined : normalizeEmptyInks(target), merged)) {
+  const normalizedTarget = normalizeEmptyInks(target);
+  const nextValue = hasMergedFields ? merged : undefined;
+  if (!hasMergedFields && Object.keys(normalizedTarget).length === 0) {
+    return { events: [{ category: "colors", kind: "unchanged", key }], next: undefined };
+  }
+  if (areStructuredValuesEqual(normalizedTarget, merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
   }
-  return { events: [{ category: "colors", kind: "updated", key }], next: merged };
+  return { events: [{ category: "colors", kind: "updated", key }], next: nextValue };
 };
 
 const masterMatchKey = (master: MasterPageData): string =>
@@ -866,7 +898,7 @@ export const synchronizeBookDocument = (
  * @param options - 동기화 옵션
  * @param targetDocIds - 동기화 대상 문서 ID 목록 (생략 시 소스 제외 전체)
  * @returns 동기화된 문서 맵·변경 문서 ID 목록·문서별 리포트
- * @throws 없음
+ * @throws {Error} 색상 스와치에 순환 참조(cycle)가 감지된 경우 (`synchronizeBookDocument` 위임)
  */
 export const synchronizeBook = (
   book: BookData,

@@ -357,6 +357,7 @@ export class LayoutTableElement extends HTMLElement {
       areas,
       fnEffText: fnStyles.textStyle,
       fallbackTextStyle: areaData.metricsEngine.effectiveTextStyle,
+      fallbackInheritStyle: areaData.metricsEngine.inheritStyle,
       datasetAttr: "tableFootnoteArea",
       originMm: areaData.frameContentOffsetMm,
       glyphTopRelativeToBlock: true,

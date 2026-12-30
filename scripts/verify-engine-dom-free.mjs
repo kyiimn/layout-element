@@ -30,7 +30,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'engine'
 const TOKENS = [
   /\bdocument\./,
   /\bwindow\./,
-  /(?<![.\w$])(?:window|document)(?!\s*[?:]|\w|\$)/,
+  /(?<![.\w$])(?:window|document)(?!\s*\?:|\s*:|\w|\$)/,
   /\bnavigator\./,
   /\blocation\./,
   /\bscreen\./,

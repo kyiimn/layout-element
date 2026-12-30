@@ -17,6 +17,7 @@ import { DEFAULT_FONT_SIZE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDEN
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
+import { resolveTextRunPaint } from "./text-color-inheritance";
 import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
@@ -563,6 +564,12 @@ export function buildTextFrameDrawList(
 
       // deco.x는 파트 로컬 좌표다 — 글자 루프와 동일하게 left+width를 누적해야
       // 둘째 파트부터 어긋나지 않는다 (part.left는 이전 파트 끝에서의 갭).
+      const defaultMainPaint = resolveTextRunPaint(
+        undefined,
+        paragraphStyleRef.textStyle,
+        paragraphStyleRef.inheritStyle,
+        'color',
+      );
       let decoStartMm = 0;
       for (const part of lineData.parts) {
         if (!part || part.content.length === 0) {
@@ -571,6 +578,15 @@ export function buildTextFrameDrawList(
         }
         decoStartMm += part.left;
         for (const deco of part.decorationRects ?? []) {
+          const resolvedDecoColorName = firstNonEmpty(deco.colorName, '');
+          const useDefaultMain = resolvedDecoColorName === '';
+          const finalDecoColorName = useDefaultMain
+            ? defaultMainPaint.name
+            : resolvedDecoColorName;
+          const finalDecoTint = useDefaultMain ? defaultMainPaint.tint : deco.colorTint;
+          const finalDecoOverprint = useDefaultMain
+            ? (deco.colorOverprint ?? defaultMainPaint.overprint)
+            : deco.colorOverprint;
           decos.push({
             kind: 'deco',
             decoKind: deco.kind,
@@ -578,9 +594,9 @@ export function buildTextFrameDrawList(
             yMm: lineTopMm + deco.y,
             widthMm: deco.width,
             heightMm: deco.height,
-            colorName: firstNonEmpty(deco.colorName, ''),
-            ...(deco.colorTint !== undefined && { colorTint: deco.colorTint }),
-            ...(deco.colorOverprint !== undefined && { colorOverprint: deco.colorOverprint }),
+            colorName: finalDecoColorName,
+            ...(finalDecoTint !== undefined && { colorTint: finalDecoTint }),
+            ...(finalDecoOverprint !== undefined && { colorOverprint: finalDecoOverprint }),
           });
         }
         for (const varRect of part.variableRects ?? []) {
@@ -629,8 +645,25 @@ export function buildTextFrameDrawList(
         inheritStyle: engine.inheritStyle,
       }
     : paragraphStyleRef;
+  const fnDefaultPaint = glyphAreas.length > 0
+    ? resolveTextRunPaint(
+        undefined,
+        fnParagraphStyleRef.textStyle,
+        engine.declaredTextStyle,
+        'color',
+        fnParagraphStyleRef.inheritStyle,
+      )
+    : undefined;
   for (const gArea of glyphAreas) {
     if (gArea.rule !== null) {
+      const ruleUsesDefault = gArea.rule.colorName === '';
+      const ruleColorName = ruleUsesDefault
+        ? (fnDefaultPaint?.name ?? '')
+        : gArea.rule.colorName;
+      const ruleTint = ruleUsesDefault ? fnDefaultPaint?.tint : gArea.rule.tint;
+      const ruleOverprint = ruleUsesDefault
+        ? (gArea.rule.overprint ?? fnDefaultPaint?.overprint)
+        : gArea.rule.overprint;
       footnoteRules.push({
         kind: 'footnoteRule',
         xMm: gArea.rule.xMm,
@@ -638,9 +671,9 @@ export function buildTextFrameDrawList(
         widthMm: gArea.rule.widthMm,
         weightMm: gArea.rule.weightMm,
         style: gArea.rule.style,
-        colorName: gArea.rule.colorName,
-        ...(gArea.rule.tint !== undefined && { tint: gArea.rule.tint }),
-        ...(gArea.rule.overprint !== undefined && { overprint: gArea.rule.overprint }),
+        colorName: ruleColorName,
+        ...(ruleTint !== undefined && { tint: ruleTint }),
+        ...(ruleOverprint !== undefined && { overprint: ruleOverprint }),
       });
     }
     for (const gBlock of gArea.blocks) {
@@ -661,6 +694,15 @@ export function buildTextFrameDrawList(
         });
       }
       for (const deco of gBlock.decos) {
+        const resolvedDecoColorName = firstNonEmpty(deco.colorName, '');
+        const useDefaultFn = resolvedDecoColorName === '';
+        const finalDecoColorName = useDefaultFn
+          ? (fnDefaultPaint?.name ?? '')
+          : resolvedDecoColorName;
+        const finalDecoTint = useDefaultFn ? fnDefaultPaint?.tint : deco.colorTint;
+        const finalDecoOverprint = useDefaultFn
+          ? (deco.colorOverprint ?? fnDefaultPaint?.overprint)
+          : deco.colorOverprint;
         decos.push({
           kind: 'deco',
           decoKind: deco.kind,
@@ -668,9 +710,9 @@ export function buildTextFrameDrawList(
           yMm: deco.yMm,
           widthMm: deco.widthMm,
           heightMm: deco.heightMm,
-          colorName: firstNonEmpty(deco.colorName, ''),
-          ...(deco.colorTint !== undefined && { colorTint: deco.colorTint }),
-          ...(deco.colorOverprint !== undefined && { colorOverprint: deco.colorOverprint }),
+          colorName: finalDecoColorName,
+          ...(finalDecoTint !== undefined && { colorTint: finalDecoTint }),
+          ...(finalDecoOverprint !== undefined && { colorOverprint: finalDecoOverprint }),
         });
       }
     }

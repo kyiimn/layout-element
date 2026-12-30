@@ -78,4 +78,71 @@ describe("renderFootnoteAreasToDom", () => {
     expect(span?.style.left).toBe("5mm");
     expect(span?.style.top).toBe("1mm");
   });
+
+  it("P50 matrix E-02: inherits fallbackInheritStyle spot color, tint, overprint, and outline for footnote glyphs/rule/deco", () => {
+    const host = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: {
+            xMm: 0,
+            yMm: 0,
+            widthMm: 30,
+            weightMm: 0.2,
+            style: "solid",
+            colorName: "",
+            tint: 100,
+          },
+          blocks: [
+            {
+              footnoteId: "fn-p50",
+              yMm: 5,
+              heightMm: 10,
+              decos: [
+                {
+                  kind: "underline",
+                  xMm: 0,
+                  yMm: 6,
+                  widthMm: 5,
+                  heightMm: 0.2,
+                  colorName: "",
+                  colorTint: 100,
+                },
+              ],
+              glyphs: [
+                {
+                  char: "가",
+                  xMm: 0,
+                  yMm: 5,
+                  widthMm: 3,
+                  fontSizeMm: 3,
+                  lineMaxFontSizeMm: 3,
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      fnEffText: {},
+      fallbackTextStyle: {},
+      fallbackInheritStyle: {
+        color: "SpotFn",
+        colorTint: 50,
+        colorOverprint: true,
+        outline: 0.1,
+      },
+      datasetAttr: "footnoteArea",
+    });
+
+    const rule = host.querySelector("[data-footnote-area='rule-0']") as HTMLElement | null;
+    expect(rule?.getAttribute("data-overprint")).toBe("true");
+    const blk = host.querySelector("[data-footnote-id='fn-p50']") as HTMLElement | null;
+    const deco = blk?.querySelector("div") as HTMLElement | null;
+    expect(deco?.getAttribute("data-overprint")).toBe("true");
+    const span = blk?.querySelector("span") as HTMLElement | null;
+    expect(span?.getAttribute("data-overprint")).toBe("true");
+  });
 });

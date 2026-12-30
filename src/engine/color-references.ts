@@ -50,6 +50,7 @@ import {
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
 } from "./ink-alias";
+import { clampTintPercent } from "./tint";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
@@ -852,6 +853,50 @@ const assertValidMutationTargetName = (name: string): void => {
   }
 };
 
+const assertValidMutationSourceName: (
+  name: unknown,
+  label: string,
+) => asserts name is string = (name, label) => {
+  if (typeof name !== "string" || name === "") {
+    throw new Error(`Invalid swatch ${label} name: expected a non-empty string`);
+  }
+};
+
+/**
+ * `startName` 스와치가 tint `parentName` 또는 mixed-ink `spot` 성분을 통해
+ * `sourceSet`에 속한 스와치에 직·간접적으로 의존하는지 전이적으로(DFS, cycle-safe) 검사한다.
+ */
+const dependsTransitivelyOnAny = (
+  colors: CMYKColorSet | undefined,
+  startName: string,
+  sourceSet: ReadonlySet<string>,
+): boolean => {
+  if (!colors || sourceSet.size === 0) return false;
+  const visited = new Set<string>();
+  const stack: string[] = [startName];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined || visited.has(current)) continue;
+    visited.add(current);
+    if (!Object.prototype.hasOwnProperty.call(colors, current)) continue;
+    const raw = colors[current];
+    if (raw === undefined) continue;
+    const norm = tryNormalizeSwatchEntry(raw);
+    if (norm === undefined) continue;
+    if (norm.kind === "tint") {
+      if (sourceSet.has(norm.parentName)) return true;
+      if (!visited.has(norm.parentName)) stack.push(norm.parentName);
+    } else if (norm.kind === "mixed-ink") {
+      for (const comp of norm.components) {
+        if (comp.type !== "spot") continue;
+        if (sourceSet.has(comp.name)) return true;
+        if (!visited.has(comp.name)) stack.push(comp.name);
+      }
+    }
+  }
+  return false;
+};
+
 const assertReplacementTargetSafe = (
   colors: CMYKColorSet | undefined,
   sourceSet: ReadonlySet<string>,
@@ -862,20 +907,15 @@ const assertReplacementTargetSafe = (
   if (rawTarget === undefined) return;
   const normalizedTarget = tryNormalizeSwatchEntry(rawTarget);
   if (normalizedTarget === undefined) return;
-  if (normalizedTarget.kind === "tint" && sourceSet.has(normalizedTarget.parentName)) {
+  if (
+    (normalizedTarget.kind === "tint" || normalizedTarget.kind === "mixed-ink") &&
+    dependsTransitivelyOnAny(colors, targetName, sourceSet)
+  ) {
     throw new Error(
-      `Cannot replace/merge parent swatch into its own dependent tint swatch "${targetName}"`,
+      normalizedTarget.kind === "tint"
+        ? `Cannot replace/merge parent swatch into its own dependent tint swatch "${targetName}"`
+        : `Cannot replace/merge spot swatch into dependent mixed-ink swatch "${targetName}"`,
     );
-  }
-  if (normalizedTarget.kind === "mixed-ink") {
-    const dependsOnSource = normalizedTarget.components.some(
-      (comp) => comp.type === "spot" && sourceSet.has(comp.name),
-    );
-    if (dependsOnSource) {
-      throw new Error(
-        `Cannot replace/merge spot swatch into dependent mixed-ink swatch "${targetName}"`,
-      );
-    }
   }
 };
 
@@ -900,7 +940,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): vo
 
   const degenerateTintKeys = new Set<string>();
   for (const [tintKey, rawEntry] of Object.entries(colors)) {
-    if (FORBIDDEN_INK_KEYS.has(tintKey)) continue;
+    if (FORBIDDEN_INK_KEYS.has(tintKey) || tintKey === targetName) continue;
     const normalized = tryNormalizeSwatchEntry(rawEntry);
     if (normalized === undefined || normalized.kind !== "tint") continue;
     if (normalized.parentName !== targetName) continue;
@@ -940,7 +980,11 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): vo
             grandParentName !== "[None]" &&
             grandParentName !== "[Paper]"));
       if (grandParentValid) {
-        const composedTint = roundTintTo4((normalized.tint * targetNormalized.tint) / 100);
+        const composedTint = roundTintTo4(
+          clampTintPercent(
+            (clampTintPercent(normalized.tint) * clampTintPercent(targetNormalized.tint)) / 100,
+          ),
+        );
         const mutableTint = rawEntry as { parentName: string; tint: number };
         mutableTint.parentName = grandParentName;
         mutableTint.tint = composedTint;
@@ -963,6 +1007,7 @@ export const renameColorInDocumentData = (
   from: string,
   to: string,
 ): DocumentData => {
+  assertValidMutationSourceName(from, "source");
   assertValidMutationTargetName(to);
   if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
     throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
@@ -1011,6 +1056,7 @@ export const replaceColorInDocumentData = (
   from: string,
   to: string,
 ): DocumentData => {
+  assertValidMutationSourceName(from, "source");
   assertValidMutationTargetName(to);
   if (isProtectedSwatchName(from)) {
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
@@ -1043,6 +1089,12 @@ export const mergeColorsInDocumentData = (
   targetName: string,
 ): DocumentData => {
   assertValidMutationTargetName(targetName);
+  if (!Array.isArray(sourceNames)) {
+    throw new Error("Invalid merge sourceNames: expected an array of swatch names");
+  }
+  for (const entry of sourceNames) {
+    assertValidMutationSourceName(entry, "source");
+  }
   const sourceSet = new Set(
     sourceNames.filter((name) => name !== targetName && !FORBIDDEN_INK_KEYS.has(name)),
   );
@@ -1071,6 +1123,7 @@ export const mergeColorsInDocumentData = (
     const targetIsProtected = isProtectedSwatchName(targetName);
     let targetEntry: ColorSwatchEntry | undefined =
       Object.prototype.hasOwnProperty.call(original, targetName) ? original[targetName] : undefined;
+    let selectedSourceName: string | undefined;
     let targetInserted = targetEntry !== undefined;
     if (targetEntry === undefined && !targetIsProtected) {
       const sortedSources = Array.from(sourceSet)
@@ -1081,13 +1134,8 @@ export const mergeColorsInDocumentData = (
         const norm = raw !== undefined ? tryNormalizeSwatchEntry(raw) : undefined;
         if (norm === undefined) return 99;
         if (norm.kind === "base") return 1;
-        if (norm.kind === "mixed-ink") {
-          const dependsOnSource = norm.components.some(
-            (c) => c.type === "spot" && sourceSet.has(c.name),
-          );
-          return dependsOnSource ? 99 : 2;
-        }
-        return sourceSet.has(norm.parentName) ? 99 : 3;
+        if (dependsTransitivelyOnAny(original, name, sourceSet)) return 99;
+        return norm.kind === "mixed-ink" ? 2 : 3;
       };
       const best = sortedSources
         .map((name) => ({ name, priority: pickPriority(name) }))
@@ -1101,6 +1149,7 @@ export const mergeColorsInDocumentData = (
           `Cannot merge swatches into new target "${targetName}": no non-self-dependent entry found`,
         );
       }
+      selectedSourceName = best.name;
       targetEntry = original[best.name];
     }
     const next: CMYKColorSet = {};
@@ -1112,8 +1161,8 @@ export const mergeColorsInDocumentData = (
         continue;
       }
       if (sourceSet.has(key)) {
-        if (!targetInserted && targetEntry !== undefined && value === targetEntry) {
-          next[targetName] = value;
+        if (!targetInserted && targetEntry !== undefined && key === selectedSourceName) {
+          next[targetName] = targetEntry;
           targetInserted = true;
         }
         continue;
@@ -1141,6 +1190,9 @@ export const mergeColorsInDocumentData = (
  * @throws 없음
  */
 export const countSwatchReferences = (doc: DocumentData, name: string): number => {
+  if (typeof name !== "string" || name === "" || FORBIDDEN_INK_KEYS.has(name)) {
+    return 0;
+  }
   let count = 0;
   const placedSpotNames = new Set<string>();
   visitDocumentColorSlots(

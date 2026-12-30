@@ -202,4 +202,19 @@ describe("line-geometry", () => {
       expect(computeTrimmedLineSegmentMm(3, 2, 2)).toBeNull();
     });
   });
+
+  it("P50 matrix E-05 (L-14): clamps strokeTint and preserves strokeOverprint in resolveLineStyle", () => {
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: 150, strokeOverprint: true }),
+    ).toMatchObject({ strokeColor: "SpotA", strokeTint: 100, strokeOverprint: true });
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: -10, strokeOverprint: false }),
+    ).toMatchObject({ strokeColor: "SpotA", strokeTint: 0, strokeOverprint: false });
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: 45 }),
+    ).toMatchObject({ strokeColor: "SpotA", strokeTint: 45 });
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: Number.NaN }).strokeTint,
+    ).toBeUndefined();
+  });
 });

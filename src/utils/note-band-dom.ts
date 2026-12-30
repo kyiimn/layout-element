@@ -92,12 +92,14 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
       ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
       ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-      const ruleColorName =
-        gArea.rule.colorName !== "" ? gArea.rule.colorName : inheritedDefaultPaint.name;
-      const ruleTint =
-        gArea.rule.colorName !== "" ? gArea.rule.tint : inheritedDefaultPaint.tint;
+      const ruleUsesDefault = gArea.rule.colorName === "";
+      const ruleColorName = ruleUsesDefault ? inheritedDefaultPaint.name : gArea.rule.colorName;
+      const ruleTint = ruleUsesDefault ? inheritedDefaultPaint.tint : gArea.rule.tint;
+      const ruleOverprint = ruleUsesDefault
+        ? (gArea.rule.overprint ?? inheritedDefaultPaint.overprint)
+        : gArea.rule.overprint;
       ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(ruleColorName, ruleTint)}`;
-      if (gArea.rule.overprint === true) ruleEl.setAttribute("data-overprint", "true");
+      if (ruleOverprint === true) ruleEl.setAttribute("data-overprint", "true");
       ruleEl.style.pointerEvents = "none";
       host.appendChild(ruleEl);
     }
@@ -127,16 +129,18 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
 
       for (const deco of gBlock.decos) {
         const decoEl = document.createElement("div");
-        if (deco.colorOverprint === true) decoEl.setAttribute("data-overprint", "true");
+        const decoUsesDefault = deco.colorName === "";
+        const decoColorName = decoUsesDefault ? inheritedDefaultPaint.name : deco.colorName;
+        const decoTint = decoUsesDefault ? inheritedDefaultPaint.tint : deco.colorTint;
+        const decoOverprint = decoUsesDefault
+          ? (deco.colorOverprint ?? inheritedDefaultPaint.overprint)
+          : deco.colorOverprint;
+        if (decoOverprint === true) decoEl.setAttribute("data-overprint", "true");
         decoEl.style.position = "absolute";
         decoEl.style.left = `${glyphTopRelativeToBlock ? deco.xMm - gArea.colLeftMm : deco.xMm}mm`;
         decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
         decoEl.style.width = `${deco.widthMm}mm`;
         decoEl.style.height = `${deco.heightMm}mm`;
-        const decoColorName =
-          deco.colorName !== "" ? deco.colorName : inheritedDefaultPaint.name;
-        const decoTint =
-          deco.colorName !== "" ? deco.colorTint : inheritedDefaultPaint.tint;
         decoEl.style.backgroundColor = resolveCssColorName(decoColorName, decoTint);
         decoEl.style.pointerEvents = "none";
         blkEl.appendChild(decoEl);
@@ -162,7 +166,12 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         span.style.color = hasFill
           ? resolveCssColorName(fillPaint.name, fillPaint.tint)
           : "transparent";
-        const ol = ist?.outline ?? fnEffText.outline ?? fallbackTextStyle?.outline ?? 0;
+        const ol =
+          ist?.outline ??
+          fnEffText.outline ??
+          fallbackTextStyle?.outline ??
+          fallbackInheritStyle?.outline ??
+          0;
         let outlineOverprint = false;
         if (ol > 0) {
           const outlinePaint = resolveTextRunPaint(

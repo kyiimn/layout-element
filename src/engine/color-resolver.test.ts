@@ -7,7 +7,12 @@ import type {
   TintColorSwatch,
 } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
-import { isLegacyCmykColor, normalizeSpotColorantName, sanitizeSwatchForSerialization } from "./color-resolver";
+import {
+  ColorResolver,
+  isLegacyCmykColor,
+  normalizeSpotColorantName,
+  sanitizeSwatchForSerialization,
+} from "./color-resolver";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
   applyTintToRgb,
@@ -1603,5 +1608,43 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     });
     // SC-D4: no approximate Lab -> CMYK formula in legacy get()
     expect(engine.get("LabSpot")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+  });
+});
+
+describe("P50 matrix A: ColorResolver forbidden/non-string keys and non-enumerable legacy guards", () => {
+  it("A-01: rejects non-enumerable legacy own keys and extra keys", () => {
+    const nonEnumC: Record<string, unknown> = { m: 0, y: 0, k: 0 };
+    Object.defineProperty(nonEnumC, "c", { value: 0, enumerable: false });
+    expect(isLegacyCmykColor(nonEnumC as unknown as ColorSwatchEntry)).toBe(false);
+    expect(() => sanitizeSwatchForSerialization(nonEnumC as unknown as ColorSwatchEntry)).toThrow(
+      RangeError,
+    );
+
+    const nonEnumExtra: Record<string, unknown> = { c: 0, m: 255, y: 0, k: 0 };
+    Object.defineProperty(nonEnumExtra, "extra", { value: true, enumerable: false });
+    expect(isLegacyCmykColor(nonEnumExtra as unknown as ColorSwatchEntry)).toBe(false);
+    expect(() =>
+      sanitizeSwatchForSerialization(nonEnumExtra as unknown as ColorSwatchEntry),
+    ).toThrow(RangeError);
+  });
+
+  it("A-09: isolates forbidden and non-string keys across all ColorResolver query APIs", () => {
+    const engine = new ColorResolver();
+    const set = JSON.parse(
+      '{"__proto__":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0}},"constructor":{"c":0,"m":0,"y":0,"k":0},"prototype":{"c":0,"m":0,"y":0,"k":0},"SpotA":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0},"spotName":"SpotA"}}',
+    ) as CMYKColorSet;
+    engine.init(set);
+
+    const badKeys: unknown[] = ["__proto__", "constructor", "prototype", "toString", null, undefined, 123, {}];
+    for (const key of badKeys) {
+      expect(engine.has(key as string)).toBe(false);
+      expect(engine.isSpot(key as string)).toBe(false);
+      expect(engine.rawEntry(key as string)).toBeUndefined();
+      expect(() => engine.getSwatch(key as string)).not.toThrow();
+      expect(engine.getSwatch(key as string)).toBeUndefined();
+      expect(engine.get(key as string)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    }
+    expect(engine.has("default")).toBe(false);
+    expect(() => engine.isSpot("default")).toThrow(/reserved name/);
   });
 });

@@ -1360,3 +1360,75 @@ describe("color-references prototype-key defense (WU-13-09)", () => {
     expect(findUnusedSwatches(nfcDoc)).toEqual(["InkOnly"]);
   });
 });
+
+describe("P50 matrix B: color-references input guards, transitive DAG cycles, clamping, and key-based merge", () => {
+  const baseSpot = (spotName: string) => ({
+    kind: "base" as const,
+    colorType: "spot" as const,
+    colorModel: "cmyk" as const,
+    cmyk: { c: 0, m: 255, y: 0, k: 0 },
+    spotName,
+  });
+
+  it("B-01: throws Error (not TypeError) on non-string/non-array inputs and returns 0 in countSwatchReferences", () => {
+    const doc = { pages: [], colors: { SpotA: baseSpot("SpotA") } } as unknown as DocumentData;
+    for (const bad of [null, undefined, 123, ""]) {
+      expect(() => renameColorInDocumentData(doc, bad as string, "SpotB")).toThrow(Error);
+      expect(() => replaceColorInDocumentData(doc, bad as string, "SpotB")).toThrow(Error);
+      expect(countSwatchReferences(doc, bad as string)).toBe(0);
+    }
+    expect(() => mergeColorsInDocumentData(doc, null as unknown as string[], "SpotB")).toThrow(
+      Error,
+    );
+    expect(() =>
+      mergeColorsInDocumentData(doc, ["SpotA", 123 as unknown as string], "SpotB"),
+    ).toThrow(Error);
+    expect(countSwatchReferences(doc, "__proto__")).toBe(0);
+    expect(countSwatchReferences(doc, "constructor")).toBe(0);
+  });
+
+  it("B-09 (R-01): rejects 2-hop transitive parent replacement and merge without creating self-cycle", () => {
+    const doc = {
+      pages: [],
+      colors: {
+        SpotA: baseSpot("SpotA"),
+        TintA: { kind: "tint", parentName: "SpotA", tint: 60 },
+        TintB: { kind: "tint", parentName: "TintA", tint: 50 },
+      },
+    } as unknown as DocumentData;
+    expect(() => replaceColorInDocumentData(doc, "SpotA", "TintB")).toThrow(
+      /dependent tint swatch/,
+    );
+    expect(() => mergeColorsInDocumentData(doc, ["SpotA"], "TintB")).toThrow(
+      /dependent tint swatch/,
+    );
+  });
+
+  it("B-05 extended & B-10 (R-03/R-04): flattens clamped tint, removes tint on Paper, and preserves merge key slot", () => {
+    const doc = {
+      pages: [],
+      colors: {
+        SpotA: baseSpot("SpotA"),
+        SpotB: baseSpot("SpotB"),
+        TintOver: { kind: "tint", parentName: "SpotA", tint: 150 },
+        TintB: { kind: "tint", parentName: "SpotB", tint: 50 },
+      },
+    } as unknown as DocumentData;
+    const flattened = replaceColorInDocumentData(doc, "SpotA", "TintB");
+    expect((flattened.colors?.TintOver as { tint: number }).tint).toBe(50);
+
+    const toPaper = replaceColorInDocumentData(doc, "SpotA", "[Paper]");
+    expect(toPaper.colors?.TintOver).toBeUndefined();
+
+    const shared = baseSpot("Shared");
+    const sharedDoc = {
+      pages: [],
+      colors: {
+        First: shared,
+        Second: shared,
+      },
+    } as unknown as DocumentData;
+    const merged = mergeColorsInDocumentData(sharedDoc, ["First", "Second"], "Merged");
+    expect(Object.keys(merged.colors ?? {})).toEqual(["Merged"]);
+  });
+});

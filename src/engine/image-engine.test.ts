@@ -61,4 +61,27 @@ describe("ImageEngine colorizeTint normalization (WU-11-05)", () => {
     full.layout();
     expect("colorizeTint" in full.extractData).toBe(false);
   });
+
+  it("P50 matrix E-01 (L-11): tolerates ready:false and minimal colorRegistry stubs in buildPrintPostData", () => {
+    const img = ImageEngine.create({
+      url: "a.png",
+      dpi: 300,
+      colorizeColor: "SpotA",
+      textWrapMode: "none",
+      objectFit: "fill",
+    });
+    img.contentAbsRect = { absLeft: 0, absTop: 0, absWidth: 10, absHeight: 10 };
+    img.layout();
+    const absRect = { absLeft: 0, absTop: 0, absWidth: 10, absHeight: 10 };
+    expect(() =>
+      img.buildPrintPostData(absRect, undefined, undefined, {
+        colorRegistry: { ready: false },
+      } as never),
+    ).not.toThrow();
+    expect(() =>
+      img.buildPrintPostData(absRect, undefined, undefined, {
+        colorRegistry: { ready: true },
+      } as never),
+    ).not.toThrow();
+  });
 });

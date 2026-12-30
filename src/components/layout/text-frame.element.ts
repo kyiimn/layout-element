@@ -718,6 +718,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       areas: glyphAreas,
       fnEffText: fnStyles.textStyle,
       fallbackTextStyle: model.effectiveTextStyle,
+      fallbackInheritStyle: model.inheritStyle,
       datasetAttr: "footnoteArea",
     });
   }

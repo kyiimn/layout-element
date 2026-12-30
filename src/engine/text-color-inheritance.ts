@@ -46,11 +46,22 @@ export const mergeCoupledTextColorLayer = <
   for (const [k, v] of Object.entries(override)) {
     if (v !== undefined) merged[k] = v;
   }
+  const isNonEmptyColor = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
   for (const [colorKey, tintKey, opKey] of COUPLED_TEXT_COLOR_CHANNELS) {
-    const nextColor = override[colorKey];
-    if (typeof nextColor === "string" && nextColor.trim() !== "") {
+    if (isNonEmptyColor(override[colorKey])) {
       if (override[tintKey] === undefined) delete merged[tintKey];
       if (override[opKey] === undefined) delete merged[opKey];
+    }
+  }
+  // 주 채널 `color`가 재지정되었을 때, base와 override 모두에 고유 `*Color`가 없어
+  // 암묵적으로 `color`를 상속하던 보조 채널(outline/underline/breakline)의 하위 tint/overprint도 함께 초기화한다.
+  if (isNonEmptyColor(override.color)) {
+    for (let i = 1; i < COUPLED_TEXT_COLOR_CHANNELS.length; i += 1) {
+      const [secColorKey, secTintKey, secOpKey] = COUPLED_TEXT_COLOR_CHANNELS[i]!;
+      if (!isNonEmptyColor(base[secColorKey]) && !isNonEmptyColor(override[secColorKey])) {
+        if (override[secTintKey] === undefined) delete merged[secTintKey];
+        if (override[secOpKey] === undefined) delete merged[secOpKey];
+      }
     }
   }
   return merged as TBase & TOverride;

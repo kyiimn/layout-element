@@ -161,3 +161,33 @@ describe("text run paint inheritance", () => {
     ).toMatchObject({ strokeColor: "SpotA", strokeTint: 100, strokeOverprint: true });
   });
 });
+
+describe("P50 matrix C: implicit secondary channel tint/overprint reset", () => {
+  it("C-03: clears implicit secondary tint/overprint when override.color changes and base lacks explicit secondary color", () => {
+    const implicit = mergeCoupledTextColorLayer(
+      { color: "SpotA", outlineColorTint: 40, outlineColorOverprint: true, underlineColorTint: 30 },
+      { color: "SpotB" },
+    );
+    expect(implicit).toEqual({ color: "SpotB" });
+    expect("outlineColorTint" in implicit).toBe(false);
+    expect("outlineColorOverprint" in implicit).toBe(false);
+    expect("underlineColorTint" in implicit).toBe(false);
+
+    const explicit = mergeCoupledTextColorLayer(
+      { color: "SpotA", outlineColor: "SpotC", outlineColorTint: 40, outlineColorOverprint: true },
+      { color: "SpotB" },
+    );
+    expect(explicit).toEqual({
+      color: "SpotB",
+      outlineColor: "SpotC",
+      outlineColorTint: 40,
+      outlineColorOverprint: true,
+    });
+
+    const overrideSec = mergeCoupledTextColorLayer(
+      { color: "SpotA", outlineColorTint: 40 },
+      { color: "SpotB", outlineColorTint: 70 },
+    );
+    expect(overrideSec).toEqual({ color: "SpotB", outlineColorTint: 70 });
+  });
+});

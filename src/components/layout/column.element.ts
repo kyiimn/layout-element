@@ -802,7 +802,9 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.style.height = `${inlineStyle.fontSize}mm`;
     }
     const hasExplicitOutlineColor = Boolean(
-      inlineStyle.outlineColor || declared?.outlineColor || inherit.outlineColor,
+      inlineStyle.outlineColor?.trim() ||
+        declared?.outlineColor?.trim() ||
+        inherit.outlineColor?.trim(),
     );
     const hasOutlineOverride =
       inlineStyle.outline !== undefined ||

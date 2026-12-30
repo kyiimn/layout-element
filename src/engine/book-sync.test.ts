@@ -955,3 +955,149 @@ describe('synchronizeBookDocument — InkManager per-ink merge and color DAG saf
     expect(demoted.colors?.MixOnlyA).toBeUndefined();
   });
 });
+
+describe("P50 matrix D: book-sync mixedInkGroups cleanup, empty inkManager convergence, and cycle parity", () => {
+  it("D-01 (M-04): cleans target.mixedInkGroups even when source.mixedInkGroups is undefined, then converges to 0 drift", () => {
+    const base = targetDoc();
+    const source: DocumentData = {
+      ...base,
+      colors: {
+        SpotA: {
+          kind: "base",
+          colorType: "process",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 100, y: 100, k: 0 },
+        },
+      },
+      mixedInkGroups: undefined,
+    };
+    const target: DocumentData = {
+      ...base,
+      colors: {
+        SpotA: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 100, y: 100, k: 0 },
+          spotName: "SpotA",
+        },
+      },
+      mixedInkGroups: [
+        {
+          id: "g1",
+          name: "G1",
+          inks: [{ name: "SpotA", type: "spot", initialPct: 20, repeat: 1, incrementPct: 20 }],
+        },
+      ],
+    };
+    const book = {
+      id: "b1",
+      title: "Book",
+      styleSourceDocumentId: "src",
+      documents: [
+        { id: "src", name: "Source" },
+        { id: "tgt", name: "Target" },
+      ],
+    } as never;
+    const beforeDrift = detectBookSyncDrift(
+      book,
+      new Map([
+        ["src", source],
+        ["tgt", target],
+      ]),
+      { colors: true },
+    );
+    expect(beforeDrift.driftedDocumentIds).toContain("tgt");
+
+    const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+    expect(synced.mixedInkGroups).toBeUndefined();
+
+    const afterDrift = detectBookSyncDrift(
+      book,
+      new Map([
+        ["src", source],
+        ["tgt", synced],
+      ]),
+      { colors: true },
+    );
+    expect(afterDrift.driftedDocumentIds).toEqual([]);
+  });
+
+  it("D-02 (M-04): preserves valid target.mixedInkGroups untouched when source.mixedInkGroups is undefined", () => {
+    const base = targetDoc();
+    const targetGroups = [
+      {
+        id: "g1",
+        name: "G1",
+        inks: [
+          {
+            name: "SpotA",
+            type: "spot" as const,
+            initialPct: 20,
+            repeat: 1,
+            incrementPct: 20,
+          },
+        ],
+      },
+    ];
+    const spotDef = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 100, y: 100, k: 0 },
+      spotName: "SpotA",
+    };
+    const source: DocumentData = { ...base, colors: { SpotA: spotDef }, mixedInkGroups: undefined };
+    const target: DocumentData = { ...base, colors: { SpotA: spotDef }, mixedInkGroups: targetGroups };
+    const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+    expect(synced.mixedInkGroups).toEqual(targetGroups);
+  });
+
+  it("D-03 (M-03): converges target.inkManager that becomes empty after sanitization to undefined", () => {
+    const base = targetDoc();
+    const source: DocumentData = {
+      ...base,
+      colors: undefined,
+      inkManager: { inks: { "[Paper]": { printingOrder: 1 } } },
+    };
+    const target: DocumentData = {
+      ...base,
+      colors: undefined,
+      inkManager: { inks: { "[Paper]": { printingOrder: 1 } } },
+    };
+    const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+    expect(synced.inkManager).toBeUndefined();
+  });
+
+  it("D-04 (M-05): throws consistently on tint cycle across synchronizeBookDocument, synchronizeBook, and detectBookSyncDrift", () => {
+    const base = targetDoc();
+    const source: DocumentData = {
+      ...base,
+      colors: {
+        TintA: { kind: "tint", parentName: "TintB", tint: 50 },
+      },
+    };
+    const target: DocumentData = {
+      ...base,
+      colors: {
+        TintB: { kind: "tint", parentName: "TintA", tint: 50 },
+      },
+    };
+    const book = {
+      id: "b1",
+      title: "Book",
+      styleSourceDocumentId: "src",
+      documents: [
+        { id: "src", name: "Source" },
+        { id: "tgt", name: "Target" },
+      ],
+    } as never;
+    const docs = new Map([
+      ["src", source],
+      ["tgt", target],
+    ]);
+    expect(() => synchronizeBookDocument(source, target, { colors: true })).toThrow(/cycle/i);
+    expect(() => synchronizeBook(book, docs, { colors: true })).toThrow(/cycle/i);
+    expect(() => detectBookSyncDrift(book, docs, { colors: true })).toThrow(/cycle/i);
+  });
+});

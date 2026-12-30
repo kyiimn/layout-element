@@ -25,7 +25,7 @@
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
-import { SYSTEM_SWATCH_NONE } from "@/types";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -770,7 +770,8 @@ export class LayoutCanvasElement extends HTMLElement {
     bleedMm: number,
   ): void {
     if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
-    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName, cmd.tint) : '#000000';
+    const effectiveColorName = cmd.colorName !== '' ? cmd.colorName : SYSTEM_SWATCH_BLACK;
+    const cssColor = colorRegistry.getCSSColor(effectiveColorName, cmd.tint);
     ctx.save();
     ctx.strokeStyle = cssColor;
     ctx.lineWidth = Math.max(0.5, cmd.weightMm * ppm);
@@ -793,7 +794,8 @@ export class LayoutCanvasElement extends HTMLElement {
     bleedMm: number,
   ): void {
     if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
-    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName, cmd.colorTint) : '#000000';
+    const effectiveColorName = cmd.colorName !== '' ? cmd.colorName : SYSTEM_SWATCH_BLACK;
+    const cssColor = colorRegistry.getCSSColor(effectiveColorName, cmd.colorTint);
     ctx.save();
     ctx.fillStyle = cssColor;
     ctx.fillRect(
