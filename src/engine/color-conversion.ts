@@ -190,8 +190,12 @@ export function cmykToRgb(cmyk: CMYKColor): RGBColor {
  * @returns #RRGGBB hex 문자열 (대문자)
  */
 export function rgbToHex(rgb: RGBColor): string {
-  const { r, g, b } = rgb;
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+  if (typeof rgb !== 'object' || rgb === null) return '#000000';
+  const toHexByte = (channel: number): string =>
+    normalizeZero(Math.round(clampByte(channel)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHexByte(rgb.r)}${toHexByte(rgb.g)}${toHexByte(rgb.b)}`.toUpperCase();
 }
 
 /**
@@ -334,6 +338,7 @@ export function blendSubtractiveInksToRgb(
  * ```
  */
 export function hexToRgb(hex: string): RGBColor | null {
+  if (typeof hex !== 'string') return null;
   const normalized = hex.trim();
   if (!/^#[0-9a-fA-F]{6}$/.test(normalized)) return null;
   const value = parseInt(normalized.slice(1), 16);

@@ -44,8 +44,10 @@ import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
+  isPlainObjectRecord,
   isValidMixedInkSpotComponent,
   normalizeSpotColorantName,
+  normalizeSpotPlateKey,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
@@ -1040,6 +1042,9 @@ const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
   "Black",
 ]);
 
+const MIXED_INK_RAMP_EPSILON = 1e-9;
+const MAX_MIXED_INK_GROUP_COMBINATIONS = 4096;
+
 const normalizeMixedInkGroups = (
   raw: unknown,
   colors: CMYKColorSet = {},
@@ -1048,13 +1053,16 @@ const normalizeMixedInkGroups = (
   const result: MixedInkGroupDef[] = [];
   const seenIds = new Set<string>();
   for (const entry of raw) {
-    if (typeof entry !== "object" || entry === null) continue;
+    if (!isPlainObjectRecord(entry)) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
     if (
       typeof candidate.id !== "string" || candidate.id.trim().length === 0 ||
       candidate.id !== candidate.id.trim() ||
+      FORBIDDEN_INK_KEYS.has(candidate.id) ||
       seenIds.has(candidate.id) ||
       typeof candidate.name !== "string" || candidate.name.trim().length === 0 ||
+      candidate.name !== candidate.name.trim() ||
+      FORBIDDEN_INK_KEYS.has(candidate.name) ||
       !Array.isArray(candidate.inks) ||
       candidate.inks.length > MAX_DEVICEN_CHANNELS
     ) {
@@ -1062,10 +1070,12 @@ const normalizeMixedInkGroups = (
     }
     const seenInkKeys = new Set<string>();
     const seenResolvedSpotNames = new Set<string>();
+    let totalCombinations = 1;
+    let combinationsExceeded = false;
     const inks = candidate.inks.filter(
       (ink): ink is MixedInkGroupDef["inks"][number] => {
         if (
-          typeof ink !== "object" || ink === null ||
+          !isPlainObjectRecord(ink) ||
           typeof ink.name !== "string" ||
           ink.name.trim().length === 0 ||
           ink.name !== ink.name.trim() ||
@@ -1080,20 +1090,26 @@ const normalizeMixedInkGroups = (
           !Number.isInteger(ink.repeat) || ink.repeat < 0 || ink.repeat > 100 ||
           typeof ink.incrementPct !== "number" ||
           !Number.isFinite(ink.incrementPct) || ink.incrementPct < 0 || ink.incrementPct > 100 ||
-          ink.initialPct + ink.repeat * ink.incrementPct > 100
+          ink.initialPct + ink.repeat * ink.incrementPct > 100 + MIXED_INK_RAMP_EPSILON
         ) {
           return false;
         }
+        const factor = ink.repeat + 1;
+        if (totalCombinations > Math.floor(MAX_MIXED_INK_GROUP_COMBINATIONS / factor)) {
+          combinationsExceeded = true;
+          return false;
+        }
+        totalCombinations *= factor;
         const inkKey = `${ink.type}:${ink.name}`;
         if (seenInkKeys.has(inkKey)) return false;
         if (ink.type === "spot") {
           if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
           const target = colors[ink.name];
-          const resolvedName = (
-            target && typeof target === "object" && "kind" in target && target.kind === "base" && target.spotName
+          const rawSpotName =
+            target && typeof target === "object" && "kind" in target && target.kind === "base" && typeof target.spotName === "string"
               ? target.spotName
-              : ink.name
-          ).trim().toLowerCase();
+              : ink.name;
+          const resolvedName = normalizeSpotPlateKey(rawSpotName);
           if (seenResolvedSpotNames.has(resolvedName)) return false;
           seenResolvedSpotNames.add(resolvedName);
         }
@@ -1101,6 +1117,7 @@ const normalizeMixedInkGroups = (
         return true;
       },
     );
+    if (combinationsExceeded) continue;
     if (inks.length === 0) continue;
     if (!inks.some((ink) => ink.type === "spot")) continue;
     seenIds.add(candidate.id);
@@ -1136,15 +1153,18 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
       if (FORBIDDEN_INK_KEYS.has(key)) continue;
-      if (key.trim() === "") continue;
+      if (key.trim() === "" || key !== key.trim() || key === "default") continue;
       if (typeof rawValue !== "object" || rawValue === null) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =
         typeof value.aliasTo === "string"
+        && value.aliasTo === value.aliasTo.trim()
         && value.aliasTo !== ""
         && value.aliasTo !== key
+        && value.aliasTo !== "default"
         && !INVALID_ALIAS_TARGETS.has(value.aliasTo)
         && !FORBIDDEN_INK_KEYS.has(value.aliasTo)
+        && (VALID_PROCESS_INK_NAMES.has(value.aliasTo) || normalizeSpotColorantName(value.aliasTo) !== null)
           ? value.aliasTo
           : undefined;
       const printingOrder =

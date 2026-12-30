@@ -85,7 +85,7 @@ const FORBIDDEN_SWATCH_KEYS: ReadonlySet<string> = new Set([
 
 const MAX_DEVICEN_CHANNELS = 16;
 
-const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
+export const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -182,7 +182,7 @@ const isValidIdentifierString = (value: unknown): value is string =>
 const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
   spotName !== undefined ? (typeof spotName === "string" ? spotName : undefined) : fallbackName;
 
-const normalizeSpotPlateKey = (name: string): string =>
+export const normalizeSpotPlateKey = (name: string): string =>
   name.normalize("NFC").trim().toLowerCase();
 
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
@@ -1090,6 +1090,9 @@ export class ColorResolver {
         current = entry.parentName;
         continue;
       }
+      if (entry.kind === "mixed-ink") {
+        return this._collectMergedMixedInkComponents(entry, 100).length === 0;
+      }
       return false;
     }
     return false;
@@ -1446,6 +1449,7 @@ export class ColorResolver {
    */
   isSpot(name: string): boolean {
     this._assertReadyName(name, "isSpot");
+    if (typeof name !== "string") return false;
     if (
       name.trim().length === 0 ||
       name !== name.trim() ||
