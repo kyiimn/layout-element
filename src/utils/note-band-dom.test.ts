@@ -144,5 +144,60 @@ describe("renderFootnoteAreasToDom", () => {
     expect(deco?.getAttribute("data-overprint")).toBe("true");
     const span = blk?.querySelector("span") as HTMLElement | null;
     expect(span?.getAttribute("data-overprint")).toBe("true");
+
+    // [None] must never emit data-overprint="true"
+    const noneHost = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host: noneHost,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: {
+            xMm: 0,
+            yMm: 0,
+            widthMm: 30,
+            weightMm: 0.2,
+            style: "solid",
+            colorName: "[None]",
+            overprint: true,
+          },
+          blocks: [
+            {
+              footnoteId: "fn-none",
+              yMm: 5,
+              heightMm: 10,
+              decos: [
+                {
+                  kind: "underline",
+                  xMm: 0,
+                  yMm: 6,
+                  widthMm: 5,
+                  heightMm: 0.2,
+                  colorName: "[None]",
+                  colorOverprint: true,
+                },
+              ],
+              glyphs: [
+                {
+                  char: "나",
+                  xMm: 0,
+                  yMm: 5,
+                  widthMm: 3,
+                  fontSizeMm: 3,
+                  lineMaxFontSizeMm: 3,
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      fnEffText: { color: "[None]", colorOverprint: true },
+      datasetAttr: "footnoteArea",
+    });
+    expect(noneHost.querySelector("[data-footnote-area='rule-0']")?.hasAttribute("data-overprint")).toBe(false);
+    const noneBlk = noneHost.querySelector("[data-footnote-id='fn-none']");
+    expect(noneBlk?.querySelector("div")?.hasAttribute("data-overprint")).toBe(false);
+    expect(noneBlk?.querySelector("span")?.hasAttribute("data-overprint")).toBe(false);
   });
 });

@@ -28,6 +28,20 @@ type CanvasPaintHarness = {
     bleedMm: number,
     fontLoader: FontLoader,
   ): void;
+  _paintFootnoteRule(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: "footnoteRule" }>,
+    colorRegistry: ColorRegistry,
+    ppm: number,
+    bleedMm: number,
+  ): void;
+  _paintDeco(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: "deco" }>,
+    colorRegistry: ColorRegistry,
+    ppm: number,
+    bleedMm: number,
+  ): void;
 };
 
 type PaintCall = {
@@ -323,5 +337,65 @@ describe("canvas outlineColorTint preservation (WU-P8.1-11)", () => {
       op: "strokeText",
       style: colorRegistry.getCSSColor("SpotA", 30),
     });
+  });
+
+  it("P50 matrix E-03 (L-10): resolves empty colorName in _paintFootnoteRule and _paintDeco through colorRegistry instead of hardcoded #000000", () => {
+    const canvas = new LayoutCanvasElement() as unknown as CanvasPaintHarness;
+    const strokes: string[] = [];
+    const fills: string[] = [];
+    const ctx = {
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      setLineDash: () => {},
+      stroke(this: { strokeStyle: string }) {
+        strokes.push(String(this.strokeStyle));
+      },
+      fillRect(this: { fillStyle: string }) {
+        fills.push(String(this.fillStyle));
+      },
+      strokeStyle: "",
+      fillStyle: "",
+      lineWidth: 0,
+    } as unknown as CanvasRenderingContext2D;
+
+    const getCSSColor = vi.fn(() => "#123456");
+    const mockRegistry = { getCSSColor } as unknown as ColorRegistry;
+
+    canvas._paintFootnoteRule(
+      ctx,
+      {
+        kind: "footnoteRule",
+        xMm: 0,
+        yMm: 0,
+        widthMm: 10,
+        weightMm: 0.2,
+        style: "solid",
+        colorName: "",
+      },
+      mockRegistry,
+      96 / 25.4,
+      0,
+    );
+    canvas._paintDeco(
+      ctx,
+      {
+        kind: "deco",
+        decoKind: "underline",
+        xMm: 0,
+        yMm: 0,
+        widthMm: 10,
+        heightMm: 0.2,
+        colorName: "",
+      },
+      mockRegistry,
+      96 / 25.4,
+      0,
+    );
+    expect(getCSSColor).toHaveBeenCalledWith("[Black]", undefined);
+    expect(strokes).toEqual(["#123456"]);
+    expect(fills).toEqual(["#123456"]);
   });
 });

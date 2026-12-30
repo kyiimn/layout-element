@@ -583,7 +583,9 @@ export function buildTextFrameDrawList(
           const finalDecoColorName = useDefaultMain
             ? defaultMainPaint.name
             : resolvedDecoColorName;
-          const finalDecoTint = useDefaultMain ? defaultMainPaint.tint : deco.colorTint;
+          const finalDecoTint = useDefaultMain
+            ? (defaultMainPaint.tint !== 100 ? defaultMainPaint.tint : undefined)
+            : deco.colorTint;
           const finalDecoOverprint = useDefaultMain
             ? (deco.colorOverprint ?? defaultMainPaint.overprint)
             : deco.colorOverprint;

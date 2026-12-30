@@ -405,7 +405,17 @@ const planMixedInkGroups = (
     return { events: [], next: target };
   }
 
-  const events: BookSyncPlanEvent[] = [];
+  const eventByKey = new Map<string, BookSyncPlanEvent>();
+  const recordEvent = (kind: BookSyncPlanEvent["kind"], key: string): void => {
+    const existing = eventByKey.get(key);
+    if (!existing) {
+      eventByKey.set(key, { category: "colors", kind, key });
+      return;
+    }
+    if (existing.kind === "unchanged" && kind === "updated") {
+      eventByKey.set(key, { category: "colors", kind: "updated", key });
+    }
+  };
   let mutated = false;
   const next: MixedInkGroupDef[] = [];
   for (const g of targetGroups) {
@@ -423,16 +433,16 @@ const planMixedInkGroups = (
     const incoming = clone(sourceGroup);
     if (idx < 0) {
       next.push(incoming);
-      events.push({ category: "colors", kind: "added", key });
+      recordEvent("added", key);
       mutated = true;
       continue;
     }
     const existing = next[idx];
     if (existing !== undefined && areStructuredValuesEqual(existing, incoming)) {
-      events.push({ category: "colors", kind: "unchanged", key });
+      recordEvent("unchanged", key);
     } else {
       next[idx] = incoming;
-      events.push({ category: "colors", kind: "updated", key });
+      recordEvent("updated", key);
       mutated = true;
     }
   }
@@ -440,8 +450,9 @@ const planMixedInkGroups = (
   if (colors) {
     const filtered: MixedInkGroupDef[] = [];
     for (const group of next) {
+      const key = `mixedInkGroup:${group.id}`;
       if (!Array.isArray(group.inks)) {
-        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        recordEvent("updated", key);
         mutated = true;
         continue;
       }
@@ -452,13 +463,13 @@ const planMixedInkGroups = (
             (ink.type === "spot" && isValidMixedInkSpotComponent(colors, ink.name))),
       );
       if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
-        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        recordEvent("updated", key);
         mutated = true;
         continue;
       }
       if (validInks.length !== group.inks.length) {
         filtered.push({ ...group, inks: validInks });
-        events.push({ category: "colors", kind: "updated", key: `mixedInkGroup:${group.id}` });
+        recordEvent("updated", key);
         mutated = true;
       } else {
         filtered.push(group);
@@ -467,13 +478,16 @@ const planMixedInkGroups = (
     if (!mutated && sourceGroups.length === 0) {
       return { events: [], next: target };
     }
-    return { events, next: filtered.length > 0 ? filtered : undefined };
+    return {
+      events: Array.from(eventByKey.values()),
+      next: filtered.length > 0 ? filtered : undefined,
+    };
   }
 
   if (!mutated && sourceGroups.length === 0) {
     return { events: [], next: target };
   }
-  return { events, next: next.length > 0 ? next : undefined };
+  return { events: Array.from(eventByKey.values()), next: next.length > 0 ? next : undefined };
 };
 
 const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>

@@ -7,7 +7,13 @@ import {
   resolveTextRunPaint,
   resolveTextRunPaintColor,
 } from "./text-color-inheritance";
-import { resolveFootnoteEffectiveStylesFromBase, resolveNamedStyle } from "./style-resolver";
+import {
+  resolveBlockTextStylePatch,
+  resolveFootnoteEffectiveStylesFromBase,
+  resolveNamedStyle,
+  resolveRunCharacterStyle,
+} from "./style-resolver";
+import { extractStyleOverridePayload } from "../edit/core/paragraph-style";
 import { resolveLineStyle } from "./line-geometry";
 
 describe("text run paint inheritance", () => {
@@ -189,5 +195,61 @@ describe("P50 matrix C: implicit secondary channel tint/overprint reset", () => 
       { color: "SpotB", outlineColorTint: 70 },
     );
     expect(overrideSec).toEqual({ color: "SpotB", outlineColorTint: 70 });
+  });
+
+  it("C-02 & C-05: resets each of 4 coupled channels independently and across style-resolver/extractStyleOverridePayload", () => {
+    const base = {
+      color: "SpotA",
+      colorTint: 20,
+      colorOverprint: true,
+      outlineColor: "OutA",
+      outlineColorTint: 30,
+      outlineColorOverprint: true,
+      underlineColor: "UndA",
+      underlineColorTint: 40,
+      underlineColorOverprint: true,
+      breaklineColor: "BrkA",
+      breaklineColorTint: 50,
+      breaklineColorOverprint: true,
+    };
+    const onlyOutline = mergeCoupledTextColorLayer(base, { outlineColor: "OutB" });
+    expect(onlyOutline.outlineColor).toBe("OutB");
+    expect("outlineColorTint" in onlyOutline).toBe(false);
+    expect("outlineColorOverprint" in onlyOutline).toBe(false);
+    expect(onlyOutline.colorTint).toBe(20);
+    expect(onlyOutline.underlineColorTint).toBe(40);
+    expect(onlyOutline.breaklineColorTint).toBe(50);
+
+    const blockPatch = resolveBlockTextStylePatch(
+      { styleName: "P1", textStyle: { color: "SpotB" } },
+      [{ name: "P1", type: "paragraph", textStyle: { color: "SpotA", colorTint: 40, colorOverprint: true } }],
+    );
+    expect(blockPatch).toEqual({ color: "SpotB" });
+
+    const runStyle = resolveRunCharacterStyle(
+      "C1",
+      { color: "SpotC" },
+      [{ name: "C1", type: "character", textStyle: { color: "SpotA", colorTint: 40, colorOverprint: true } }],
+      blockPatch,
+    );
+    expect(runStyle).toEqual({ color: "SpotC" });
+
+    const payload = extractStyleOverridePayload({
+      targetType: "paragraph",
+      styleName: "P1",
+      mixed: false,
+      override: true,
+      plain: "hello",
+      runMap: [{ start: 0, end: 5, style: { color: "SpotB" } }],
+      offset: 0,
+      selection: { start: 0, end: 5 },
+      startBlock: 0,
+      baseTextStyle: { color: "SpotA", colorTint: 40, colorOverprint: true },
+      block: { textStyle: {} },
+    });
+    expect(payload).not.toBeNull();
+    expect(payload!.textStylePatch.color).toBe("SpotB");
+    expect("colorTint" in payload!.textStylePatch).toBe(false);
+    expect("colorOverprint" in payload!.textStylePatch).toBe(false);
   });
 });

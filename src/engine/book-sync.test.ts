@@ -1100,4 +1100,33 @@ describe("P50 matrix D: book-sync mixedInkGroups cleanup, empty inkManager conve
     expect(() => synchronizeBook(book, docs, { colors: true })).toThrow(/cycle/i);
     expect(() => detectBookSyncDrift(book, docs, { colors: true })).toThrow(/cycle/i);
   });
+
+  it("D-05: deduplicates mixedInkGroup events when an invalid source group is also cleaned", () => {
+    const base = targetDoc();
+    const source: DocumentData = {
+      ...base,
+      colors: {
+        SpotA: {
+          kind: "base",
+          colorType: "process",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 100, y: 100, k: 0 },
+        },
+      },
+      mixedInkGroups: [
+        {
+          id: "g-invalid",
+          name: "Invalid",
+          inks: [{ name: "SpotA", type: "spot", initialPct: 20, repeat: 1, incrementPct: 20 }],
+        },
+      ],
+    };
+    const target: DocumentData = { ...base, colors: {}, mixedInkGroups: undefined };
+    const { document: synced, report } = synchronizeBookDocument(source, target, { colors: true });
+    expect(synced.mixedInkGroups).toBeUndefined();
+    const gEvents = [...report.added, ...report.updated, ...report.unchanged].filter((k) =>
+      k.includes("mixedInkGroup:g-invalid"),
+    );
+    expect(gEvents).toHaveLength(1);
+  });
 });

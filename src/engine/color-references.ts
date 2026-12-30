@@ -938,68 +938,76 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): vo
           ? targetNormalized.systemRole
           : undefined;
 
-  const degenerateTintKeys = new Set<string>();
-  for (const [tintKey, rawEntry] of Object.entries(colors)) {
-    if (FORBIDDEN_INK_KEYS.has(tintKey) || tintKey === targetName) continue;
-    const normalized = tryNormalizeSwatchEntry(rawEntry);
-    if (normalized === undefined || normalized.kind !== "tint") continue;
-    if (normalized.parentName !== targetName) continue;
+  // Fixpoint loop: handles multi-hop Case C chains (e.g. SpotA <- TintA <- TintX
+  // when replacing SpotA with [Paper] / [None] / mixed-ink).
+  const totalDegenerateTintKeys = new Set<string>();
+  let passDegenerateKeys: Set<string>;
+  do {
+    passDegenerateKeys = new Set<string>();
+    for (const [tintKey, rawEntry] of Object.entries(colors)) {
+      if (FORBIDDEN_INK_KEYS.has(tintKey) || tintKey === targetName) continue;
+      const normalized = tryNormalizeSwatchEntry(rawEntry);
+      if (normalized === undefined || normalized.kind !== "tint") continue;
+      if (normalized.parentName !== targetName) continue;
 
-    // Case A: valid Base parent (excluding [None] / [Paper])
-    if (
-      targetNormalized?.kind === "base" &&
-      targetSystemRole !== "none" &&
-      targetSystemRole !== "paper"
-    ) {
-      continue;
-    }
-    if (
-      targetNormalized === undefined &&
-      SYSTEM_SWATCH_NAMES.has(targetName) &&
-      targetSystemRole !== "none" &&
-      targetSystemRole !== "paper"
-    ) {
-      continue;
-    }
-
-    // Case B: target is itself a Tint -> flatten to target's Base parent
-    if (targetNormalized?.kind === "tint") {
-      const grandParentName = targetNormalized.parentName;
-      const grandParentRaw = Object.prototype.hasOwnProperty.call(colors, grandParentName)
-        ? colors[grandParentName]
-        : undefined;
-      const grandParentNorm =
-        grandParentRaw !== undefined ? tryNormalizeSwatchEntry(grandParentRaw) : undefined;
-      const grandParentValid =
-        grandParentName !== tintKey &&
-        ((grandParentNorm?.kind === "base" &&
-          grandParentNorm.systemRole !== "none" &&
-          grandParentNorm.systemRole !== "paper") ||
-          (grandParentNorm === undefined &&
-            SYSTEM_SWATCH_NAMES.has(grandParentName) &&
-            grandParentName !== "[None]" &&
-            grandParentName !== "[Paper]"));
-      if (grandParentValid) {
-        const composedTint = roundTintTo4(
-          clampTintPercent(
-            (clampTintPercent(normalized.tint) * clampTintPercent(targetNormalized.tint)) / 100,
-          ),
-        );
-        const mutableTint = rawEntry as { parentName: string; tint: number };
-        mutableTint.parentName = grandParentName;
-        mutableTint.tint = composedTint;
+      // Case A: valid Base parent (excluding [None] / [Paper])
+      if (
+        targetNormalized?.kind === "base" &&
+        targetSystemRole !== "none" &&
+        targetSystemRole !== "paper"
+      ) {
         continue;
       }
+      if (
+        targetNormalized === undefined &&
+        SYSTEM_SWATCH_NAMES.has(targetName) &&
+        targetSystemRole !== "none" &&
+        targetSystemRole !== "paper"
+      ) {
+        continue;
+      }
+
+      // Case B: target is itself a Tint -> flatten to target's Base parent
+      if (targetNormalized?.kind === "tint") {
+        const grandParentName = targetNormalized.parentName;
+        const grandParentRaw = Object.prototype.hasOwnProperty.call(colors, grandParentName)
+          ? colors[grandParentName]
+          : undefined;
+        const grandParentNorm =
+          grandParentRaw !== undefined ? tryNormalizeSwatchEntry(grandParentRaw) : undefined;
+        const grandParentValid =
+          grandParentName !== tintKey &&
+          ((grandParentNorm?.kind === "base" &&
+            grandParentNorm.systemRole !== "none" &&
+            grandParentNorm.systemRole !== "paper") ||
+            (grandParentNorm === undefined &&
+              SYSTEM_SWATCH_NAMES.has(grandParentName) &&
+              grandParentName !== "[None]" &&
+              grandParentName !== "[Paper]"));
+        if (grandParentValid) {
+          const composedTint = roundTintTo4(
+            clampTintPercent(
+              (clampTintPercent(normalized.tint) * clampTintPercent(targetNormalized.tint)) / 100,
+            ),
+          );
+          const mutableTint = rawEntry as { parentName: string; tint: number };
+          mutableTint.parentName = grandParentName;
+          mutableTint.tint = composedTint;
+          continue;
+        }
+      }
+
+      // Case C: target is mixed-ink, [None]/[Paper], missing, or creates self-cycle -> remove tint & remap
+      passDegenerateKeys.add(tintKey);
+      totalDegenerateTintKeys.add(tintKey);
+      delete colors[tintKey];
     }
 
-    // Case C: target is mixed-ink, [None]/[Paper], missing, or creates self-cycle -> remove tint & remap
-    degenerateTintKeys.add(tintKey);
-    delete colors[tintKey];
-  }
-
-  if (degenerateTintKeys.size > 0) {
-    visitDocumentColorSlots(doc, (name) => (degenerateTintKeys.has(name) ? targetName : name));
-  }
+    if (passDegenerateKeys.size > 0) {
+      visitDocumentColorSlots(doc, (name) => (passDegenerateKeys.has(name) ? targetName : name));
+    }
+  } while (passDegenerateKeys.size > 0);
+  void totalDegenerateTintKeys;
 };
 
 export const renameColorInDocumentData = (

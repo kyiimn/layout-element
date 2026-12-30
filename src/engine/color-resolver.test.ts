@@ -11,6 +11,7 @@ import {
   ColorResolver,
   isLegacyCmykColor,
   normalizeSpotColorantName,
+  normalizeSwatchEntry,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import { ColorRegistry } from "@/resource/color-registry";
@@ -1612,10 +1613,12 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
 });
 
 describe("P50 matrix A: ColorResolver forbidden/non-string keys and non-enumerable legacy guards", () => {
-  it("A-01: rejects non-enumerable legacy own keys and extra keys", () => {
+  it("A-01: rejects non-enumerable legacy own keys and extra keys across normalizeSwatchEntry and ColorResolver.get", () => {
+    const engine = new ColorResolver();
     const nonEnumC: Record<string, unknown> = { m: 0, y: 0, k: 0 };
     Object.defineProperty(nonEnumC, "c", { value: 0, enumerable: false });
     expect(isLegacyCmykColor(nonEnumC as unknown as ColorSwatchEntry)).toBe(false);
+    expect(() => normalizeSwatchEntry(nonEnumC as unknown as ColorSwatchEntry)).toThrow(RangeError);
     expect(() => sanitizeSwatchForSerialization(nonEnumC as unknown as ColorSwatchEntry)).toThrow(
       RangeError,
     );
@@ -1623,9 +1626,15 @@ describe("P50 matrix A: ColorResolver forbidden/non-string keys and non-enumerab
     const nonEnumExtra: Record<string, unknown> = { c: 0, m: 255, y: 0, k: 0 };
     Object.defineProperty(nonEnumExtra, "extra", { value: true, enumerable: false });
     expect(isLegacyCmykColor(nonEnumExtra as unknown as ColorSwatchEntry)).toBe(false);
+    expect(() => normalizeSwatchEntry(nonEnumExtra as unknown as ColorSwatchEntry)).toThrow(
+      RangeError,
+    );
     expect(() =>
       sanitizeSwatchForSerialization(nonEnumExtra as unknown as ColorSwatchEntry),
     ).toThrow(RangeError);
+
+    engine.init({ BadLegacy: nonEnumExtra as unknown as ColorSwatchEntry });
+    expect(engine.get("BadLegacy")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
   });
 
   it("A-09: isolates forbidden and non-string keys across all ColorResolver query APIs", () => {
@@ -1643,7 +1652,13 @@ describe("P50 matrix A: ColorResolver forbidden/non-string keys and non-enumerab
       expect(() => engine.getSwatch(key as string)).not.toThrow();
       expect(engine.getSwatch(key as string)).toBeUndefined();
       expect(engine.get(key as string)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+      expect(engine.getCSSColor(key as string)).toBe("#000000");
+      expect(engine.getPrintColorSpec(key as string)).toEqual({
+        kind: "process",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      });
     }
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, "SpotA")).toBe(false);
     expect(engine.has("default")).toBe(false);
     expect(() => engine.isSpot("default")).toThrow(/reserved name/);
   });

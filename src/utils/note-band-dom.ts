@@ -99,7 +99,9 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         ? (gArea.rule.overprint ?? inheritedDefaultPaint.overprint)
         : gArea.rule.overprint;
       ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(ruleColorName, ruleTint)}`;
-      if (ruleOverprint === true) ruleEl.setAttribute("data-overprint", "true");
+      if (ruleOverprint === true && ruleColorName !== SYSTEM_SWATCH_NONE) {
+        ruleEl.setAttribute("data-overprint", "true");
+      }
       ruleEl.style.pointerEvents = "none";
       host.appendChild(ruleEl);
     }
@@ -135,7 +137,9 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         const decoOverprint = decoUsesDefault
           ? (deco.colorOverprint ?? inheritedDefaultPaint.overprint)
           : deco.colorOverprint;
-        if (decoOverprint === true) decoEl.setAttribute("data-overprint", "true");
+        if (decoOverprint === true && decoColorName !== SYSTEM_SWATCH_NONE) {
+          decoEl.setAttribute("data-overprint", "true");
+        }
         decoEl.style.position = "absolute";
         decoEl.style.left = `${glyphTopRelativeToBlock ? deco.xMm - gArea.colLeftMm : deco.xMm}mm`;
         decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
@@ -186,7 +190,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             outlineOverprint = outlinePaint.overprint === true;
           }
         }
-        if (fillPaint.overprint === true || outlineOverprint) {
+        if ((hasFill && fillPaint.overprint === true) || outlineOverprint) {
           span.setAttribute("data-overprint", "true");
         }
         const familyName = ist?.fontFamily ?? defaultFamilyName;

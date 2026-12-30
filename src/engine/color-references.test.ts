@@ -1370,24 +1370,32 @@ describe("P50 matrix B: color-references input guards, transitive DAG cycles, cl
     spotName,
   });
 
-  it("B-01: throws Error (not TypeError) on non-string/non-array inputs and returns 0 in countSwatchReferences", () => {
+  it("B-01: throws non-TypeError Error on non-string/non-array inputs and returns 0 in countSwatchReferences", () => {
     const doc = { pages: [], colors: { SpotA: baseSpot("SpotA") } } as unknown as DocumentData;
+    const expectPlainError = (fn: () => unknown): void => {
+      let caught: unknown;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(TypeError);
+    };
     for (const bad of [null, undefined, 123, ""]) {
-      expect(() => renameColorInDocumentData(doc, bad as string, "SpotB")).toThrow(Error);
-      expect(() => replaceColorInDocumentData(doc, bad as string, "SpotB")).toThrow(Error);
+      expectPlainError(() => renameColorInDocumentData(doc, bad as string, "SpotB"));
+      expectPlainError(() => replaceColorInDocumentData(doc, bad as string, "SpotB"));
       expect(countSwatchReferences(doc, bad as string)).toBe(0);
     }
-    expect(() => mergeColorsInDocumentData(doc, null as unknown as string[], "SpotB")).toThrow(
-      Error,
-    );
-    expect(() =>
+    expectPlainError(() => mergeColorsInDocumentData(doc, null as unknown as string[], "SpotB"));
+    expectPlainError(() =>
       mergeColorsInDocumentData(doc, ["SpotA", 123 as unknown as string], "SpotB"),
-    ).toThrow(Error);
+    );
     expect(countSwatchReferences(doc, "__proto__")).toBe(0);
     expect(countSwatchReferences(doc, "constructor")).toBe(0);
   });
 
-  it("B-09 (R-01): rejects 2-hop transitive parent replacement and merge without creating self-cycle", () => {
+  it("B-09 (R-01) & multi-hop Case C fixpoint: rejects 2-hop transitive parent replacement/merge and cleans 2-hop Case C chains", () => {
     const doc = {
       pages: [],
       colors: {
@@ -1402,33 +1410,57 @@ describe("P50 matrix B: color-references input guards, transitive DAG cycles, cl
     expect(() => mergeColorsInDocumentData(doc, ["SpotA"], "TintB")).toThrow(
       /dependent tint swatch/,
     );
+    const merged2Hop = mergeColorsInDocumentData(doc, ["SpotA", "TintB"], "NewTarget");
+    expect((merged2Hop.colors?.NewTarget as { kind: string }).kind).toBe("base");
+    expect(merged2Hop.colors?.TintA).toEqual({ kind: "tint", parentName: "NewTarget", tint: 60 });
+    expect(() =>
+      mergeColorsInDocumentData(
+        {
+          pages: [],
+          colors: {
+            TintX: { kind: "tint", parentName: "TintY", tint: 50 },
+            TintY: { kind: "tint", parentName: "TintX", tint: 50 },
+          },
+        } as unknown as DocumentData,
+        ["TintX", "TintY"],
+        "CyclicNew",
+      ),
+    ).toThrow(/no non-self-dependent entry/);
+
+    const toPaper = replaceColorInDocumentData(doc, "SpotA", "[Paper]");
+    expect(toPaper.colors?.TintA).toBeUndefined();
+    expect(toPaper.colors?.TintB).toBeUndefined();
   });
 
-  it("B-05 extended & B-10 (R-03/R-04): flattens clamped tint, removes tint on Paper, and preserves merge key slot", () => {
+  it("B-05 extended & B-10 (R-03/R-04): flattens clamped/NaN tint, cleans MixM target errors, and preserves 3-key merge slot", () => {
     const doc = {
       pages: [],
       colors: {
         SpotA: baseSpot("SpotA"),
         SpotB: baseSpot("SpotB"),
         TintOver: { kind: "tint", parentName: "SpotA", tint: 150 },
+        TintNaN: { kind: "tint", parentName: "SpotA", tint: Number.NaN },
         TintB: { kind: "tint", parentName: "SpotB", tint: 50 },
+        MixM: { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 50 }] },
       },
     } as unknown as DocumentData;
+    expect(() => mergeColorsInDocumentData(doc, ["SpotA"], "MixM")).toThrow(
+      /dependent mixed-ink swatch/,
+    );
     const flattened = replaceColorInDocumentData(doc, "SpotA", "TintB");
     expect((flattened.colors?.TintOver as { tint: number }).tint).toBe(50);
-
-    const toPaper = replaceColorInDocumentData(doc, "SpotA", "[Paper]");
-    expect(toPaper.colors?.TintOver).toBeUndefined();
+    expect((flattened.colors?.TintNaN as { tint: number }).tint).toBe(0);
 
     const shared = baseSpot("Shared");
     const sharedDoc = {
       pages: [],
       colors: {
         First: shared,
+        Middle: baseSpot("Mid"),
         Second: shared,
       },
     } as unknown as DocumentData;
     const merged = mergeColorsInDocumentData(sharedDoc, ["First", "Second"], "Merged");
-    expect(Object.keys(merged.colors ?? {})).toEqual(["Merged"]);
+    expect(Object.keys(merged.colors ?? {})).toEqual(["Merged", "Middle"]);
   });
 });

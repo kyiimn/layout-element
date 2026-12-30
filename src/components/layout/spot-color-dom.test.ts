@@ -664,4 +664,45 @@ describe("spot color DOM component regressions", () => {
     td.diagonalOverprint = false;
     expect(td.hasAttribute("data-overprint")).toBe(false);
   });
+
+  it("P50 matrix E-04 (M-08, L-12): updates implicit outline color on inline fill override and clears webkitTextStroke on [None]", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as
+      | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+      | null;
+    if (!tf) throw new Error("text frame missing");
+    tf.renderMode = "dom";
+    tf.flushRender?.();
+    const column = (tf.querySelector("x-layout-column") ??
+      tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+      _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+    } | null;
+    if (!column) throw new Error("column element missing");
+    const originalModelDescriptor = Object.getOwnPropertyDescriptor(column, "model");
+    Object.defineProperty(column, "model", {
+      configurable: true,
+      value: {
+        fontSize: 4,
+        declaredTextStyle: { color: "SpotA", outline: 0.1 },
+        inheritStyle: {},
+      },
+    });
+    try {
+      const span = document.createElement("span");
+      column._applyInlineOverrides(span, { color: "SpotB", colorOverprint: true });
+      const expected = document.createElement("span");
+      expected.style.webkitTextStroke = `0.4mm ${ColorRegistry.getInstance().getCSSColor("SpotB", 100)}`;
+      expect(span.style.webkitTextStroke).toBe(expected.style.webkitTextStroke);
+      expect(span.getAttribute("data-overprint")).toBe("true");
+
+      column._applyInlineOverrides(span, { outline: 0.1, outlineColor: "[None]" });
+      expect(span.style.webkitTextStroke).toBe("");
+    } finally {
+      if (originalModelDescriptor) {
+        Object.defineProperty(column, "model", originalModelDescriptor);
+      } else {
+        delete (column as unknown as { model?: unknown }).model;
+      }
+    }
+  });
 });
