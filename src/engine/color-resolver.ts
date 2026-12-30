@@ -300,10 +300,10 @@ export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor =
   if (!hasOnlyAllowedLegacyKeys(entry, kindVal, true)) return false;
   const candidate = entry as Partial<CMYKColor>;
   return (
-    typeof candidate.c === "number" && Number.isFinite(candidate.c) &&
-    typeof candidate.m === "number" && Number.isFinite(candidate.m) &&
-    typeof candidate.y === "number" && Number.isFinite(candidate.y) &&
-    typeof candidate.k === "number" && Number.isFinite(candidate.k)
+    isValidCmykByte(candidate.c) &&
+    isValidCmykByte(candidate.m) &&
+    isValidCmykByte(candidate.y) &&
+    isValidCmykByte(candidate.k)
   );
 };
 
@@ -900,7 +900,40 @@ export class ColorResolver {
    * @returns 정규화 스와치 또는 undefined
    * @throws 없음
    */
+  private _snapshotNormalizedSwatch(entry: NormalizedColorSwatch): NormalizedColorSwatch {
+    if (entry.kind === "base") {
+      const snap: Record<string, unknown> = {};
+      for (const key of Object.keys(entry)) {
+        const val = (entry as unknown as Record<string, unknown>)[key];
+        if (key === "cmyk" || key === "lab" || key === "bookRef") {
+          snap[key] = isPlainObjectRecord(val) ? { ...val } : val;
+        } else {
+          snap[key] = val;
+        }
+      }
+      return snap as unknown as NormalizedColorSwatch;
+    }
+    if (entry.kind === "tint") {
+      return { kind: "tint", parentName: entry.parentName, tint: entry.tint };
+    }
+    const snap: Record<string, unknown> = {};
+    for (const key of Object.keys(entry)) {
+      const val = (entry as unknown as Record<string, unknown>)[key];
+      if (key === "components") {
+        snap[key] = Array.isArray(val)
+          ? val.map((comp) => (isPlainObjectRecord(comp) ? { ...comp } : comp))
+          : val;
+      } else {
+        snap[key] = val;
+      }
+    }
+    return snap as unknown as NormalizedColorSwatch;
+  }
+
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
+    if (typeof name !== "string" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+      return undefined;
+    }
     if (SYSTEM_SWATCH_NAMES.has(name)) {
       const cached = this._normalizedCache.get(name);
       if (cached !== undefined) return cached;
@@ -918,8 +951,9 @@ export class ColorResolver {
         if (cached !== undefined) return cached;
         const normalized = tryNormalizeSwatchEntry(raw);
         if (!normalized) return undefined;
-        this._normalizedCache.set(name, normalized);
-        return normalized;
+        const snapshot = this._snapshotNormalizedSwatch(normalized);
+        this._normalizedCache.set(name, snapshot);
+        return snapshot;
       }
     }
     return undefined;
@@ -1387,17 +1421,18 @@ export class ColorResolver {
       alternate?: SpotAlternateSpec;
       solidity?: number;
     }> = [];
+    const indexByKey = new Map<string, number>();
     const normalizeColorantKey = (name: string, type: "process" | "spot"): string =>
       type === "spot" ? `spot:${normalizeSpotPlateKey(name)}` : `process:${name}`;
     const addColorant = (colorant: (typeof colorants)[number]): void => {
       const key = normalizeColorantKey(colorant.name, colorant.type);
-      const existing = colorants.find(
-        (candidate) => normalizeColorantKey(candidate.name, candidate.type) === key,
-      );
-      if (existing !== undefined) {
+      const existingIndex = indexByKey.get(key);
+      if (existingIndex !== undefined) {
+        const existing = colorants[existingIndex]!;
         existing.tint = combineSubtractiveTintPercent(existing.tint, colorant.tint);
         return;
       }
+      indexByKey.set(key, colorants.length);
       colorants.push({
         ...colorant,
         name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
@@ -1499,12 +1534,8 @@ export class ColorResolver {
       );
     }
     if (!Array.isArray(entry.components)) return false;
-    return entry.components.some(
-      (comp) =>
-        isPlainObjectRecord(comp) &&
-        comp.type === "spot" &&
-        isValidMixedInkSpotComponent(this._colorSet, comp.name),
-    );
+    const merged = this._collectMergedMixedInkComponents(entry, 100);
+    return merged.some((comp) => comp.type === "spot");
   }
 
   /**
@@ -1518,21 +1549,7 @@ export class ColorResolver {
     this._assertReadyName(name, "getSwatch");
     const entry = this._resolveEntry(name);
     if (entry === undefined) return undefined;
-    if (entry.kind === "base") {
-      return {
-        ...entry,
-        ...(entry.cmyk !== undefined ? { cmyk: { ...entry.cmyk } } : {}),
-        ...(entry.lab !== undefined ? { lab: { ...entry.lab } } : {}),
-        ...(entry.bookRef !== undefined ? { bookRef: { ...entry.bookRef } } : {}),
-      };
-    }
-    if (entry.kind === "tint") {
-      return { ...entry };
-    }
-    return {
-      ...entry,
-      components: entry.components.map((comp) => ({ ...comp })),
-    };
+    return this._snapshotNormalizedSwatch(entry);
   }
 
   /**
@@ -1543,7 +1560,9 @@ export class ColorResolver {
    * @throws 없음
    */
   has(name: string): boolean {
-    if (name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) return false;
+    if (typeof name !== "string" || name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+      return false;
+    }
     return Object.prototype.hasOwnProperty.call(this._colorSet, name) || SYSTEM_SWATCH_NAMES.has(name);
   }
 
@@ -1567,7 +1586,9 @@ export class ColorResolver {
    * @throws 없음
    */
   rawEntry(name: string): ColorSwatchEntry | undefined {
-    if (name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) return undefined;
+    if (typeof name !== "string" || name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+      return undefined;
+    }
     return Object.prototype.hasOwnProperty.call(this._colorSet, name)
       ? this._colorSet[name]
       : undefined;

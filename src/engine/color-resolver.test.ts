@@ -1454,4 +1454,39 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
       cmyk: { c: 0, m: 0, y: 0, k: 255 },
     });
   });
+
+  it("blocks forbidden keys in _resolveEntry, handles corrupted getSwatch safely, and enforces 16-ch isSpot (P45 / CORE-LE-01~05)", () => {
+    const engine = ColorRegistryEngineImpl.create();
+    const protoSet = JSON.parse(
+      '{"__proto__":{"kind":"base","colorType":"spot","colorModel":"cmyk","cmyk":{"c":0,"m":255,"y":0,"k":0},"spotName":"Evil"},"123":{"c":0,"m":255,"y":0,"k":0},"TintOfProto":{"kind":"tint","parentName":"__proto__","tint":50}}',
+    );
+    engine.init(protoSet);
+    expect(engine.isSpot("__proto__")).toBe(false);
+    expect(engine.isSpot("TintOfProto")).toBe(false);
+    expect(engine.get("__proto__")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    expect(engine.get(123 as never)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+
+    const spots: Record<string, unknown> = {};
+    for (let i = 1; i <= 17; i += 1) {
+      spots[`S${i}`] = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 100, y: 0, k: 0 },
+        spotName: `S${i}`,
+      };
+    }
+    const makeComps = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ name: `S${i + 1}`, type: "spot" as const, tint: 50 }));
+    engine.init({
+      ...spots,
+      Mix16: { kind: "mixed-ink", components: makeComps(16) },
+      Mix17: { kind: "mixed-ink", components: makeComps(17) },
+      BadNull: { kind: "mixed-ink", components: null },
+    } as unknown as Parameters<typeof engine.init>[0]);
+    expect(engine.isSpot("Mix16")).toBe(true);
+    expect(engine.isSpot("Mix17")).toBe(false);
+    expect(() => engine.getSwatch("BadNull")).not.toThrow();
+    expect((engine.getSwatch("BadNull") as unknown as { components: unknown }).components).toBeNull();
+  });
 });
