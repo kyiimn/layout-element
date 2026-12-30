@@ -552,9 +552,11 @@ export class NoteTextController implements EditableTextSurface {
         insertionColor: (offset) => {
           const style = this.getInsertionStyle(offset);
           const declared = this._manager.currentStyle?.textStyle;
-          const inherit =
-            (this._hostFrame as { model?: { inheritStyle?: Partial<InheritStyle> } } | null)
-              ?.model?.inheritStyle ?? {};
+          const host = this._hostFrame as {
+            model?: { inheritStyle?: Partial<InheritStyle> };
+            inheritStyle?: Partial<InheritStyle>;
+          } | null;
+          const inherit = host?.model?.inheritStyle ?? host?.inheritStyle ?? {};
           const paint = resolveTextDecorationPaint(style, declared, inherit, "underline");
           return resolveCssColorName(paint.name, paint.tint);
         },

@@ -164,6 +164,22 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         expect(() => mergeColorsInDocumentData(doc, [sysName], "SpotA")).toThrow(Error);
       }
     });
+
+    it("P51.1-T01: rawEntry returns a snapshot clone for system swatches so caller mutation cannot pollute resolver", () => {
+      const resolver = new ColorResolver();
+      resolver.init(createDefaultSystemSwatches());
+      const rawBlack = resolver.rawEntry(SYSTEM_SWATCH_BLACK);
+      expect(rawBlack).toBeDefined();
+      if (rawBlack && "kind" in rawBlack && rawBlack.kind === "base" && rawBlack.colorModel === "cmyk") {
+        rawBlack.cmyk.k = 0;
+      }
+      expect(resolver.get(SYSTEM_SWATCH_BLACK).k).toBe(255);
+      expect(resolver.getCSSColor(SYSTEM_SWATCH_BLACK)).toBe("#000000");
+      expect(resolver.getPrintColorSpec(SYSTEM_SWATCH_BLACK)).toMatchObject({
+        kind: "process",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      });
+    });
   });
 
   describe("M-03: @throws 없음 abnormal / sparse / null-element input guards", () => {
@@ -190,6 +206,39 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(normalized.tableStories).toBeUndefined();
       expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
       expect(() => findUnusedSwatches(doc)).not.toThrow();
+    });
+
+    it("P51.1-T03: drops invalid new source mixedInkGroup with non-array inks without phantom drift", () => {
+      const source = makeMinimalDoc({
+        id: "src",
+        mixedInkGroups: [
+          {
+            id: "bad-inks",
+            name: "Bad",
+            inks: "not-array" as unknown as NonNullable<DocumentData["mixedInkGroups"]>[number]["inks"],
+          },
+        ],
+      });
+      const target = makeMinimalDoc({ id: "tgt", mixedInkGroups: undefined });
+      const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+      expect(synced.mixedInkGroups).toBeUndefined();
+      const drift = detectBookSyncDrift(
+        {
+          id: "b",
+          name: "b",
+          styleSourceDocumentId: "src",
+          documents: [
+            { id: "src", name: "s", path: "s" },
+            { id: "tgt", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src", source],
+          ["tgt", synced],
+        ]),
+        { colors: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
     });
 
     it("guards non-plain objects and sparse components safely", () => {
@@ -305,6 +354,31 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       ).toThrow(RangeError);
     });
 
+    it("P51.1-T02: rejects non-enumerable component props in isSpot and NFC/NFD duplicate spot plates in sanitizeSwatchForSerialization", () => {
+      const nonEnumComp: Record<string, unknown> = { name: "Spot1", tint: 50 };
+      Object.defineProperty(nonEnumComp, "type", { value: "spot", enumerable: false });
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        Spot1: makeSpot("Spot1"),
+        MixNonEnum: {
+          kind: "mixed-ink",
+          components: [nonEnumComp as { name: string; type: "spot"; tint: number }],
+        },
+      });
+      expect(resolver.isSpot("MixNonEnum")).toBe(false);
+
+      expect(() =>
+        sanitizeSwatchForSerialization({
+          kind: "mixed-ink",
+          components: [
+            { name: "Cafe\u0301", type: "spot", tint: 50 },
+            { name: "Café", type: "spot", tint: 30 },
+          ],
+        } as unknown as ColorSwatchEntry),
+      ).toThrow(RangeError);
+    });
+
     it("enforces 127-byte PDF Name boundary and NFC plate equality", () => {
       expect(normalizeSpotColorantName("A".repeat(127))).not.toBeNull();
       expect(normalizeSpotColorantName("A".repeat(128))).toBeNull();
@@ -328,6 +402,54 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(merged).toEqual({ color: "SpotB" });
       expect(base.colorTint).toBe(40);
       expect(normalizeSwatchEntry(makeSpot("P1"))).toMatchObject({ spotName: "P1" });
+    });
+
+    it("P51.1-T09: preserves deep-frozen inputs across all 7 public mutation/sync/normalize APIs", () => {
+      const deepFreeze = <T>(val: T): T => {
+        if (val !== null && typeof val === "object") {
+          Object.freeze(val);
+          for (const key of Object.keys(val as Record<string, unknown>)) {
+            deepFreeze((val as Record<string, unknown>)[key]);
+          }
+        }
+        return val;
+      };
+      const source = deepFreeze(makeMinimalDoc({ id: "src-frozen" }));
+      const target = deepFreeze(
+        makeMinimalDoc({
+          id: "tgt-frozen",
+          textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "SpotA" },
+        }),
+      );
+      const layerA = deepFreeze({ color: "SpotA", colorTint: 40, colorOverprint: true });
+      const layerB = deepFreeze({ color: "SpotB" });
+
+      expect(() => renameColorInDocumentData(target, "SpotA", "SpotC")).not.toThrow();
+      expect(() => replaceColorInDocumentData(target, "SpotA", "SpotB")).not.toThrow();
+      expect(() => mergeColorsInDocumentData(target, ["SpotA"], "SpotB")).not.toThrow();
+      expect(() => synchronizeBookDocument(source, target, { colors: true })).not.toThrow();
+      expect(() =>
+        detectBookSyncDrift(
+          deepFreeze({
+            id: "b",
+            name: "b",
+            styleSourceDocumentId: "src-frozen",
+            documents: [
+              { id: "src-frozen", name: "s", path: "s" },
+              { id: "tgt-frozen", name: "t", path: "t" },
+            ],
+          }) as never,
+          new Map([
+            ["src-frozen", source],
+            ["tgt-frozen", target],
+          ]),
+          { colors: true },
+        ),
+      ).not.toThrow();
+      expect(() => normalizeDocumentData(target)).not.toThrow();
+      expect(() => mergeCoupledTextColorLayer(layerA, layerB)).not.toThrow();
+      expect(target.colors!.SpotA).toBeDefined();
+      expect(target.textStyle?.color).toBe("SpotA");
     });
   });
 
@@ -493,6 +615,72 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
       expect(synced.colors!.MixedLocal).toBeUndefined();
       expect(synced.textStyle?.color).toBe(SYSTEM_SWATCH_BLACK);
+    });
+
+    it("P51.1-T04: fixpoint-cleans multi-hop MixedOuter -> MixedLocal -> SpotA demotion without polluting colors with [Black] spot", () => {
+      for (const demoted of [
+        makeProcess(0, 100, 100, 0),
+        { kind: "tint", parentName: "SpotB", tint: 50 } as ColorSwatchEntry,
+      ]) {
+        const source = makeMinimalDoc({
+          id: "src",
+          colors: {
+            ...createDefaultSystemSwatches(),
+            SpotB: makeSpot("SpotB"),
+            SpotA: demoted,
+          },
+        });
+        const target = makeMinimalDoc({
+          id: "tgt",
+          colors: {
+            ...createDefaultSystemSwatches(),
+            SpotA: makeSpot("SpotA"),
+            SpotB: makeSpot("SpotB"),
+            MixedLocal: {
+              kind: "mixed-ink",
+              components: [
+                { name: "SpotA", type: "spot", tint: 50 },
+                { name: "Cyan", type: "process", tint: 20 },
+              ],
+            },
+            MixedOuter: {
+              kind: "mixed-ink",
+              components: [
+                { name: "MixedLocal", type: "spot", tint: 60 },
+                { name: "Cyan", type: "process", tint: 10 },
+              ],
+            },
+          },
+          textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "MixedOuter" },
+        });
+        const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+        expect(synced.colors!.MixedLocal).toBeUndefined();
+        expect(synced.colors!.MixedOuter).toBeUndefined();
+        expect(synced.textStyle?.color).toBe(SYSTEM_SWATCH_BLACK);
+        for (const entry of Object.values(synced.colors ?? {})) {
+          if (entry && typeof entry === "object" && "kind" in entry && entry.kind === "mixed-ink") {
+            expect(entry.components.some((c) => c.type === "spot" && c.name === SYSTEM_SWATCH_BLACK)).toBe(false);
+          }
+        }
+        const drift = detectBookSyncDrift(
+          {
+            id: "b",
+            name: "b",
+            styleSourceDocumentId: "src",
+            documents: [
+              { id: "src", name: "s", path: "s" },
+              { id: "tgt", name: "t", path: "t" },
+            ],
+          } as never,
+          new Map([
+            ["src", source],
+            ["tgt", synced],
+          ]),
+          { colors: true },
+        );
+        expect(drift.driftedDocumentIds).toEqual([]);
+        expect(countSwatchReferences(synced, "MixedOuter")).toBe(0);
+      }
     });
 
     it("P51-T11a: deduplicates mixedInkGroups[].inks when renaming into existing group ink", () => {

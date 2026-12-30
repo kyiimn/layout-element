@@ -61,6 +61,15 @@ const resolveCanvasRunPaint = (
     ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
     : resolveTextRunPaintColor(inline, ts, inherit, kind);
 
+const resolveCanvasPaintCss = (
+  colorRegistry: ColorRegistry,
+  paint: { name: string; tint: number },
+): string =>
+  colorRegistry.getCSSColor(
+    paint.name !== '' ? paint.name : SYSTEM_SWATCH_BLACK,
+    paint.tint,
+  );
+
 /** 걸침 돌출 bleed (mm) — 행두/행말 돌출량 상한 근사(글자 폭 ≤ 라인 폭 전제). */
 const HANG_BLEED_MM = 20;
 
@@ -560,10 +569,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill
-      ? colorRegistry.getCSSColor(
-          paintedColor.name !== '' ? paintedColor.name : SYSTEM_SWATCH_BLACK,
-          paintedColor.tint,
-        )
+      ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
@@ -604,9 +610,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
     ctx.scale((fontSizePx / unitsPerEm) * wr * 0.88, fontSizePx / unitsPerEm);
     if (hasOutline && outlinePaint !== null) {
-      ctx.strokeStyle = outlinePaint.name !== ''
-        ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
-        : cssColor;
+      ctx.strokeStyle = resolveCanvasPaintCss(colorRegistry, outlinePaint);
       ctx.lineWidth = ol * 2 * ppm;
       ctx.stroke(path);
     }
@@ -670,10 +674,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
     const cssColor = hasFill
-      ? colorRegistry.getCSSColor(
-          paintedColor.name !== '' ? paintedColor.name : SYSTEM_SWATCH_BLACK,
-          paintedColor.tint,
-        )
+      ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
@@ -700,9 +701,7 @@ export class LayoutCanvasElement extends HTMLElement {
     }
     ctx.scale(wr * 0.88, 1);
     if (hasOutline && outlinePaint !== null) {
-      ctx.strokeStyle = outlinePaint.name !== ''
-        ? colorRegistry.getCSSColor(outlinePaint.name, outlinePaint.tint)
-        : cssColor;
+      ctx.strokeStyle = resolveCanvasPaintCss(colorRegistry, outlinePaint);
       ctx.lineWidth = ol * 2 * ppm;
       ctx.strokeText(cmd.char, 0, 0);
     }

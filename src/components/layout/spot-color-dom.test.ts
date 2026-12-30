@@ -712,4 +712,138 @@ describe("spot color DOM component regressions", () => {
       }
     }
   });
+
+  it("P51.1-T06: uses inherited resolved color for text-frame host data-overprint when own color is absent", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as HTMLElement & {
+      model: { inheritStyle: Record<string, unknown>; textStyle: Record<string, unknown> };
+      layout(): void;
+    };
+    expect(tf).toBeTruthy();
+    tf.model.textStyle = { colorOverprint: true };
+    tf.model.inheritStyle = { ...tf.model.inheritStyle, color: "[None]", colorOverprint: true };
+    tf.layout();
+    expect(tf.getAttribute("data-overprint")).toBeNull();
+  });
+
+  it("P51.1-T07: resolves empty outline color with outlinePaint.tint independently of fill cssColor on canvas", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      "[Black]": {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        systemRole: "black",
+        cmyk: { c: 0, m: 0, y: 0, k: 255 },
+      },
+    });
+    const canvas = document.createElement("x-layout-canvas") as unknown as {
+      _paintChar: (
+        ctx: CanvasRenderingContext2D,
+        cmd: unknown,
+        engine: unknown,
+        colorRegistry: ColorRegistry,
+        ppm: number,
+        bleedMm: number,
+      ) => void;
+      _paintMissingGlyphHighlight: () => void;
+    };
+    canvas._paintMissingGlyphHighlight = () => {};
+    const expectedFill = ColorRegistry.getInstance().getCSSColor("[Black]", 50);
+    const expectedStroke = ColorRegistry.getInstance().getCSSColor("[Black]", 80);
+
+    const makeCtx = () =>
+      ({
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 0,
+        lineJoin: "miter",
+        font: "",
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        transform: vi.fn(),
+        scale: vi.fn(),
+        fillText: vi.fn(),
+        strokeText: vi.fn(),
+      }) as unknown as CanvasRenderingContext2D;
+
+    const engine = {
+      widthRatio: 1,
+      _getCharVerticalOffset: () => 0,
+      getCharAscentMm: () => 3,
+    };
+
+    // Empty fill (tint 50) + empty outline (tint 80): strokeStyle must resolve [Black]@80, not reuse fill [Black]@50
+    const ctx1 = makeCtx();
+    canvas._paintChar(
+      ctx1,
+      {
+        kind: "char",
+        char: "A",
+        fontSizeMm: 4,
+        lineLeftMm: 0,
+        lineTopMm: 0,
+        charOffsetMm: 0,
+        lineMaxFontSizeMm: 4,
+        runStyle: {
+          inlineStyle: { color: "", colorTint: 50, outline: 0.1, outlineColor: "", outlineColorTint: 80 },
+          textFrame: { textStyle: {}, inheritStyle: {} },
+        },
+      },
+      engine,
+      ColorRegistry.getInstance(),
+      1,
+      0,
+    );
+    expect(ctx1.fillStyle).toBe(expectedFill);
+    expect(ctx1.strokeStyle).toBe(expectedStroke);
+
+    // [None] fill + explicit [Black] outline@80: fillStyle untouched, strokeStyle resolves [Black]@80
+    const ctx2 = makeCtx();
+    canvas._paintChar(
+      ctx2,
+      {
+        kind: "char",
+        char: "A",
+        fontSizeMm: 4,
+        lineLeftMm: 0,
+        lineTopMm: 0,
+        charOffsetMm: 0,
+        lineMaxFontSizeMm: 4,
+        runStyle: {
+          inlineStyle: { color: "[None]", colorTint: 100, outline: 0.1, outlineColor: "[Black]", outlineColorTint: 80 },
+          textFrame: { textStyle: {}, inheritStyle: {} },
+        },
+      },
+      engine,
+      ColorRegistry.getInstance(),
+      1,
+      0,
+    );
+    expect(ctx2.fillText).not.toHaveBeenCalled();
+    expect(ctx2.strokeStyle).toBe(expectedStroke);
+    docEl.remove();
+  });
+
+  it("P51.1-T08: guards frame host data-overprint on visible border width and borderStyle", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame element missing");
+    frame.backgroundOverprint = undefined;
+    frame.borderColor = "SpotA";
+    frame.borderOverprint = true;
+    frame.borderTopWidth = 0;
+    frame.borderBottomWidth = 0;
+    frame.borderLeftWidth = 0;
+    frame.borderRightWidth = 0;
+    frame.layout();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+
+    frame.borderTopWidth = 1;
+    frame.borderStyle = "solid";
+    frame.layout();
+    expect(frame.getAttribute("data-overprint")).toBe("true");
+  });
 });

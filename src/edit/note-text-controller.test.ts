@@ -2938,4 +2938,42 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     expect(manager.focusedNote?.noteOffset).toBeGreaterThan(0);
     docEl.remove();
   });
+
+  it("P51.1-T05: resolves IME insertionColor from direct host.inheritStyle for LayoutTableElement hosts", async () => {
+    await ColorRegistry.getInstance().init({
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 128, k: 0 },
+        spotName: "PANTONE 185 C",
+      },
+    });
+    const { docEl, manager, tfEl } = setup();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const controller = (manager as unknown as { _noteEditSession?: { _textInput?: unknown; _hostFrame?: unknown; _ime?: { _deps?: { insertionColor?: (offset: number) => string } } } })._noteEditSession;
+    const origHost = controller?._hostFrame;
+    if (!controller || !controller._ime?._deps?.insertionColor) {
+      docEl.remove();
+      throw new Error("note controller IME deps unavailable");
+    }
+    controller._hostFrame = { inheritStyle: { color: "SpotA", colorTint: 40 } };
+    const origGetInsertionStyle = (controller as unknown as { getInsertionStyle: (o: number) => Record<string, unknown> }).getInsertionStyle;
+    (controller as unknown as { getInsertionStyle: (o: number) => Record<string, unknown> }).getInsertionStyle = () => ({});
+    const origCurrentStyleDescriptor = Object.getOwnPropertyDescriptor(manager, "currentStyle");
+    Object.defineProperty(manager, "currentStyle", { configurable: true, value: undefined });
+    try {
+      const resolved = controller._ime._deps.insertionColor(0);
+      expect(resolved).toBe(ColorRegistry.getInstance().getCSSColor("SpotA", 40));
+    } finally {
+      if (origCurrentStyleDescriptor) {
+        Object.defineProperty(manager, "currentStyle", origCurrentStyleDescriptor);
+      } else {
+        delete (manager as unknown as { currentStyle?: unknown }).currentStyle;
+      }
+      controller._hostFrame = origHost;
+      (controller as unknown as { getInsertionStyle: (o: number) => Record<string, unknown> }).getInsertionStyle = origGetInsertionStyle;
+      docEl.remove();
+    }
+  });
 });

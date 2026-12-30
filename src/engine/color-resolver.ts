@@ -89,6 +89,12 @@ export const isPlainObjectRecord = (value: unknown): value is Record<string, unk
   return proto === Object.prototype || proto === null;
 };
 
+const readOwnEnumerableProp = (
+  obj: Record<string, unknown>,
+  key: string,
+): unknown =>
+  Object.prototype.propertyIsEnumerable.call(obj, key) ? obj[key] : undefined;
+
 const isValidCmykByte = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 255;
 
@@ -1600,12 +1606,12 @@ export class ColorResolver {
     const seenSpotPlates = new Set<string>();
     let hasSpot = false;
     for (let i = 0; i < componentCount; i += 1) {
-      if (!(i in entry.components)) return false;
+      if (!Object.prototype.hasOwnProperty.call(entry.components, i)) return false;
       const comp: unknown = entry.components[i];
       if (!isPlainObjectRecord(comp)) return false;
-      const compName = comp.name;
-      const compType = comp.type;
-      const compTint = comp.tint;
+      const compName = readOwnEnumerableProp(comp, "name");
+      const compType = readOwnEnumerableProp(comp, "type");
+      const compTint = readOwnEnumerableProp(comp, "tint");
       if (typeof compName !== "string" || !isValidIdentifierString(compName)) return false;
       if (
         typeof compTint !== "number" ||
@@ -1691,7 +1697,8 @@ export class ColorResolver {
       return undefined;
     }
     if (SYSTEM_SWATCH_NAMES.has(name)) {
-      return this._resolveEntry(name);
+      const resolved = this._resolveEntry(name);
+      return resolved !== undefined ? this._snapshotNormalizedSwatch(resolved) : undefined;
     }
     return Object.prototype.hasOwnProperty.call(this._colorSet, name)
       ? this._colorSet[name]

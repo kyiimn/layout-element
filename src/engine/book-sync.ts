@@ -360,23 +360,41 @@ const planColors = (
       events.push({ category: "colors", kind: "updated", key: name });
     }
   }
+  const invalidatedKeys = new Set<string>(demotedSpotKeys);
   const deletedMixedKeys = new Set<string>();
-  if (demotedSpotKeys.size > 0) {
-    for (const [mixKey, mixEntry] of Object.entries(next)) {
-      if (FORBIDDEN_INK_KEYS.has(mixKey)) continue;
-      const norm = tryNormalizeSwatchEntry(mixEntry);
-      if (norm?.kind !== "mixed-ink") continue;
-      const touchesDemoted = norm.components.some(
-        (comp) => comp.type === "spot" && demotedSpotKeys.has(comp.name),
+  const recordedUpdatedMixed = new Set<string>();
+  let changed = invalidatedKeys.size > 0;
+  while (changed) {
+    changed = false;
+    for (const [entryKey, entry] of Object.entries(next)) {
+      if (FORBIDDEN_INK_KEYS.has(entryKey)) continue;
+      const norm = tryNormalizeSwatchEntry(entry);
+      if (!norm) continue;
+      if (norm.kind === "tint" && deletedMixedKeys.has(norm.parentName)) {
+        delete next[entryKey];
+        deletedMixedKeys.add(entryKey);
+        invalidatedKeys.add(entryKey);
+        changed = true;
+        if (!recordedUpdatedMixed.has(entryKey)) {
+          recordedUpdatedMixed.add(entryKey);
+          events.push({ category: "colors", kind: "updated", key: entryKey });
+        }
+        continue;
+      }
+      if (norm.kind !== "mixed-ink") continue;
+      const touchesInvalidated = norm.components.some(
+        (comp) => comp.type === "spot" && invalidatedKeys.has(comp.name),
       );
-      if (!touchesDemoted) continue;
+      if (!touchesInvalidated) continue;
       const rewritten: import("../types").MixedInkComponent[] = [];
       for (const comp of norm.components) {
-        if (comp.type !== "spot" || !demotedSpotKeys.has(comp.name)) {
+        if (comp.type !== "spot" || !invalidatedKeys.has(comp.name)) {
           rewritten.push({ ...comp });
           continue;
         }
-        const replacement = tryNormalizeSwatchEntry(next[comp.name]);
+        const replacement = Object.prototype.hasOwnProperty.call(next, comp.name)
+          ? tryNormalizeSwatchEntry(next[comp.name])
+          : undefined;
         if (replacement?.kind === "base" && replacement.colorType === "process") {
           rewritten.push(...decomposeProcessSwatch(replacement, comp.tint));
         }
@@ -389,12 +407,20 @@ const planColors = (
       );
       const hasSpot = validComponents.some((comp) => comp.type === "spot");
       if (validComponents.length === 0 || !hasSpot) {
-        delete next[mixKey];
-        deletedMixedKeys.add(mixKey);
-        events.push({ category: "colors", kind: "updated", key: mixKey });
+        delete next[entryKey];
+        deletedMixedKeys.add(entryKey);
+        invalidatedKeys.add(entryKey);
+        changed = true;
+        if (!recordedUpdatedMixed.has(entryKey)) {
+          recordedUpdatedMixed.add(entryKey);
+          events.push({ category: "colors", kind: "updated", key: entryKey });
+        }
       } else {
-        next[mixKey] = { ...norm, components: validComponents };
-        events.push({ category: "colors", kind: "updated", key: mixKey });
+        next[entryKey] = { ...norm, components: validComponents };
+        if (!recordedUpdatedMixed.has(entryKey)) {
+          recordedUpdatedMixed.add(entryKey);
+          events.push({ category: "colors", kind: "updated", key: entryKey });
+        }
       }
     }
   }
@@ -466,12 +492,19 @@ const planMixedInkGroups = (
   }
 
   if (colors) {
+    const recordDroppedGroup = (groupId: string, key: string): void => {
+      if (!targetGroupIds.has(groupId)) {
+        eventByKey.delete(key);
+      } else {
+        recordEvent("updated", key);
+        mutated = true;
+      }
+    };
     const filtered: MixedInkGroupDef[] = [];
     for (const group of next) {
       const key = `mixedInkGroup:${group.id}`;
       if (!Array.isArray(group.inks)) {
-        recordEvent("updated", key);
-        mutated = true;
+        recordDroppedGroup(group.id, key);
         continue;
       }
       const validInks = group.inks.filter(
@@ -481,12 +514,7 @@ const planMixedInkGroups = (
             (ink.type === "spot" && isValidMixedInkSpotComponent(colors, ink.name))),
       );
       if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
-        if (!targetGroupIds.has(group.id)) {
-          eventByKey.delete(key);
-        } else {
-          recordEvent("updated", key);
-          mutated = true;
-        }
+        recordDroppedGroup(group.id, key);
         continue;
       }
       if (validInks.length !== group.inks.length) {
@@ -502,9 +530,10 @@ const planMixedInkGroups = (
       return { events: [], next: target };
     }
     if (
-      nextGroups !== undefined &&
-      areStructuredValuesEqual(targetGroups, nextGroups) &&
-      Array.from(eventByKey.values()).every((e) => e.kind === "unchanged")
+      (nextGroups !== undefined &&
+        areStructuredValuesEqual(targetGroups, nextGroups) &&
+        Array.from(eventByKey.values()).every((e) => e.kind === "unchanged")) ||
+      (areStructuredValuesEqual(targetGroups, filtered) && eventByKey.size === 0)
     ) {
       return { events: Array.from(eventByKey.values()), next: target };
     }

@@ -462,7 +462,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (isTextFillOverprintActive(this._model?.textStyle?.color, colorOverprint)) this.setAttribute('data-overprint', 'true');
+    if (isTextFillOverprintActive(color, colorOverprint)) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();

@@ -742,6 +742,12 @@ export class LayoutFrameElement extends HTMLElement {
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
       hostRule.style.removeProperty('background-color');
     }
+    const hasVisibleBorder =
+      (this._borderStyle as string) !== 'none' &&
+      ((this._borderTopWidth ?? 0) > 0 ||
+        (this._borderBottomWidth ?? 0) > 0 ||
+        (this._borderLeftWidth ?? 0) > 0 ||
+        (this._borderRightWidth ?? 0) > 0);
     const resolvedLineColorForOp = this._shape === 'line'
       ? resolveLineStyle(this._lineStyle).strokeColor
       : undefined;
@@ -749,7 +755,7 @@ export class LayoutFrameElement extends HTMLElement {
       this._shape === 'line'
         ? isVisibleColorOverprint(resolvedLineColorForOp, this._lineStyle?.strokeOverprint)
         : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint))
-          || isVisibleColorOverprint(this._borderColor, this._borderOverprint);
+          || (hasVisibleBorder && isVisibleColorOverprint(this._borderColor, this._borderOverprint));
     if (hasActiveHostOverprint) {
       this.setAttribute('data-overprint', 'true');
     } else {
