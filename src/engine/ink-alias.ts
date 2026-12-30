@@ -13,6 +13,7 @@ import {
   type SpotInkOverride,
 } from "../types";
 import {
+  INVALID_SPOT_NAME_CHAR_RE,
   isPlainObjectRecord,
   isReservedSpotColorantName,
   isValidIdentifierString,
@@ -22,7 +23,6 @@ import {
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
-const INK_KEY_FORBIDDEN_CHAR_RE = /[\x00-\x1f\x7f#]/;
 const utf8Encoder = new TextEncoder();
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
@@ -50,7 +50,7 @@ export const isSameInkPlate = (a: string, b: string): boolean =>
 export const isValidInkManagerKey = (key: string): boolean => {
   if (FORBIDDEN_INK_KEYS.has(key) || key === "default") return false;
   if (!isValidIdentifierString(key)) return false;
-  if (INK_KEY_FORBIDDEN_CHAR_RE.test(key)) return false;
+  if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
   if (utf8Encoder.encode(key).byteLength > MAX_PDF_NAME_BYTES) return false;
   if (SYSTEM_SWATCH_NAMES.has(key)) return false;
   if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;

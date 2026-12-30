@@ -750,10 +750,9 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(renamed.mixedInkGroups![0]!.inks[0]!.name).toBe("SpotB");
     });
 
-    it("P52-T01 (C-14): rejects '#' and control chars in isValidInkManagerKey while preserving Patch 38/41/42 slash swatch key contract", () => {
-      // Frozen packages/core cross-package-ssot-parity.test.ts (P38-T04 / Patch 41 & 42)
-      // requires swatch key 'Brand/Red' to remain allowed in isValidInkManagerKey.
-      expect(isValidInkManagerKey("Brand/Red")).toBe(true);
+    it("P52-T01 (C-14): rejects '/', '#', and control chars in isValidInkManagerKey via INVALID_SPOT_NAME_CHAR_RE SSOT", () => {
+      expect(isValidInkManagerKey("Brand/Red")).toBe(false);
+      expect(isValidInkManagerKey("Spot/Red")).toBe(false);
       expect(isValidInkManagerKey("Spot#1")).toBe(false);
       expect(isValidInkManagerKey("Spot\nA")).toBe(false);
       expect(isValidInkManagerKey("SpotRed")).toBe(true);
@@ -1453,6 +1452,92 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       expect(() => normalizeDocumentData(doc)).not.toThrow();
       expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
+    });
+  });
+
+  describe("Patch 54 C-14 SSOT Alignment (P54-T01..T03)", () => {
+    it("P54-T01: rejects '/', '#', and control chars identically across ink-alias validators", () => {
+      for (const bad of ["Brand/Red", "Spot/1", "Spot#1", "Spot\x00A", "Spot\nA"]) {
+        expect(isValidInkManagerKey(bad)).toBe(false);
+        expect(isValidInkAliasTargetName(bad)).toBe(false);
+        expect(isValidCustomSpotAliasSwatch(bad, makeSpot("SafeName"))).toBe(false);
+      }
+      expect(isValidInkManagerKey("SpotRed")).toBe(true);
+      expect(isValidInkManagerKey("Cyan")).toBe(true);
+      expect(isValidInkAliasTargetName("Cyan")).toBe(true);
+      expect(isValidCustomSpotAliasSwatch("SpotRed", makeSpot("SpotRed"))).toBe(true);
+    });
+
+    it("P54-T02: strips slash inkManager keys/aliasTo while preserving P38-T04 doc.colors and mixedInkGroups", () => {
+      const doc = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          "Brand/Red": makeSpot("BrandRed"),
+          SpotA: makeSpot("SpotA"),
+        },
+        inkManager: {
+          inks: {
+            "Brand/Red": { solidity: 0.5 },
+            SpotA: { aliasTo: "Brand/Red" },
+          },
+        },
+        mixedInkGroups: [
+          {
+            id: "g",
+            name: "G",
+            inks: [{ name: "Brand/Red", type: "spot", initialPct: 10, repeat: 1, incrementPct: 10 }],
+          },
+        ],
+      });
+      const norm = normalizeDocumentData(doc);
+      expect(norm.inkManager).toBeUndefined();
+      expect(norm.colors!["Brand/Red"]).toBeDefined();
+      expect(norm.mixedInkGroups).toHaveLength(1);
+
+      const target = makeMinimalDoc({ id: "tgt", colors: {} });
+      const { document: synced } = synchronizeBookDocument(doc, target, { colors: true });
+      expect(synced.inkManager).toBeUndefined();
+      expect(synced.colors!["Brand/Red"]).toBeDefined();
+      expect(synced.mixedInkGroups).toHaveLength(1);
+
+      const drift = detectBookSyncDrift(
+        {
+          id: "b",
+          name: "b",
+          styleSourceDocumentId: "src",
+          documents: [
+            { id: "src", name: "s", path: "s" },
+            { id: "tgt", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src", doc],
+          ["tgt", synced],
+        ]),
+        { colors: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P54-T03: safely handles slash keys in breakInkAliasCycles/replace while rejecting un-named spot rename to slash", () => {
+      const inks = { "Brand/Red": { aliasTo: "SpotA" }, SpotA: { aliasTo: "Brand/Red" } };
+      expect(() => breakInkAliasCycles(inks)).not.toThrow();
+
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotNoName: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        },
+        inkManager: {
+          inks: {
+            "Brand/Red": { solidity: 0.5 },
+            SpotNoName: { aliasTo: "Brand/Red" },
+          },
+        },
+      });
+      expect(() => replaceColorInDocumentData(doc, "SpotNoName", SYSTEM_SWATCH_PAPER)).not.toThrow();
+      expect(() => renameColorInDocumentData(doc, "SpotNoName", "Bad/Slash")).toThrow(Error);
     });
   });
 });

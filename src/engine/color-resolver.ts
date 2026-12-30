@@ -78,7 +78,7 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
 // Note (W2-L2): Remaining ISO 32000-1 Table 2 delimiters `( ) < > [ ] { } %` and
 // internal spaces are intentionally allowed here and escaped as `#XX` by
 // `encodePdfSpotName` when serialized to a PDF Name token.
-const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
+export const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
 
 const resolveValidOverprintMode = (mode: unknown): 0 | 1 =>
   mode === 0 || mode === 1 ? mode : 1;
