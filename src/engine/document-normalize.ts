@@ -171,8 +171,8 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   if (entries.length === 0) return undefined;
   const result: CMYKColorSet = {};
   for (const [name, entry] of entries) {
-    if (FORBIDDEN_INK_KEYS.has(name)) continue;
-    if (name.trim() === "") continue;
+    if (FORBIDDEN_INK_KEYS.has(name) || name === "default") continue;
+    if (!isValidIdentifierString(name)) continue;
     if (typeof entry !== "object" || entry === null) continue;
     try {
       result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
@@ -1091,8 +1091,7 @@ const normalizeMixedInkGroups = (
         ) {
           return false;
         }
-        const inkKey = `${ink.type}:${ink.name}`;
-        if (seenInkKeys.has(inkKey)) return false;
+        if (seenInkKeys.has(ink.name)) return false;
         if (ink.type === "spot") {
           if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
           const target = colors[ink.name];
@@ -1104,7 +1103,7 @@ const normalizeMixedInkGroups = (
           if (seenResolvedSpotNames.has(resolvedName)) return false;
           seenResolvedSpotNames.add(resolvedName);
         }
-        seenInkKeys.add(inkKey);
+        seenInkKeys.add(ink.name);
         return true;
       },
     );

@@ -345,12 +345,17 @@ const planMixedInkGroups = (
   target: MixedInkGroupDef[] | undefined,
   options: BookSyncOptions,
 ): BookSyncPlanOutcome<MixedInkGroupDef[]> => {
-  if (options.colors === false || !source || source.length === 0) {
+  if (options.colors === false || !Array.isArray(source) || source.length === 0) {
     return { events: [], next: target };
   }
   const events: BookSyncPlanEvent[] = [];
-  const next: MixedInkGroupDef[] = target ? target.map((g) => clone(g)) : [];
+  const next: MixedInkGroupDef[] = Array.isArray(target)
+    ? target
+        .filter((g): g is MixedInkGroupDef => isPlainObjectRecord(g) && typeof g.id === "string")
+        .map((g) => clone(g))
+    : [];
   for (const sourceGroup of source) {
+    if (!isPlainObjectRecord(sourceGroup) || typeof sourceGroup.id !== "string") continue;
     const key = `mixedInkGroup:${sourceGroup.id}`;
     const idx = next.findIndex((g) => g.id === sourceGroup.id);
     const incoming = clone(sourceGroup);
@@ -380,7 +385,7 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
         if (INVALID_ALIAS_TARGETS.has(name)) return false;
         if (value === undefined) return false;
         const normalized = tryNormalizeSwatchEntry(value);
-        return normalized !== undefined && normalized.kind === "base";
+        return normalized !== undefined && normalized.kind === "base" && normalized.colorType === "spot";
       })
       .map(([name]) => name),
   ]);

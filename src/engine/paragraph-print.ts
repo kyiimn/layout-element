@@ -592,11 +592,23 @@ export function buildFootnotePrintParts(args: {
         // Fill and outline must resolve the exact same effective color name
         // when outlineColor is omitted; otherwise outline falls back to K100
         // while outlineColor (cmyk) uses the fill color.
-        const effectiveOlColorName = chOlColorName !== '' ? chOlColorName : chColName;
+        const inheritsFillForOutline = chOlColorName === '' && chColName !== '';
+        const effectiveOlColorName = inheritsFillForOutline ? chColName : chOlColorName;
+        const hasExplicitOutlineTint =
+          ist?.outlineColorTint !== undefined ||
+          fnEffText.outlineColorTint !== undefined ||
+          fallbackTextStyle?.outlineColorTint !== undefined ||
+          fallbackInheritStyle?.outlineColorTint !== undefined;
+        const effectiveOlTint = inheritsFillForOutline && !hasExplicitOutlineTint
+          ? chTint
+          : chOlTint;
+        const effectiveOlOverprint = inheritsFillForOutline && chOlOverprint === undefined
+          ? chOverprint
+          : chOlOverprint;
         const chOlCmyk = effectiveOlColorName !== '' ? colorRegistry.get(effectiveOlColorName) : chCmyk;
         const chOlColorSpec = resolvePrintColorSpec(colorRegistry, effectiveOlColorName, {
-          tint: chOlTint,
-          ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),
+          tint: effectiveOlTint,
+          ...(effectiveOlOverprint !== undefined ? { overprint: effectiveOlOverprint } : {}),
           isTextOrLine: true,
           ...(inkManager !== undefined ? { inkManager } : {}),
         });

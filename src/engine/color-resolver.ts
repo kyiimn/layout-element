@@ -1542,6 +1542,7 @@ export class ColorResolver {
    * @throws 없음
    */
   rawEntry(name: string): ColorSwatchEntry | undefined {
+    if (name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) return undefined;
     return Object.prototype.hasOwnProperty.call(this._colorSet, name)
       ? this._colorSet[name]
       : undefined;

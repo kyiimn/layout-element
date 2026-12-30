@@ -84,13 +84,14 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
 
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (!isValidInkAliasTargetName(name)) return true;
+  if (PDF_PROCESS_COLORANT_NAMES.has(name)) return false;
   const entry = doc.colors !== undefined && Object.prototype.hasOwnProperty.call(doc.colors, name)
     ? doc.colors[name]
     : undefined;
   if (entry === undefined) return false;
   const normalized = tryNormalizeSwatchEntry(entry);
   if (normalized === undefined) return true;
-  return normalized.kind !== "base";
+  return normalized.kind !== "base" || normalized.colorType !== "spot";
 };
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
@@ -476,8 +477,9 @@ const visitDocumentColorSlots = (
     }
   }
 
-  if (doc.colors) {
-    for (const entry of Object.values(doc.colors)) {
+  if (isPlainObjectRecord(doc.colors)) {
+    for (const [swatchKey, entry] of Object.entries(doc.colors)) {
+      if (FORBIDDEN_INK_KEYS.has(swatchKey) || swatchKey === "default") continue;
       if (typeof entry !== "object" || entry === null || !("kind" in entry)) continue;
       if (entry.kind === "tint") {
         if (typeof entry.parentName === "string" && entry.parentName !== "") {
@@ -1028,6 +1030,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
   }, true);
 
   return Object.keys(colors).filter((name) => {
+    if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
     if (SYSTEM_SWATCH_NAMES.has(name)) return false;
     if (used.has(name)) return false;
     const raw = colors[name];
