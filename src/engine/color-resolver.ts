@@ -298,33 +298,53 @@ export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor =
  * @throws {RangeError} 유효한 레거시 CMYK(0–255) 또는 판별 스와치가 아닌 경우
  */
 export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch => {
-  if (isLegacyCmykColor(entry)) {
-    const { c, m, y, k } = entry;
-    if (!hasValidCmyk(entry)) {
-      throw new RangeError(
-        `normalizeSwatchEntry requires finite CMYK channels in 0–255, got (${String(c)}, ${String(m)}, ${String(y)}, ${String(k)})`,
-      );
-    }
-    return {
-      kind: "base",
-      colorType: "process",
-      colorModel: "cmyk",
-      cmyk: {
-        c: normalizeZero(c),
-        m: normalizeZero(m),
-        y: normalizeZero(y),
-        k: normalizeZero(k),
-      },
-    };
+  if (!isPlainObjectRecord(entry)) {
+    throw new RangeError(
+      "Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind",
+    );
   }
-  if (
-    isPlainObjectRecord(entry) &&
-    "kind" in entry &&
-    (entry.kind === "base" || entry.kind === "tint" || entry.kind === "mixed-ink")
-  ) {
+  const record = entry as Record<string, unknown>;
+  const kindVal: unknown = "kind" in record ? record.kind : undefined;
+  if (kindVal === undefined) {
+    if (hasOnlyAllowedLegacyKeys(record, kindVal, true)) {
+      const c = record.c;
+      const m = record.m;
+      const y = record.y;
+      const k = record.k;
+      if (
+        typeof c === "number" && Number.isFinite(c) &&
+        typeof m === "number" && Number.isFinite(m) &&
+        typeof y === "number" && Number.isFinite(y) &&
+        typeof k === "number" && Number.isFinite(k)
+      ) {
+        if (c < 0 || c > 255 || m < 0 || m > 255 || y < 0 || y > 255 || k < 0 || k > 255) {
+          throw new RangeError(
+            `normalizeSwatchEntry requires finite CMYK channels in 0–255, got (${String(c)}, ${String(m)}, ${String(y)}, ${String(k)})`,
+          );
+        }
+        return {
+          kind: "base",
+          colorType: "process",
+          colorModel: "cmyk",
+          cmyk: {
+            c: normalizeZero(c),
+            m: normalizeZero(m),
+            y: normalizeZero(y),
+            k: normalizeZero(k),
+          },
+        };
+      }
+    }
+    throw new RangeError(
+      "Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind",
+    );
+  }
+  if (kindVal === "base" || kindVal === "tint" || kindVal === "mixed-ink") {
     return entry as NormalizedColorSwatch;
   }
-  throw new RangeError("Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind");
+  throw new RangeError(
+    "Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind",
+  );
 };
 
 

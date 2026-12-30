@@ -256,7 +256,7 @@ export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } 
  * @param rgb - 기본 RGB 색상 (0~255)
  * @param tintPct - Tint 농도 (0~100, 범위 외 값은 클램프)
  * @returns Tint 적용 RGB 색상
- * @throws 없음
+ * @throws {RangeError} rgb가 null이거나 객체가 아닌 경우
  *
  * @example
  * ```ts
@@ -283,7 +283,7 @@ export function applyTintToRgb(rgb: RGBColor, tintPct: number): RGBColor {
  *
  * @param inks - 대표 RGB와 Tint 퍼센트 목록
  * @returns 합성 RGB 색상 (0~255)
- * @throws 없음
+ * @throws {RangeError} inks가 배열이 아니거나 원소의 rgb가 유효한 객체가 아닌 경우
  *
  * @example
  * ```ts
