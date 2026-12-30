@@ -148,24 +148,35 @@ const pickAllowedPlainObject = (
  * @returns 검증된 별색명 또는 `null`
  * @throws 없음
  */
-const MAX_PDF_NAME_ENCODED_BYTES = 127;
-
-const PDF_NAME_DELIMITER_BYTES: ReadonlySet<number> = new Set([
-  0x23, 0x25, 0x28, 0x29, 0x2f, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d,
-]);
+const MAX_PDF_NAME_BYTES = 127;
 
 const UTF8_ENCODER = new TextEncoder();
 
-const getEncodedPdfNameByteLength = (rawName: string): number => {
-  const bytes = UTF8_ENCODER.encode(rawName);
-  let total = 0;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i]!;
-    const needsEscape = b < 0x21 || b > 0x7e || PDF_NAME_DELIMITER_BYTES.has(b);
-    total += needsEscape ? 3 : 1;
+const hasLoneUtf16Surrogate = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
   }
-  return total;
+  return false;
 };
+
+const getPdfNameInternalByteLength = (rawName: string): number =>
+  UTF8_ENCODER.encode(rawName).byteLength;
+
+const isValidIdentifierString = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.trim().length > 0 &&
+  value === value.trim() &&
+  !FORBIDDEN_SWATCH_KEYS.has(value);
 
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
@@ -173,8 +184,8 @@ export const normalizeSpotColorantName = (raw: string | undefined): string | nul
   if (trimmed.length === 0 || raw !== trimmed) return null;
   if (FORBIDDEN_SWATCH_KEYS.has(raw) || raw === "default") return null;
   if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
-  if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed)) return null;
-  if (getEncodedPdfNameByteLength(raw) > MAX_PDF_NAME_ENCODED_BYTES) return null;
+  if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed) || hasLoneUtf16Surrogate(raw)) return null;
+  if (getPdfNameInternalByteLength(trimmed) > MAX_PDF_NAME_BYTES) return null;
   if (isReservedSpotColorantName(trimmed)) return null;
   return trimmed;
 };
@@ -331,6 +342,11 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     return { c: candidate.c, m: candidate.m, y: candidate.y, k: candidate.k };
   }
   if (entry.kind === "tint") {
+    if (!isValidIdentifierString(entry.parentName)) {
+      throw new RangeError(
+        "Tint swatch parentName must be a non-empty, unpadded, non-forbidden string",
+      );
+    }
     if (typeof entry.tint !== "number" || !Number.isFinite(entry.tint) || entry.tint < 0 || entry.tint > 100) {
       throw new RangeError("Tint swatch tint must be a finite number in 0–100");
     }
@@ -341,6 +357,11 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     }) as ColorSwatchEntry;
   }
   if (entry.kind === "mixed-ink") {
+    if (entry.groupId !== undefined && !isValidIdentifierString(entry.groupId)) {
+      throw new RangeError(
+        "Mixed-ink swatch groupId must be a non-empty, unpadded, non-forbidden string",
+      );
+    }
     const cleaned = pickAllowedPlainObject(entry, ALLOWED_MIXED_INK_SWATCH_KEYS) ?? {
       kind: "mixed-ink",
     };
@@ -368,6 +389,11 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
 
   const rawRecord = entry as unknown as Record<string, unknown>;
+  if (entry.spotName !== undefined && !isValidIdentifierString(entry.spotName)) {
+    throw new RangeError(
+      "Base swatch spotName must be a non-empty, unpadded, non-forbidden string",
+    );
+  }
   if (entry.cmyk !== undefined && !hasValidCmyk(entry.cmyk)) {
     throw new RangeError("Base swatch cmyk must contain finite c, m, y, k values in 0–255");
   }

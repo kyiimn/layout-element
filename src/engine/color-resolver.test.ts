@@ -534,11 +534,17 @@ describe("ColorResolver.isSpot rejects recursive tint chains (1-level base paren
 });
 
 describe("normalizeSpotColorantName 127-byte PDF Name limit (P21-T01)", () => {
-  it("enforces ISO 32000-1 Annex C.2 127-byte encoded limit", () => {
+  it("enforces ISO 32000-1 §7.3.5 / Annex C.2 127-byte internal UTF-8 limit and rejects lone surrogates", () => {
     expect(normalizeSpotColorantName("가".repeat(14))).toBe("가".repeat(14));
-    expect(normalizeSpotColorantName("가".repeat(15))).toBeNull();
+    expect(normalizeSpotColorantName("가".repeat(15))).toBe("가".repeat(15));
+    expect(normalizeSpotColorantName("가".repeat(42))).toBe("가".repeat(42));
+    expect(normalizeSpotColorantName("가".repeat(42) + "A")).toBe("가".repeat(42) + "A");
+    expect(normalizeSpotColorantName("가".repeat(43))).toBeNull();
     expect(normalizeSpotColorantName("A".repeat(127))).toBe("A".repeat(127));
     expect(normalizeSpotColorantName("A".repeat(128))).toBeNull();
+    expect(normalizeSpotColorantName("Spot\uD800Red")).toBeNull();
+    expect(normalizeSpotColorantName("Spot\uDC00Red")).toBeNull();
+    expect(normalizeSpotColorantName("🎨Spot")).toBe("🎨Spot");
   });
 });
 
