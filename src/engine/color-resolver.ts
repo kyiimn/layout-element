@@ -165,7 +165,9 @@ const isValidIdentifierString = (value: unknown): value is string =>
   typeof value === "string" &&
   value.trim().length > 0 &&
   value === value.trim() &&
-  !FORBIDDEN_SWATCH_KEYS.has(value);
+  value !== "default" &&
+  !FORBIDDEN_SWATCH_KEYS.has(value) &&
+  !hasLoneUtf16Surrogate(value);
 
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
@@ -234,13 +236,26 @@ const isValidBookRefText = (value: unknown): value is string =>
   typeof value === "string" &&
   value.trim().length > 0 &&
   value === value.trim() &&
-  !hasControlChar(value);
+  !hasControlChar(value) &&
+  !hasLoneUtf16Surrogate(value);
 
 const ALLOWED_LEGACY_CMYK_KEYS: ReadonlySet<string> = new Set(["c", "m", "y", "k"]);
 
-const hasOnlyAllowedLegacyKeys = (record: Record<string, unknown>): boolean => {
+const hasOnlyAllowedLegacyKeys = (
+  record: Record<string, unknown>,
+  kindValue?: unknown,
+  hasKindSnapshot = false,
+): boolean => {
+  const resolvedKind = hasKindSnapshot
+    ? kindValue
+    : "kind" in record
+      ? record.kind
+      : undefined;
+  if (resolvedKind !== undefined) {
+    return false;
+  }
   for (const key of Object.keys(record)) {
-    if (key === "kind" && record.kind === undefined) continue;
+    if (key === "kind") continue;
     if (!ALLOWED_LEGACY_CMYK_KEYS.has(key)) return false;
   }
   return true;
@@ -263,8 +278,9 @@ const normalizeZero = (value: number): number => (value === 0 ? 0 : value);
  */
 export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor => {
   if (!isPlainObjectRecord(entry)) return false;
-  if ("kind" in entry && entry.kind !== undefined) return false;
-  if (!hasOnlyAllowedLegacyKeys(entry)) return false;
+  const kindVal: unknown = "kind" in entry ? entry.kind : undefined;
+  if (kindVal !== undefined) return false;
+  if (!hasOnlyAllowedLegacyKeys(entry, kindVal, true)) return false;
   const candidate = entry as Partial<CMYKColor>;
   return (
     typeof candidate.c === "number" && Number.isFinite(candidate.c) &&
@@ -279,18 +295,36 @@ export const isLegacyCmykColor = (entry: ColorSwatchEntry): entry is CMYKColor =
  *
  * @param entry - 레거시 또는 판별 스와치 엔트리
  * @returns 정규화된 스와치
- * @throws 없음
+ * @throws {RangeError} 유효한 레거시 CMYK(0–255) 또는 판별 스와치가 아닌 경우
  */
 export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch => {
   if (isLegacyCmykColor(entry)) {
+    const { c, m, y, k } = entry;
+    if (!hasValidCmyk(entry)) {
+      throw new RangeError(
+        `normalizeSwatchEntry requires finite CMYK channels in 0–255, got (${String(c)}, ${String(m)}, ${String(y)}, ${String(k)})`,
+      );
+    }
     return {
       kind: "base",
       colorType: "process",
       colorModel: "cmyk",
-      cmyk: { c: entry.c, m: entry.m, y: entry.y, k: entry.k },
+      cmyk: {
+        c: normalizeZero(c),
+        m: normalizeZero(m),
+        y: normalizeZero(y),
+        k: normalizeZero(k),
+      },
     };
   }
-  return entry as NormalizedColorSwatch;
+  if (
+    isPlainObjectRecord(entry) &&
+    "kind" in entry &&
+    (entry.kind === "base" || entry.kind === "tint" || entry.kind === "mixed-ink")
+  ) {
+    return entry as NormalizedColorSwatch;
+  }
+  throw new RangeError("Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind");
 };
 
 
@@ -348,7 +382,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   const rawRecord = entry as Record<string, unknown>;
   const rawKind = rawRecord.kind;
   if (rawKind === undefined) {
-    if (!hasOnlyAllowedLegacyKeys(rawRecord)) {
+    if (!hasOnlyAllowedLegacyKeys(rawRecord, rawKind, true)) {
       throw new RangeError("Legacy CMYK swatch contains unexpected extra properties");
     }
     const { c, m, y, k } = rawRecord;
@@ -440,9 +474,9 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   }
 
   // Single-pass snapshot of allowed base-swatch fields to prevent getter TOCTOU.
-  const snapshot: Record<string, unknown> = {};
+  const snapshot: Record<string, unknown> = { kind: rawKind };
   for (const key of Object.keys(rawRecord)) {
-    if (!ALLOWED_BASE_SWATCH_KEYS.has(key)) continue;
+    if (key === "kind" || !ALLOWED_BASE_SWATCH_KEYS.has(key)) continue;
     const value = rawRecord[key];
     if (value !== undefined) {
       snapshot[key] = value;

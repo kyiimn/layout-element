@@ -276,5 +276,37 @@ export const PDF_PROCESS_COLORANT_NAMES: ReadonlySet<string> = new Set([
   'Black',
 ]);
 
+/** Canonical PDF process colorant order (ISO 32000-1 Table 72). */
+export const PDF_PROCESS_COLORANT_ORDER: readonly string[] = [
+  'Cyan',
+  'Magenta',
+  'Yellow',
+  'Black',
+];
+
+/** ISO 32000-1 Table 2 delimiter bytes (plus `#`) that must be `#XX`-escaped in PDF Names. */
+export const PDF_NAME_DELIMITER_BYTES: ReadonlySet<number> = new Set([
+  0x23, // '#'
+  0x25, // '%'
+  0x28, // '('
+  0x29, // ')'
+  0x2f, // '/'
+  0x3c, // '<'
+  0x3e, // '>'
+  0x5b, // '['
+  0x5d, // ']'
+  0x7b, // '{'
+  0x7d, // '}'
+]);
+
+/** Ink Manager `aliasTo` targets that are reserved system swatches or PDF reserved spot names. */
+export const FORBIDDEN_ALIAS_TARGETS: ReadonlySet<string> = new Set<string>([
+  SYSTEM_SWATCH_NONE,
+  SYSTEM_SWATCH_PAPER,
+  SYSTEM_SWATCH_REGISTRATION,
+  SYSTEM_SWATCH_BLACK,
+  ...Array.from(PDF_RESERVED_SPOT_NAMES),
+]);
+
 /** DeviceN / Mixed Ink 스와치 최대 채널 수. */
 export const MAX_DEVICEN_CHANNELS = 16;

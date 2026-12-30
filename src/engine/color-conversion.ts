@@ -224,6 +224,9 @@ export function opacityToHex(opacity: number): string {
  * ```
  */
 export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } {
+  if (typeof lab !== 'object' || lab === null) {
+    throw new RangeError('labD50ToSrgb requires a non-null Lab color object');
+  }
   if (!Number.isFinite(lab.l) || !Number.isFinite(lab.a) || !Number.isFinite(lab.b)) {
     throw new RangeError(
       `labD50ToSrgb requires finite Lab coordinates, got (${String(lab.l)}, ${String(lab.a)}, ${String(lab.b)})`,
@@ -261,6 +264,9 @@ export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } 
  * ```
  */
 export function applyTintToRgb(rgb: RGBColor, tintPct: number): RGBColor {
+  if (typeof rgb !== 'object' || rgb === null) {
+    throw new RangeError('applyTintToRgb requires a non-null RGB color object');
+  }
   const factor = clampPercent(tintPct) / 100;
   const tintChannel = (channel: number): number =>
     normalizeZero(Math.round(255 - (255 - clampByte(channel)) * factor));
@@ -290,11 +296,17 @@ export function applyTintToRgb(rgb: RGBColor, tintPct: number): RGBColor {
 export function blendSubtractiveInksToRgb(
   inks: ReadonlyArray<{ rgb: RGBColor; tintPct: number }>,
 ): RGBColor {
+  if (!Array.isArray(inks)) {
+    throw new RangeError('blendSubtractiveInksToRgb requires an array of tinted inks');
+  }
   let redReflectance = 1;
   let greenReflectance = 1;
   let blueReflectance = 1;
 
   for (const ink of inks) {
+    if (typeof ink !== 'object' || ink === null || typeof ink.rgb !== 'object' || ink.rgb === null) {
+      throw new RangeError('blendSubtractiveInksToRgb requires each ink to have a non-null rgb object');
+    }
     const tint = clampPercent(ink.tintPct) / 100;
     redReflectance *= 1 - (1 - clampByte(ink.rgb.r) / 255) * tint;
     greenReflectance *= 1 - (1 - clampByte(ink.rgb.g) / 255) * tint;
