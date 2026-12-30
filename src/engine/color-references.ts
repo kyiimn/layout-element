@@ -31,14 +31,15 @@ import type {
 } from "@/types";
 import {
   PDF_PROCESS_COLORANT_NAMES,
-  PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import {
   combineSubtractiveTintPercent,
   isLegacyCmykColor,
+  isReservedSpotColorantName,
   isValidMixedInkSpotComponent,
-  normalizeSwatchEntry,
+  normalizeSpotPlateKey,
+  tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import { FORBIDDEN_INK_KEYS } from "./document-normalize";
 import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
@@ -55,8 +56,7 @@ const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlin
  */
 const isProtectedSwatchName = (name: string): boolean =>
   SYSTEM_SWATCH_NAMES.has(name)
-  || PDF_PROCESS_COLORANT_NAMES.has(name)
-  || PDF_RESERVED_SPOT_NAMES.has(name);
+  || isReservedSpotColorantName(name);
 
 /**
  * 대상 스와치 이름이 비(非)별색 잉크 키인지 판정한다.
@@ -72,7 +72,8 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
     ? doc.colors[name]
     : undefined;
   if (entry === undefined) return false;
-  const normalized = normalizeSwatchEntry(entry);
+  const normalized = tryNormalizeSwatchEntry(entry);
+  if (normalized === undefined) return true;
   return normalized.kind !== "base" || normalized.colorType === "process";
 };
 
@@ -82,7 +83,9 @@ const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
     ? doc.colors[name]
     : undefined;
   if (entry === undefined) return false;
-  return normalizeSwatchEntry(entry).kind !== "base";
+  const normalized = tryNormalizeSwatchEntry(entry);
+  if (normalized === undefined) return true;
+  return normalized.kind !== "base";
 };
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
@@ -541,20 +544,45 @@ const removeColorSetKeys = (
  * @returns 중복 병합된 성분 목록
  * @throws 없음
  */
-const mergeMixedComponents = (components: MixedInkComponent[]): MixedInkComponent[] => {
-  const byName = new Map<string, MixedInkComponent>();
+const resolveMixedSpotPlateKey = (
+  colors: CMYKColorSet | undefined,
+  swatchKey: string,
+): string => {
+  const raw =
+    colors !== undefined && Object.prototype.hasOwnProperty.call(colors, swatchKey)
+      ? colors[swatchKey]
+      : undefined;
+  const normalized = raw !== undefined ? tryNormalizeSwatchEntry(raw) : undefined;
+  const rawSpotName =
+    normalized !== undefined &&
+    normalized.kind === "base" &&
+    typeof normalized.spotName === "string" &&
+    normalized.spotName.trim().length > 0
+      ? normalized.spotName
+      : swatchKey;
+  return normalizeSpotPlateKey(rawSpotName);
+};
+
+const mergeMixedComponents = (
+  components: MixedInkComponent[],
+  colors?: CMYKColorSet,
+): MixedInkComponent[] => {
+  const byKey = new Map<string, MixedInkComponent>();
   const order: string[] = [];
   for (const comp of components) {
-    const existing = byName.get(comp.name);
+    const key =
+      comp.type === "process"
+        ? `process:${comp.name}`
+        : `spot:${resolveMixedSpotPlateKey(colors, comp.name)}`;
+    const existing = byKey.get(key);
     if (existing) {
       existing.tint = combineSubtractiveTintPercent(existing.tint, comp.tint);
-      if (comp.type === "process") existing.type = "process";
     } else {
-      byName.set(comp.name, { ...comp });
-      order.push(comp.name);
+      byKey.set(key, { ...comp });
+      order.push(key);
     }
   }
-  return order.map((name) => byName.get(name) as MixedInkComponent);
+  return order.map((key) => byKey.get(key) as MixedInkComponent);
 };
 
 /**
@@ -599,15 +627,13 @@ const cleanupMixedInksAfterReplacement = (
 ): void => {
   const colors = doc.colors;
   if (!colors) {
-    if (PDF_PROCESS_COLORANT_NAMES.has(targetName)) {
-      cleanupMixedInkGroupsAfterReplacement(doc, targetName);
-    }
+    cleanupMixedInkGroupsAfterReplacement(doc, targetName, PDF_PROCESS_COLORANT_NAMES.has(targetName));
     return;
   }
   const targetEntry = Object.prototype.hasOwnProperty.call(colors, targetName)
     ? colors[targetName]
     : undefined;
-  const targetNormalized = targetEntry !== undefined ? normalizeSwatchEntry(targetEntry) : undefined;
+  const targetNormalized = targetEntry !== undefined ? tryNormalizeSwatchEntry(targetEntry) : undefined;
   const targetIsProcess =
     targetNormalized !== undefined
       ? targetNormalized.kind === "base" && targetNormalized.colorType === "process"
@@ -617,8 +643,8 @@ const cleanupMixedInksAfterReplacement = (
   for (const mixedKey of affectedMixedNames) {
     const entry = colors[mixedKey];
     if (!entry) continue;
-    const normalized = normalizeSwatchEntry(entry);
-    if (normalized.kind !== "mixed-ink") continue;
+    const normalized = tryNormalizeSwatchEntry(entry);
+    if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
 
     let components = normalized.components.map((comp) => ({ ...comp }));
 
@@ -639,12 +665,13 @@ const cleanupMixedInksAfterReplacement = (
       components = processed;
     }
 
-    components = mergeMixedComponents(components);
-    const hasSpot = components.some(
+    components = components.filter(
       (comp) =>
-        comp.type === "spot" &&
+        comp.type === "process" ||
         isValidMixedInkSpotComponent(colors, comp.name),
     );
+    components = mergeMixedComponents(components, colors);
+    const hasSpot = components.some((comp) => comp.type === "spot");
 
     if (components.length === 0 || !hasSpot) {
       degenerateKeys.add(mixedKey);
@@ -661,27 +688,28 @@ const cleanupMixedInksAfterReplacement = (
     visitDocumentColorSlots(doc, degenerateMapper);
   }
 
-  if (targetIsProcess) {
-    cleanupMixedInkGroupsAfterReplacement(doc, targetName);
-  }
+  cleanupMixedInkGroupsAfterReplacement(doc, targetName, targetIsProcess);
 };
 
 /**
- * 프로세스 스와치 치환 후 Mixed Ink Group의 `type: "spot"` 잔류를 정리한다.
+ * 치환/병합 후 Mixed Ink Group의 `type: "spot"` 잔류 및 중복·무효 스팟을 정리한다.
  *
  * - PDF 프로세스 원색(`Cyan`/`Magenta`/`Yellow`/`Black`)으로 치환된 spot 잉크는
  *   `type: "process"`로 재분류하고 동일 이름 중복을 병합한다.
  * - 일반 복합 CMYK 프로세스 스와치로 치환된 spot 잉크는 그룹에서 제거한다.
+ * - `doc.colors`가 존재하는 경우 유효하지 않은 spot 성분 및 동일 키/NFC 별색판 중복을 제거한다.
  * - 정리 결과 유효한 spot 잉크가 하나도 남지 않은 그룹은 제거한다.
  *
  * @param doc - 변이 대상 문서 사본
- * @param targetName - 프로세스 치환 대상 색상 이름
+ * @param targetName - 치환 대상 색상 이름
+ * @param targetIsProcess - 치환 대상이 프로세스 색상인지 여부
  * @returns 없음 (제자리 변이)
  * @throws 없음
  */
 const cleanupMixedInkGroupsAfterReplacement = (
   doc: DocumentData,
   targetName: string,
+  targetIsProcess: boolean,
 ): void => {
   const groups = doc.mixedInkGroups;
   if (!groups || groups.length === 0) return;
@@ -690,40 +718,43 @@ const cleanupMixedInkGroupsAfterReplacement = (
   let changed = false;
   for (const group of groups) {
     let groupChanged = false;
-    const nextInks: typeof group.inks = [];
-    const processByName = new Map<string, (typeof group.inks)[number]>();
+    const deduped: typeof group.inks = [];
+    const seenProcess = new Set<string>();
+    const seenSpotKeys = new Set<string>();
+    const seenSpotPlates = new Set<string>();
     for (const ink of group.inks) {
       if (ink.type === "process") {
-        const existing = processByName.get(ink.name);
-        if (!existing) processByName.set(ink.name, ink);
-        nextInks.push(ink);
+        if (seenProcess.has(ink.name)) {
+          groupChanged = true;
+          continue;
+        }
+        seenProcess.add(ink.name);
+        deduped.push(ink);
         continue;
       }
-      if (ink.name !== targetName) {
-        nextInks.push(ink);
+      if (targetIsProcess && ink.name === targetName) {
+        groupChanged = true;
+        if (PDF_PROCESS_COLORANT_NAMES.has(ink.name) && !seenProcess.has(ink.name)) {
+          seenProcess.add(ink.name);
+          deduped.push({ ...ink, type: "process" as const });
+        }
         continue;
       }
-      groupChanged = true;
-      if (PDF_PROCESS_COLORANT_NAMES.has(ink.name)) {
-        if (processByName.has(ink.name)) continue;
-        const converted = { ...ink, type: "process" as const };
-        processByName.set(converted.name, converted);
-        nextInks.push(converted);
+      if (doc.colors !== undefined && !isValidMixedInkSpotComponent(doc.colors, ink.name)) {
+        groupChanged = true;
+        continue;
       }
-      // Composite CMYK process swatches cannot remain as spot inks in a group.
+      const plateKey = resolveMixedSpotPlateKey(doc.colors, ink.name);
+      if (seenSpotKeys.has(ink.name) || seenSpotPlates.has(plateKey)) {
+        groupChanged = true;
+        continue;
+      }
+      seenSpotKeys.add(ink.name);
+      seenSpotPlates.add(plateKey);
+      deduped.push(ink);
     }
     if (groupChanged) {
       changed = true;
-      // Merge duplicate process entries introduced by spot → process conversion.
-      const deduped: typeof group.inks = [];
-      const seenProcess = new Set<string>();
-      for (const ink of nextInks) {
-        if (ink.type === "process") {
-          if (seenProcess.has(ink.name)) continue;
-          seenProcess.add(ink.name);
-        }
-        deduped.push(ink);
-      }
       const hasSpot = deduped.some((ink) => ink.type === "spot");
       if (!hasSpot) continue;
       group.inks = deduped;
@@ -759,8 +790,8 @@ const collectAffectedMixedInkKeys = (
     for (const [key, entry] of Object.entries(doc.colors)) {
       if (FORBIDDEN_INK_KEYS.has(key)) continue;
       if (entry === undefined || affected.has(key)) continue;
-      const normalized = normalizeSwatchEntry(entry);
-      if (normalized.kind !== "mixed-ink") continue;
+      const normalized = tryNormalizeSwatchEntry(entry);
+      if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
       if (normalized.components.some(
         (comp) =>
           comp.type === "spot" &&
@@ -976,7 +1007,8 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     if (used.has(name)) return false;
     const raw = colors[name];
     if (raw === undefined) return true;
-    const normalized = normalizeSwatchEntry(raw);
+    const normalized = tryNormalizeSwatchEntry(raw);
+    if (normalized === undefined) return true;
     if (
       normalized.kind === "base" &&
       normalized.linkedExternal === true &&
@@ -1019,7 +1051,8 @@ export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): 
   if (!set) return refs;
   for (const entry of Object.values(set)) {
     if (entry === undefined) continue;
-    const normalized = normalizeSwatchEntry(entry);
+    const normalized = tryNormalizeSwatchEntry(entry);
+    if (normalized === undefined) continue;
     if (normalized.kind === "tint") {
       if (normalized.parentName !== "") refs.add(normalized.parentName);
     } else if (normalized.kind === "mixed-ink") {
@@ -1046,7 +1079,9 @@ export const normalizeColorSetEntries = (
   for (const [key, entry] of Object.entries(set)) {
     if (FORBIDDEN_INK_KEYS.has(key)) continue;
     if (entry === undefined) continue;
-    result[key] = normalizeSwatchEntry(entry);
+    const normalized = tryNormalizeSwatchEntry(entry);
+    if (normalized === undefined) continue;
+    result[key] = normalized;
   }
   return result;
 };

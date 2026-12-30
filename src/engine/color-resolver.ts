@@ -171,7 +171,7 @@ const hasLoneUtf16Surrogate = (value: string): boolean => {
 const getPdfNameInternalByteLength = (rawName: string): number =>
   UTF8_ENCODER.encode(rawName).byteLength;
 
-const isValidIdentifierString = (value: unknown): value is string =>
+export const isValidIdentifierString = (value: unknown): value is string =>
   typeof value === "string" &&
   value.trim().length > 0 &&
   value === value.trim() &&
@@ -197,7 +197,7 @@ export const normalizeSpotColorantName = (raw: string | undefined): string | nul
   return trimmed;
 };
 
-const isReservedSpotColorantName = (name: string): boolean => {
+export const isReservedSpotColorantName = (name: string): boolean => {
   const lower = name.trim().toLowerCase();
   return RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower);
 };
@@ -363,7 +363,7 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
   );
 };
 
-const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch | undefined => {
+export const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch | undefined => {
   try {
     return normalizeSwatchEntry(entry);
   } catch (err) {

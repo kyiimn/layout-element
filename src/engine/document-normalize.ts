@@ -45,6 +45,7 @@ import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/
 import { createLogger } from "@/utils/logger";
 import {
   isPlainObjectRecord,
+  isValidIdentifierString,
   isValidMixedInkSpotComponent,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
@@ -1056,13 +1057,9 @@ const normalizeMixedInkGroups = (
     if (!isPlainObjectRecord(entry)) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
     if (
-      typeof candidate.id !== "string" || candidate.id.trim().length === 0 ||
-      candidate.id !== candidate.id.trim() ||
-      FORBIDDEN_INK_KEYS.has(candidate.id) ||
+      !isValidIdentifierString(candidate.id) ||
       seenIds.has(candidate.id) ||
-      typeof candidate.name !== "string" || candidate.name.trim().length === 0 ||
-      candidate.name !== candidate.name.trim() ||
-      FORBIDDEN_INK_KEYS.has(candidate.name) ||
+      !isValidIdentifierString(candidate.name) ||
       !Array.isArray(candidate.inks) ||
       candidate.inks.length > MAX_DEVICEN_CHANNELS
     ) {
@@ -1074,14 +1071,10 @@ const normalizeMixedInkGroups = (
       (ink): ink is MixedInkGroupDef["inks"][number] => {
         if (
           !isPlainObjectRecord(ink) ||
-          typeof ink.name !== "string" ||
-          ink.name.trim().length === 0 ||
-          ink.name !== ink.name.trim() ||
-          FORBIDDEN_INK_KEYS.has(ink.name) ||
+          !isValidIdentifierString(ink.name) ||
           (ink.type !== "process" && ink.type !== "spot") ||
           (ink.type === "process" && !VALID_PROCESS_INK_NAMES.has(ink.name)) ||
-          (ink.type === "spot" &&
-            (SYSTEM_SWATCH_NAMES.has(ink.name) || normalizeSpotColorantName(ink.name) === null)) ||
+          (ink.type === "spot" && SYSTEM_SWATCH_NAMES.has(ink.name)) ||
           typeof ink.initialPct !== "number" ||
           !Number.isFinite(ink.initialPct) || ink.initialPct < 0 || ink.initialPct > 100 ||
           typeof ink.repeat !== "number" ||
@@ -1140,7 +1133,7 @@ const normalizeMixedInkGroups = (
  * @throws 없음
  */
 const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  if (!isPlainObjectRecord(raw)) return undefined;
   const candidate = raw as Partial<InkManagerConfig>;
   const validInkTypes = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
   const out: InkManagerConfig = {
@@ -1151,12 +1144,12 @@ const normalizeInkManager = (raw: unknown): InkManagerConfig | undefined => {
       defaultOverprintMode: candidate.defaultOverprintMode,
     }),
   };
-  if (candidate.inks !== undefined && typeof candidate.inks === "object" && !Array.isArray(candidate.inks)) {
+  if (isPlainObjectRecord(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     for (const [key, rawValue] of Object.entries(candidate.inks)) {
       if (FORBIDDEN_INK_KEYS.has(key)) continue;
       if (key.trim() === "" || key !== key.trim() || key === "default") continue;
-      if (typeof rawValue !== "object" || rawValue === null) continue;
+      if (!isPlainObjectRecord(rawValue)) continue;
       const value = rawValue as Partial<import("@/types").SpotInkOverride>;
       const aliasTo =
         typeof value.aliasTo === "string"
