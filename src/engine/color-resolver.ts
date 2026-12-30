@@ -427,8 +427,24 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       continue;
     }
     if (key === "bookRef") {
-      const cleanedBookRef = pickAllowedPlainObject(rawRecord.bookRef, ALLOWED_BOOK_REF_KEYS);
-      if (cleanedBookRef !== undefined) {
+      const rawBookRef = rawRecord.bookRef;
+      if (rawBookRef !== undefined) {
+        const cleanedBookRef = pickAllowedPlainObject(rawBookRef, ALLOWED_BOOK_REF_KEYS);
+        if (
+          cleanedBookRef === undefined ||
+          typeof cleanedBookRef.bookId !== "string" ||
+          cleanedBookRef.bookId.trim().length === 0 ||
+          typeof cleanedBookRef.bookName !== "string" ||
+          cleanedBookRef.bookName.trim().length === 0 ||
+          typeof cleanedBookRef.code !== "string" ||
+          cleanedBookRef.code.trim().length === 0 ||
+          (cleanedBookRef.acbVersion !== undefined &&
+            (typeof cleanedBookRef.acbVersion !== "number" ||
+              !Number.isInteger(cleanedBookRef.acbVersion) ||
+              cleanedBookRef.acbVersion < 1))
+        ) {
+          throw new RangeError("Base swatch bookRef is malformed");
+        }
         normalizedBase.bookRef = cleanedBookRef;
       }
       continue;
@@ -1188,7 +1204,14 @@ export class ColorResolver {
    */
   isSpot(name: string): boolean {
     this._assertReadyName(name, "isSpot");
-    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    if (
+      name.trim().length === 0 ||
+      name !== name.trim() ||
+      FORBIDDEN_SWATCH_KEYS.has(name) ||
+      SYSTEM_SWATCH_NAMES.has(name)
+    ) {
+      return false;
+    }
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
@@ -1203,7 +1226,10 @@ export class ColorResolver {
       const parentName = entry.parentName;
       if (
         typeof parentName !== "string" ||
+        parentName.trim().length === 0 ||
+        parentName !== parentName.trim() ||
         FORBIDDEN_SWATCH_KEYS.has(parentName) ||
+        parentName === "default" ||
         SYSTEM_SWATCH_NAMES.has(parentName)
       ) {
         return false;
