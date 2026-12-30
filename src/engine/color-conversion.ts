@@ -205,6 +205,7 @@ export function rgbToHex(rgb: RGBColor): string {
  * @returns 2자리 hex alpha 문자열 (`00`~`FF`)
  */
 export function opacityToHex(opacity: number): string {
+  if (!Number.isFinite(opacity)) return '00';
   const clamped = Math.min(1, Math.max(0, opacity));
   return Math.round(clamped * 255).toString(16).padStart(2, '0').toUpperCase();
 }

@@ -169,6 +169,12 @@ const isValidIdentifierString = (value: unknown): value is string =>
   !FORBIDDEN_SWATCH_KEYS.has(value) &&
   !hasLoneUtf16Surrogate(value);
 
+const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
+  spotName !== undefined ? (typeof spotName === "string" ? spotName : undefined) : fallbackName;
+
+const normalizeSpotPlateKey = (name: string): string =>
+  name.normalize("NFC").trim().toLowerCase();
+
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -347,6 +353,15 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
   );
 };
 
+const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch | undefined => {
+  try {
+    return normalizeSwatchEntry(entry);
+  } catch (err) {
+    if (err instanceof RangeError) return undefined;
+    throw err;
+  }
+};
+
 
 /**
  * Mixed Ink의 spot 성분 이름이 유효한지 판정한다.
@@ -374,9 +389,9 @@ export const isValidMixedInkSpotComponent = (
   if (!Object.prototype.hasOwnProperty.call(colors, componentName)) return false;
   const raw = colors[componentName];
   if (raw === undefined || raw === null || typeof raw !== "object") return false;
-  const entry = normalizeSwatchEntry(raw);
-  if (entry.kind !== "base") return false;
-  const effectiveSpotName = entry.spotName ?? componentName;
+  const entry = tryNormalizeSwatchEntry(raw);
+  if (!entry || entry.kind !== "base") return false;
+  const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, componentName);
   return (
     entry.colorType === "spot" &&
     entry.systemRole === undefined &&
@@ -881,7 +896,8 @@ export class ColorResolver {
       if (raw !== undefined) {
         const cached = this._normalizedCache.get(name);
         if (cached !== undefined) return cached;
-        const normalized = normalizeSwatchEntry(raw);
+        const normalized = tryNormalizeSwatchEntry(raw);
+        if (!normalized) return undefined;
         this._normalizedCache.set(name, normalized);
         return normalized;
       }
@@ -981,10 +997,10 @@ export class ColorResolver {
       const resolved = this._resolveSpotBaseAndTint(comp.name);
       if (!resolved) continue;
       const normalizedSpotName = normalizeSpotColorantName(
-        resolved.base.spotName ?? resolved.baseName,
+        resolveEffectiveSpotName(resolved.base.spotName, resolved.baseName),
       );
       if (normalizedSpotName === null) continue;
-      const key = `spot:${normalizedSpotName.toLowerCase()}`;
+      const key = `spot:${normalizeSpotPlateKey(normalizedSpotName)}`;
       const addedTint = compTint * resolved.tintFactor;
       const idx = indexByKey.get(key);
       if (idx !== undefined) {
@@ -1212,7 +1228,9 @@ export class ColorResolver {
     }
 
     if (swatch.colorType === "spot") {
-      const normalizedSpotName = normalizeSpotColorantName(swatch.spotName ?? name);
+      const normalizedSpotName = normalizeSpotColorantName(
+        resolveEffectiveSpotName(swatch.spotName, name),
+      );
       if (normalizedSpotName === null) {
         return this._resolveProcessSpec(safeCmyk, effectiveTint, options);
       }
@@ -1289,10 +1307,11 @@ export class ColorResolver {
     if (!isValidMixedInkSpotComponent(this._colorSet, name)) return undefined;
     const entry = this._resolveEntry(name);
     if (!entry || entry.kind !== "base") return undefined;
-    const effectiveSpotName = entry.spotName ?? name;
+    const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, name);
     if (
       entry.colorType !== "spot" ||
       entry.systemRole !== undefined ||
+      effectiveSpotName === undefined ||
       isReservedSpotColorantName(effectiveSpotName)
     ) {
       return undefined;
@@ -1325,7 +1344,7 @@ export class ColorResolver {
       solidity?: number;
     }> = [];
     const normalizeColorantKey = (name: string, type: "process" | "spot"): string =>
-      type === "spot" ? `spot:${name.trim().toLowerCase()}` : `process:${name}`;
+      type === "spot" ? `spot:${normalizeSpotPlateKey(name)}` : `process:${name}`;
     const addColorant = (colorant: (typeof colorants)[number]): void => {
       const key = normalizeColorantKey(colorant.name, colorant.type);
       const existing = colorants.find(
@@ -1348,7 +1367,9 @@ export class ColorResolver {
         const resolved = this._resolveSpotBaseAndTint(comp.name);
         if (resolved === undefined) continue;
         const { base, baseName, tintFactor: chainTintFactor } = resolved;
-        const normalizedSpotName = normalizeSpotColorantName(base.spotName ?? baseName);
+        const normalizedSpotName = normalizeSpotColorantName(
+          resolveEffectiveSpotName(base.spotName, baseName),
+        );
         if (normalizedSpotName === null) continue;
         addColorant({
           name: normalizedSpotName,
@@ -1404,7 +1425,7 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
-      const effectiveSpotName = entry.spotName ?? name;
+      const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, name);
       return (
         entry.colorType === "spot" &&
         entry.systemRole === undefined &&
@@ -1425,7 +1446,7 @@ export class ColorResolver {
       }
       const parent = this._resolveEntry(parentName);
       if (!parent || parent.kind !== "base") return false;
-      const effectiveSpotName = parent.spotName ?? parentName;
+      const effectiveSpotName = resolveEffectiveSpotName(parent.spotName, parentName);
       return (
         parent.colorType === "spot" &&
         parent.systemRole === undefined &&
