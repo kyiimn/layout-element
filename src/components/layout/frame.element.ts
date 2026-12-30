@@ -1,8 +1,8 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -742,7 +742,15 @@ export class LayoutFrameElement extends HTMLElement {
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
       hostRule.style.removeProperty('background-color');
     }
-    if (this._backgroundOverprint === true || this._borderOverprint === true || this._lineStyle?.strokeOverprint === true) {
+    const resolvedLineColorForOp = this._shape === 'line'
+      ? resolveLineStyle(this._lineStyle).strokeColor
+      : undefined;
+    const hasActiveHostOverprint =
+      this._shape === 'line'
+        ? isVisibleColorOverprint(resolvedLineColorForOp, this._lineStyle?.strokeOverprint)
+        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint))
+          || isVisibleColorOverprint(this._borderColor, this._borderOverprint);
+    if (hasActiveHostOverprint) {
       this.setAttribute('data-overprint', 'true');
     } else {
       this.removeAttribute('data-overprint');
@@ -1203,8 +1211,11 @@ export class LayoutFrameElement extends HTMLElement {
     const endPrim = computeArrowheadGeometry(resolved.endArrow, resolved.strokeWidth, resolved.arrowScale, wMm, cy, 1);
     const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
 
+    const lineVisible = resolved.strokeColor !== SYSTEM_SWATCH_NONE;
+    const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint);
+
     // 3. 선 본체 스트로크
-    if (seg !== null) {
+    if (seg !== null && lineVisible) {
       if (resolved.strokeStyle === 'double') {
         const { bandWidth, offset } = computeDoubleLineMetrics(resolved.strokeWidth);
         for (const dy of [-offset, offset]) {
@@ -1216,6 +1227,7 @@ export class LayoutFrameElement extends HTMLElement {
           lineEl.setAttribute('stroke', cssColor);
           lineEl.setAttribute('stroke-width', String(bandWidth));
           lineEl.setAttribute('stroke-linecap', resolved.lineCap);
+          if (lineOverprint) lineEl.setAttribute('data-overprint', 'true');
           svg.appendChild(lineEl);
         }
       } else {
@@ -1231,37 +1243,43 @@ export class LayoutFrameElement extends HTMLElement {
         if (dash.length > 0) {
           lineEl.setAttribute('stroke-dasharray', dash.join(' '));
         }
+        if (lineOverprint) lineEl.setAttribute('data-overprint', 'true');
         svg.appendChild(lineEl);
       }
     }
 
     // 4. 화살표 프리미티브
-    for (const prim of [startPrim, endPrim]) {
-      if (!prim) continue;
-      if (prim.kind === 'polygon') {
-        const poly = document.createElementNS(SVG_NS, 'polygon');
-        poly.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
-        poly.setAttribute('fill', cssColor);
-        poly.setAttribute('stroke', 'none');
-        svg.appendChild(poly);
-      } else if (prim.kind === 'polyline') {
-        const pl = document.createElementNS(SVG_NS, 'polyline');
-        pl.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
-        pl.setAttribute('fill', 'none');
-        pl.setAttribute('stroke', cssColor);
-        pl.setAttribute('stroke-width', String(prim.strokeWidthMm));
-        pl.setAttribute('stroke-linecap', prim.lineCap);
-        pl.setAttribute('stroke-linejoin', 'round');
-        svg.appendChild(pl);
-      } else if (prim.kind === 'circle') {
-        const c = document.createElementNS(SVG_NS, 'circle');
-        c.setAttribute('cx', String(prim.cx));
-        c.setAttribute('cy', String(prim.cy));
-        c.setAttribute('r', String(prim.r));
-        c.setAttribute('fill', prim.filled ? cssColor : 'none');
-        c.setAttribute('stroke', prim.filled ? 'none' : cssColor);
-        c.setAttribute('stroke-width', prim.filled ? '0' : String(prim.strokeWidthMm));
-        svg.appendChild(c);
+    if (lineVisible) {
+      for (const prim of [startPrim, endPrim]) {
+        if (!prim) continue;
+        if (prim.kind === 'polygon') {
+          const poly = document.createElementNS(SVG_NS, 'polygon');
+          poly.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
+          poly.setAttribute('fill', cssColor);
+          poly.setAttribute('stroke', 'none');
+          if (lineOverprint) poly.setAttribute('data-overprint', 'true');
+          svg.appendChild(poly);
+        } else if (prim.kind === 'polyline') {
+          const pl = document.createElementNS(SVG_NS, 'polyline');
+          pl.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
+          pl.setAttribute('fill', 'none');
+          pl.setAttribute('stroke', cssColor);
+          pl.setAttribute('stroke-width', String(prim.strokeWidthMm));
+          pl.setAttribute('stroke-linecap', prim.lineCap);
+          pl.setAttribute('stroke-linejoin', 'round');
+          if (lineOverprint) pl.setAttribute('data-overprint', 'true');
+          svg.appendChild(pl);
+        } else if (prim.kind === 'circle') {
+          const c = document.createElementNS(SVG_NS, 'circle');
+          c.setAttribute('cx', String(prim.cx));
+          c.setAttribute('cy', String(prim.cy));
+          c.setAttribute('r', String(prim.r));
+          c.setAttribute('fill', prim.filled ? cssColor : 'none');
+          c.setAttribute('stroke', prim.filled ? 'none' : cssColor);
+          c.setAttribute('stroke-width', prim.filled ? '0' : String(prim.strokeWidthMm));
+          if (lineOverprint) c.setAttribute('data-overprint', 'true');
+          svg.appendChild(c);
+        }
       }
     }
 

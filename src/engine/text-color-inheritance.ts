@@ -113,6 +113,48 @@ const resolveChainedTint = (
 };
 
 /**
+ * 장식선/구분선 슬롯의 페인트(색상·tint·overprint)를 상속 기본 페인트와 결합한다.
+ * `explicitColorName`이 빈 문자열/미지정일 때도 명시적 `explicitTint`가 있으면
+ * `paragraph-print.ts`의 `firstTint([explicit, inherited], 100)` 계약과 동일하게
+ * 명시 값을 우선 보존한다.
+ *
+ * @param explicitColorName - 슬롯에 명시된 색상 이름 (빈 문자열/미지정이면 상속)
+ * @param explicitTint - 슬롯에 명시된 tint (0–100)
+ * @param explicitOverprint - 슬롯에 명시된 overprint
+ * @param inheritedPaint - 상속된 기본 페인트
+ * @returns 해석된 색상 이름, 선택적 tint, 선택적 overprint
+ * @throws 없음
+ */
+export const resolveInheritedSlotPaint = (
+  explicitColorName: string | undefined,
+  explicitTint: number | undefined,
+  explicitOverprint: boolean | undefined,
+  inheritedPaint: { name: string; tint: number; overprint?: boolean } | undefined,
+): { name: string; tint: number | undefined; overprint: boolean | undefined } => {
+  const useDefault = !explicitColorName || explicitColorName === "";
+  if (!useDefault) {
+    return {
+      name: explicitColorName,
+      tint: explicitTint !== undefined ? clampTintPercent(explicitTint) : undefined,
+      overprint: explicitOverprint,
+    };
+  }
+  const resolvedTint =
+    explicitTint !== undefined
+      ? clampTintPercent(explicitTint)
+      : inheritedPaint?.tint;
+  return {
+    name: inheritedPaint?.name ?? "",
+    tint: resolvedTint !== undefined && resolvedTint !== 100
+      ? resolvedTint
+      : resolvedTint === 100 && explicitTint !== undefined
+        ? 100
+        : undefined,
+    overprint: explicitOverprint ?? inheritedPaint?.overprint,
+  };
+};
+
+/**
  * 색상·tint·overprint를 레이어 결합 규칙으로 해석한다. 색상을 결정한
  * 레이어보다 하위 레이어의 tint/overprint는 상속하지 않는다.
  *

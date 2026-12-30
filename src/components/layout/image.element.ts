@@ -1,7 +1,7 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
@@ -247,7 +247,7 @@ export class LayoutImageElement extends HTMLElement {
 
     this.refreshParentCornerClip();
     this.refreshParentShapeClip();
-    if (this._colorizeOverprint === true) this.setAttribute("data-overprint", "true");
+    if (isVisibleColorOverprint(this._colorizeColor, this._colorizeOverprint)) this.setAttribute("data-overprint", "true");
     else this.removeAttribute("data-overprint");
   }
 

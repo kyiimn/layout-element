@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine, TextFrameEngine, TableEngine, FrameEngine, checkTextWrapMm, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
+import { DocumentEngine, TextFrameEngine, TableEngine, FrameEngine, checkTextWrapMm, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -1870,20 +1870,22 @@ export class EditManager {
     if (!firstStyleName) return null;
     if (targets.some((t) => t.styleName !== firstStyleName)) return null;
 
-    const textStylePatch: Partial<TextStyle> = {};
+    let textStylePatch: Partial<TextStyle> = {};
     const paragraphStylePatch: Partial<ParagraphStyle> = {};
     for (const target of targets) {
-      Object.assign(textStylePatch, target.textStyle ?? {});
+      textStylePatch = mergeCoupledTextColorLayer(textStylePatch, target.textStyle);
       Object.assign(paragraphStylePatch, target.paragraphStyle ?? {});
       const firstBlock = target.paragraphs?.[0];
-      if (firstBlock?.textStyle) Object.assign(textStylePatch, firstBlock.textStyle);
+      if (firstBlock?.textStyle) {
+        textStylePatch = mergeCoupledTextColorLayer(textStylePatch, firstBlock.textStyle);
+      }
       if (firstBlock?.paragraphStyle) Object.assign(paragraphStylePatch, firstBlock.paragraphStyle);
       const model = target.model;
       if (model) {
         const { runMap } = inlineToPlain(model.textContent);
         for (const entry of runMap) {
           if (entry.characterStyleName === undefined && entry.style && Object.keys(entry.style).length > 0) {
-            Object.assign(textStylePatch, entry.style);
+            textStylePatch = mergeCoupledTextColorLayer(textStylePatch, entry.style);
           }
         }
       }

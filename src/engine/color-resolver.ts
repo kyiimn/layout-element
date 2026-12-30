@@ -23,6 +23,7 @@ import type {
 } from "@/types";
 import {
   FORBIDDEN_SWATCH_KEYS,
+  MAX_DEVICEN_CHANNELS,
   MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
   PDF_RESERVED_SPOT_NAMES,
@@ -79,7 +80,8 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
 // `encodePdfSpotName` when serialized to a PDF Name token.
 const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
 
-const MAX_DEVICEN_CHANNELS = 16;
+const resolveValidOverprintMode = (mode: unknown): 0 | 1 =>
+  mode === 0 || mode === 1 ? mode : 1;
 
 export const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -182,7 +184,7 @@ export const isValidIdentifierString = (value: unknown): value is string =>
   !hasControlChar(value) &&
   !hasLoneUtf16Surrogate(value);
 
-const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
+export const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
   spotName !== undefined ? (typeof spotName === "string" ? spotName : undefined) : fallbackName;
 
 export const normalizeSpotPlateKey = (name: string): string =>
@@ -479,6 +481,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
       throw new RangeError("Mixed-ink swatch description must be a string");
     }
     const seenNames = new Set<string>();
+    const seenSpotPlateKeys = new Set<string>();
     let hasSpotComponent = false;
     const sanitizedComponents = Array.from({ length: componentCount }, (_, i) => {
       if (!Object.prototype.hasOwnProperty.call(components, i)) {
@@ -516,6 +519,11 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
             `Mixed-ink spot component must not reference system swatch "${name}"`,
           );
         }
+        const plateKey = normalizeSpotPlateKey(name);
+        if (seenSpotPlateKeys.has(plateKey)) {
+          throw new RangeError(`Mixed-ink swatch contains duplicate spot plate "${name}"`);
+        }
+        seenSpotPlateKeys.add(plateKey);
         hasSpotComponent = true;
       }
       return {
@@ -1068,7 +1076,13 @@ export class ColorResolver {
     > = [];
     const indexByKey = new Map<string, number>();
 
-    if (!Array.isArray(entry.components)) return ordered;
+    if (
+      !Array.isArray(entry.components) ||
+      entry.components.length === 0 ||
+      entry.components.length > MAX_DEVICEN_CHANNELS
+    ) {
+      return ordered;
+    }
     for (const comp of entry.components) {
       if (!isPlainObjectRecord(comp)) continue;
       const compTint = normalizeTint(comp.tint) * factor;
@@ -1278,14 +1292,14 @@ export class ColorResolver {
 
     const visitKey = `name:${name}`;
     if (visited.has(visitKey)) {
-      return this._resolveProcessSpec(this._defaultColor, normalizeTint(options.tint), options);
+      return this._resolveProcessSpec(this._defaultColor, normalizeTint(options.tint), options, true);
     }
     visited.add(visitKey);
 
     const entry = this._resolveEntry(name);
     if (!entry) {
       const localTint = normalizeTint(options.tint);
-      return this._resolveProcessSpec(this._defaultColor, localTint, options);
+      return this._resolveProcessSpec(this._defaultColor, localTint, options, true);
     }
 
     if (entry.kind === "base") {
@@ -1300,7 +1314,7 @@ export class ColorResolver {
       const effectiveTint = (normalizeTint(entry.tint) * localTint) / 100;
       const parent = this._resolveEntry(entry.parentName);
       if (!parent) {
-        return this._resolveProcessSpec(this._defaultColor, effectiveTint, options);
+        return this._resolveProcessSpec(this._defaultColor, effectiveTint, options, true);
       }
       if (parent.kind === "base") {
         return this._resolveBasePrintSpec(entry.parentName, parent, effectiveTint, options);
@@ -1330,7 +1344,7 @@ export class ColorResolver {
     if (swatch.systemRole === "registration" || name === SYSTEM_SWATCH_REGISTRATION) {
       const resolvedOverprintMode =
         options.overprint === true
-          ? options.inkManager?.defaultOverprintMode ?? 1
+          ? resolveValidOverprintMode(options.inkManager?.defaultOverprintMode)
           : undefined;
       return {
         kind: "registration",
@@ -1351,7 +1365,7 @@ export class ColorResolver {
         resolveEffectiveSpotName(swatch.spotName, name),
       );
       if (normalizedSpotName === null) {
-        return this._resolveProcessSpec(safeCmyk, effectiveTint, options);
+        return this._resolveProcessSpec(safeCmyk, effectiveTint, options, true);
       }
       return {
         kind: "spot",
@@ -1362,7 +1376,7 @@ export class ColorResolver {
         ...(swatch.solidity !== undefined ? { solidity: swatch.solidity } : {}),
         ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
         ...(options.overprint === true
-          ? { overprintMode: options.inkManager?.defaultOverprintMode ?? 1 }
+          ? { overprintMode: resolveValidOverprintMode(options.inkManager?.defaultOverprintMode) }
           : {}),
       };
     }
@@ -1376,6 +1390,7 @@ export class ColorResolver {
    * @param cmyk - 원본 CMYK
    * @param effectiveTint - 0–100 유효 Tint
    * @param options - 해석 옵션
+   * @param suppressAutoOverprint - 오류 폴백 K100 등 자동 오버프린트를 억제해야 할 때 `true`
    * @returns PrintColorSpec
    * @throws 없음
    */
@@ -1383,22 +1398,24 @@ export class ColorResolver {
     cmyk: CMYKColor,
     effectiveTint: number,
     options: PrintColorSpecOptions,
+    suppressAutoOverprint = false,
   ): PrintColorSpec {
     let overprint = options.overprint;
     let overprintMode: 0 | 1 | undefined;
 
     if (overprint === undefined) {
       const autoOverprint =
+        !suppressAutoOverprint &&
         options.inkManager?.overprintBlack100 !== false &&
         options.isTextOrLine === true &&
         isPureK100(cmyk) &&
         effectiveTint === 100;
       if (autoOverprint) {
         overprint = true;
-        overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+        overprintMode = resolveValidOverprintMode(options.inkManager?.defaultOverprintMode);
       }
     } else if (overprint === true) {
-      overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+      overprintMode = resolveValidOverprintMode(options.inkManager?.defaultOverprintMode);
     }
 
     return {
@@ -1410,14 +1427,10 @@ export class ColorResolver {
   }
 
   /**
-   * 별색 성분 이름의 Base 스와치와 누적 Tint 계수를 재귀 해석한다.
+   * 단일 Base 별색 성분의 스와치 정보와 기본 Tint 계수(`1`)를 반환한다 (비재귀).
    *
-   * Mixed Ink 성분이 Tint 체인을 참조할 때 최종 Base의 메타데이터와
-   * 체인 Tint 곱을 보존하기 위한 헬퍼다. 순환 체인은 undefined로 종료한다.
-   *
-   * @param name - 별색 Base 또는 Tint 스와치 이름
-   * @param visited - 순환 방어용 방문 집합
-   * @returns Base 스와치, Base 이름, 누적 Tint 계수(0–1) 또는 undefined
+   * @param name - 별색 Base 스와치 이름
+   * @returns Base 스와치, Base 이름, Tint 계수(`1`) 또는 유효하지 않으면 `undefined`
    * @throws 없음
    */
   private _resolveSpotBaseAndTint(
@@ -1479,7 +1492,13 @@ export class ColorResolver {
         name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
       });
     };
-    if (!Array.isArray(swatch.components)) return { kind: "none" };
+    if (
+      !Array.isArray(swatch.components) ||
+      swatch.components.length === 0 ||
+      swatch.components.length > MAX_DEVICEN_CHANNELS
+    ) {
+      return { kind: "none" };
+    }
     for (const comp of swatch.components) {
       if (!isPlainObjectRecord(comp)) continue;
       const tint = normalizeTint(comp.tint) * tintFactor;
@@ -1511,7 +1530,7 @@ export class ColorResolver {
 
     let overprintMode: 0 | 1 | undefined;
     if (options.overprint === true) {
-      overprintMode = options.inkManager?.defaultOverprintMode ?? 1;
+      overprintMode = resolveValidOverprintMode(options.inkManager?.defaultOverprintMode);
     }
     return {
       kind: "devicen",
@@ -1575,8 +1594,49 @@ export class ColorResolver {
       );
     }
     if (!Array.isArray(entry.components)) return false;
-    const merged = this._collectMergedMixedInkComponents(entry, 100);
-    return merged.some((comp) => comp.type === "spot");
+    const componentCount = entry.components.length;
+    if (componentCount < 1 || componentCount > MAX_DEVICEN_CHANNELS) return false;
+    const seenNames = new Set<string>();
+    const seenSpotPlates = new Set<string>();
+    let hasSpot = false;
+    for (let i = 0; i < componentCount; i += 1) {
+      if (!(i in entry.components)) return false;
+      const comp: unknown = entry.components[i];
+      if (!isPlainObjectRecord(comp)) return false;
+      const compName = comp.name;
+      const compType = comp.type;
+      const compTint = comp.tint;
+      if (typeof compName !== "string" || !isValidIdentifierString(compName)) return false;
+      if (
+        typeof compTint !== "number" ||
+        !Number.isFinite(compTint) ||
+        compTint < 0 ||
+        compTint > 100
+      ) {
+        return false;
+      }
+      if (seenNames.has(compName)) return false;
+      seenNames.add(compName);
+      if (compType === "process") {
+        if (!PDF_PROCESS_COLORANT_NAMES.has(compName)) return false;
+        continue;
+      }
+      if (compType === "spot") {
+        const resolved = this._resolveSpotBaseAndTint(compName);
+        if (!resolved) return false;
+        const normalizedSpotName = normalizeSpotColorantName(
+          resolveEffectiveSpotName(resolved.base.spotName, resolved.baseName),
+        );
+        if (normalizedSpotName === null) return false;
+        const plateKey = normalizeSpotPlateKey(normalizedSpotName);
+        if (seenSpotPlates.has(plateKey)) return false;
+        seenSpotPlates.add(plateKey);
+        hasSpot = true;
+        continue;
+      }
+      return false;
+    }
+    return hasSpot;
   }
 
   /**
@@ -1629,6 +1689,9 @@ export class ColorResolver {
   rawEntry(name: string): ColorSwatchEntry | undefined {
     if (typeof name !== "string" || name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) {
       return undefined;
+    }
+    if (SYSTEM_SWATCH_NAMES.has(name)) {
+      return this._resolveEntry(name);
     }
     return Object.prototype.hasOwnProperty.call(this._colorSet, name)
       ? this._colorSet[name]

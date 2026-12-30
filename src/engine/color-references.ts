@@ -387,28 +387,66 @@ const visitDocumentColorSlots = (
 ): void => {
   visitStyle(doc.textStyle, mapper);
 
-  for (const page of doc.pages ?? []) visitPage(page, mapper, onImage);
-  for (const master of doc.masters ?? []) {
-    const masterStyle = master.textStyle;
-    if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
-    for (const page of master.pages ?? []) visitPage(page, mapper, onImage);
+  if (Array.isArray(doc.pages)) {
+    for (const page of doc.pages) {
+      if (!page || typeof page !== "object") continue;
+      visitPage(page, mapper, onImage);
+    }
   }
-  for (const style of doc.styles ?? []) visitStyle(style.textStyle, mapper);
-  for (const story of doc.stories ?? []) visitStory(story, mapper);
-  for (const note of doc.footnotes ?? []) visitNoteItem(note, mapper);
-  for (const note of doc.endnotes ?? []) visitNoteItem(note, mapper);
+  if (Array.isArray(doc.masters)) {
+    for (const master of doc.masters) {
+      if (!master || typeof master !== "object") continue;
+      const masterStyle = master.textStyle;
+      if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
+      if (Array.isArray(master.pages)) {
+        for (const page of master.pages) {
+          if (!page || typeof page !== "object") continue;
+          visitPage(page, mapper, onImage);
+        }
+      }
+    }
+  }
+  if (Array.isArray(doc.styles)) {
+    for (const style of doc.styles) {
+      if (!style || typeof style !== "object") continue;
+      visitStyle(style.textStyle, mapper);
+    }
+  }
+  if (Array.isArray(doc.stories)) {
+    for (const story of doc.stories) {
+      if (!story || typeof story !== "object") continue;
+      visitStory(story, mapper);
+    }
+  }
+  if (Array.isArray(doc.footnotes)) {
+    for (const note of doc.footnotes) {
+      if (!note || typeof note !== "object") continue;
+      visitNoteItem(note, mapper);
+    }
+  }
+  if (Array.isArray(doc.endnotes)) {
+    for (const note of doc.endnotes) {
+      if (!note || typeof note !== "object") continue;
+      visitNoteItem(note, mapper);
+    }
+  }
   visitNoteOptions(doc.footnoteOptions, mapper);
   visitNoteOptions(doc.endnoteOptions, mapper);
-  for (const tableStory of doc.tableStories ?? []) {
-    if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
+  if (Array.isArray(doc.tableStories)) {
+    for (const tableStory of doc.tableStories) {
+      if (!tableStory || typeof tableStory !== "object") continue;
+      if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
+    }
   }
 
-  for (const group of doc.mixedInkGroups ?? []) {
-    if (!Array.isArray(group?.inks)) continue;
-    for (const ink of group.inks) {
-      if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
-        const next = mapper(ink.name);
-        if (next !== ink.name) ink.name = next;
+  if (Array.isArray(doc.mixedInkGroups)) {
+    for (const group of doc.mixedInkGroups) {
+      if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+      for (const ink of group.inks) {
+        if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
+          const next = mapper(ink.name);
+          if (next !== ink.name) ink.name = next;
+        }
       }
     }
   }
@@ -921,9 +959,9 @@ const assertReplacementTargetSafe = (
 
 const roundTintTo4 = (value: number): number => Math.round(value * 10_000) / 10_000;
 
-const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): void => {
+const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Set<string> => {
   const colors = doc.colors;
-  if (!colors) return;
+  if (!colors) return new Set<string>();
   const rawTarget = Object.prototype.hasOwnProperty.call(colors, targetName)
     ? colors[targetName]
     : undefined;
@@ -1007,7 +1045,59 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): vo
       visitDocumentColorSlots(doc, (name) => (passDegenerateKeys.has(name) ? targetName : name));
     }
   } while (passDegenerateKeys.size > 0);
-  void totalDegenerateTintKeys;
+  return totalDegenerateTintKeys;
+};
+
+/**
+ * Removes prototype-pollution / forbidden keys from `doc.colors` if present.
+ */
+const stripForbiddenColorKeys = (doc: DocumentData): void => {
+  if (!doc.colors) return;
+  const hasForbidden = Object.keys(doc.colors).some((key) => FORBIDDEN_INK_KEYS.has(key));
+  if (hasForbidden) {
+    doc.colors = removeColorSetKeys(doc.colors, new Set());
+  }
+};
+
+/**
+ * Expands a seed set of swatch names with all Tint keys that transitively
+ * depend on any name in the seed set.
+ */
+const expandTintDependents = (
+  colors: CMYKColorSet | undefined,
+  seedNames: ReadonlySet<string>,
+): Set<string> => {
+  const expanded = new Set<string>(seedNames);
+  if (!colors) return expanded;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [key, entry] of Object.entries(colors)) {
+      if (FORBIDDEN_INK_KEYS.has(key) || expanded.has(key) || entry === undefined) continue;
+      const norm = tryNormalizeSwatchEntry(entry);
+      if (norm?.kind === "tint" && expanded.has(norm.parentName)) {
+        expanded.add(key);
+        changed = true;
+      }
+    }
+  }
+  return expanded;
+};
+
+/**
+ * Remaps all document color reference slots in place (used by `book-sync` to
+ * eliminate dangling references after removing degenerate mixed-ink swatches).
+ *
+ * @param doc - Target document to mutate in place
+ * @param mapper - Name mapping callback
+ * @returns Nothing
+ * @throws 없음
+ */
+export const remapDocumentColorNamesInPlace = (
+  doc: DocumentData,
+  mapper: (name: string) => string,
+): void => {
+  visitDocumentColorSlots(doc, mapper);
 };
 
 export const renameColorInDocumentData = (
@@ -1023,7 +1113,11 @@ export const renameColorInDocumentData = (
   if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
-  if (from === to) return structuredClone(doc);
+  if (from === to) {
+    const clone = structuredClone(doc);
+    stripForbiddenColorKeys(clone);
+    return clone;
+  }
   const clone = structuredClone(doc);
   if (clone.colors) {
     const renamed = renameColorSetKey(clone.colors, from, to);
@@ -1044,6 +1138,23 @@ export const renameColorInDocumentData = (
   }
   const mapper: NameMapper = (name) => (name === from ? to : name);
   visitDocumentColorSlots(clone, mapper);
+  if (Array.isArray(clone.mixedInkGroups)) {
+    for (const group of clone.mixedInkGroups) {
+      if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+      const seenInkKeys = new Set<string>();
+      group.inks = group.inks.filter((ink) => {
+        if (!isPlainObjectRecord(ink) || typeof ink.name !== "string" || typeof ink.type !== "string") {
+          return true;
+        }
+        const key = ink.type === "spot"
+          ? `spot:${normalizeSpotPlateKey(ink.name)}`
+          : `${ink.type}:${ink.name}`;
+        if (seenInkKeys.has(key)) return false;
+        seenInkKeys.add(key);
+        return true;
+      });
+    }
+  }
   return clone;
 };
 
@@ -1070,9 +1181,14 @@ export const replaceColorInDocumentData = (
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
   }
   assertReplacementTargetSafe(doc.colors, new Set([from]), to);
-  if (from === to) return structuredClone(doc);
+  if (from === to) {
+    const clone = structuredClone(doc);
+    stripForbiddenColorKeys(clone);
+    return clone;
+  }
   const clone = structuredClone(doc);
-  const affectedMixed = collectAffectedMixedInkKeys(clone, new Set([from]));
+  const expandedSources = expandTintDependents(clone.colors, new Set([from]));
+  const affectedMixed = collectAffectedMixedInkKeys(clone, expandedSources);
   if (clone.colors) {
     clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
   }
@@ -1114,17 +1230,13 @@ export const mergeColorsInDocumentData = (
   assertReplacementTargetSafe(doc.colors, sourceSet, targetName);
   const clone = structuredClone(doc);
   if (sourceSet.size === 0) {
-    if (clone.colors) {
-      const hasForbidden = Object.keys(clone.colors).some((key) => FORBIDDEN_INK_KEYS.has(key));
-      if (hasForbidden) {
-        clone.colors = removeColorSetKeys(clone.colors, new Set());
-      }
-    }
+    stripForbiddenColorKeys(clone);
     return clone;
   }
 
-  // 병합 전에 영향을 받는 Mixed Ink를 기록한다.
-  const affectedMixed = collectAffectedMixedInkKeys(clone, sourceSet);
+  // 병합 전에 영향을 받는 Mixed Ink(Tint 경유 포함)를 기록한다.
+  const expandedSources = expandTintDependents(clone.colors, sourceSet);
+  const affectedMixed = collectAffectedMixedInkKeys(clone, expandedSources);
 
   if (clone.colors) {
     const original = clone.colors;

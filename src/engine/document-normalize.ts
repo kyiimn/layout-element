@@ -736,21 +736,29 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
       if (changedOverprint) delete out.overprint;
       return out as unknown as import("@/types").BorderFace;
     };
-    const h = table.borders.h.map((row) => row.map(cleanFace));
-    const v = table.borders.v.map((row) => row.map(cleanFace));
-    const hChanged = h.some((row, r) => row.some((face, c) => face !== table.borders!.h[r]![c]));
-    const vChanged = v.some((row, r) => row.some((face, c) => face !== table.borders!.v[r]![c]));
+    const h = Array.isArray(table.borders.h)
+      ? table.borders.h.map((row) => (Array.isArray(row) ? row.map(cleanFace) : row))
+      : table.borders.h;
+    const v = Array.isArray(table.borders.v)
+      ? table.borders.v.map((row) => (Array.isArray(row) ? row.map(cleanFace) : row))
+      : table.borders.v;
+    const hChanged = Array.isArray(h) && Array.isArray(table.borders.h)
+      && h.some((row, r) => Array.isArray(row) && Array.isArray(table.borders!.h[r]) && row.some((face, c) => face !== table.borders!.h[r]![c]));
+    const vChanged = Array.isArray(v) && Array.isArray(table.borders.v)
+      && v.some((row, r) => Array.isArray(row) && Array.isArray(table.borders!.v[r]) && row.some((face, c) => face !== table.borders!.v[r]![c]));
     if (hChanged || vChanged) {
       borders = { ...table.borders, h, v };
       changed = true;
     }
   }
   let children = table.children;
-  if (table.children) {
+  if (Array.isArray(table.children)) {
     let rowsChanged = false;
     const nextChildren = table.children.map((row) => {
+      if (!row || !Array.isArray(row.children)) return row;
       let cellsChanged = false;
       const cells = row.children.map((cell) => {
+        if (!cell || typeof cell !== "object") return cell;
         const cleaned = cleanTableCellColorDefaults(cell);
         if (cleaned !== cell) cellsChanged = true;
         return cleaned;
@@ -933,13 +941,13 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
 const cleanPageColorDefaults = (page: PageData): PageData => {
   const textStyle = cleanStyleColorDefaults(page.textStyle);
   let children = page.children;
-  if (page.children) {
-    const nextChildren = page.children.map(cleanFrameColorDefaults);
+  if (Array.isArray(page.children)) {
+    const nextChildren = page.children.map((c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c));
     if (nextChildren.some((c, i) => c !== page.children![i])) children = nextChildren;
   }
   let stories = page.stories;
-  if (page.stories) {
-    const nextStories = page.stories.map(cleanStoryColorDefaults);
+  if (Array.isArray(page.stories)) {
+    const nextStories = page.stories.map((st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
     if (nextStories.some((st, i) => st !== page.stories![i])) stories = nextStories;
   }
   if (textStyle === page.textStyle && children === page.children && stories === page.stories) return page;
@@ -977,22 +985,28 @@ const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefi
 const cleanDocumentColorDefaults = (base: DocumentData): void => {
   base.textStyle = cleanStyleColorDefaults(base.textStyle, { stripDefaultTint: true }) as TextStyle;
 
-  if (base.styles) {
-    const nextStyles = base.styles.map(cleanNamedStyleColorDefaults);
+  if (Array.isArray(base.styles)) {
+    const nextStyles = base.styles.map((st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st));
     if (nextStyles.some((st, i) => st !== base.styles![i])) base.styles = nextStyles;
   }
-  if (base.pages) {
-    const nextPages = base.pages.map(cleanPageColorDefaults);
+  if (Array.isArray(base.pages)) {
+    const nextPages = base.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p));
     if (nextPages.some((p, i) => p !== base.pages![i])) base.pages = nextPages;
   }
-  if (base.masters) {
+  if (Array.isArray(base.masters)) {
     let changed = false;
     const nextMasters = base.masters.map((master) => {
+      if (!master || typeof master !== "object") return master;
       const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle, {
         stripDefaultTint: true,
       });
-      const nextPages = master.pages.map(cleanPageColorDefaults);
-      const pagesChanged = nextPages.some((p, i) => p !== master.pages[i]);
+      const nextPages = Array.isArray(master.pages)
+        ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
+        : master.pages;
+      const pagesChanged =
+        Array.isArray(nextPages) &&
+        Array.isArray(master.pages) &&
+        nextPages.some((p, i) => p !== master.pages[i]);
       const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
       if (!pagesChanged && !textStyleChanged) return master;
       changed = true;
@@ -1006,16 +1020,16 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
     });
     if (changed) base.masters = nextMasters;
   }
-  if (base.stories) {
-    const nextStories = base.stories.map(cleanStoryColorDefaults);
+  if (Array.isArray(base.stories)) {
+    const nextStories = base.stories.map((st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
     if (nextStories.some((st, i) => st !== base.stories![i])) base.stories = nextStories;
   }
-  if (base.footnotes) {
-    const nextNotes = base.footnotes.map(cleanNoteItemColorDefaults);
+  if (Array.isArray(base.footnotes)) {
+    const nextNotes = base.footnotes.map((n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
     if (nextNotes.some((n, i) => n !== base.footnotes![i])) base.footnotes = nextNotes;
   }
-  if (base.endnotes) {
-    const nextNotes = base.endnotes.map(cleanNoteItemColorDefaults);
+  if (Array.isArray(base.endnotes)) {
+    const nextNotes = base.endnotes.map((n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
     if (nextNotes.some((n, i) => n !== base.endnotes![i])) base.endnotes = nextNotes;
   }
   if (base.footnoteOptions) {
@@ -1024,10 +1038,10 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   if (base.endnoteOptions) {
     base.endnoteOptions = cleanNoteOptionsColorDefaults(base.endnoteOptions);
   }
-  if (base.tableStories) {
+  if (Array.isArray(base.tableStories)) {
     let changed = false;
     const nextTableStories = base.tableStories.map((story) => {
-      if (!story.table) return story;
+      if (!story || typeof story !== "object" || !story.table) return story;
       const cleaned = cleanTableColorDefaults(story.table);
       if (cleaned === story.table) return story;
       changed = true;
@@ -1400,7 +1414,9 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   // 페이지 단위 bleed 및 마스터 필드 정규화 (§3.1·§3.2) — 문서 최상위 bleed와 동일한
   // omit-when-zero·음수/비숫자 소거를 각 면에 적용한다. bleed/마스터 없는 페이지는
   // 키를 추가하지 않아 byte-identity를 유지한다.
-  base.pages = base.pages.map((page) => {
+  base.pages = (Array.isArray(base.pages) ? base.pages : [])
+    .filter((page): page is PageData => page !== null && typeof page === 'object')
+    .map((page) => {
     // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
     // `{...page, ...bleed}`는 normalizeBleedQuad가 생략한 0/음수 키를 page에
     // 잔존시키므로(M-3-1), omit-when-zero 계약을 보장할 수 없다.
@@ -1418,8 +1434,6 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     return normalizePageMasterFields(withBleed, validMasterIds);
   });
 
-  cleanDocumentColorDefaults(base);
-
   if ('tableStories' in base) {
     if (!Array.isArray(base.tableStories)) {
       delete base.tableStories;
@@ -1434,6 +1448,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       }
     }
   }
+
+  cleanDocumentColorDefaults(base);
 
   const pages = base.pages;
   const locations = collectFrameLocations(pages);

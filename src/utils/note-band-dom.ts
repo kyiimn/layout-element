@@ -1,8 +1,8 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
-import { resolveTextRunPaint } from "@/engine/text-color-inheritance";
+import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
 import { SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
-import { resolveCssColorName } from "@/utils";
+import { isVisibleColorOverprint, resolveCssColorName } from "@/utils";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
 
 const GLYPH_WIDTH_RATIO_SCALE = 0.88;
@@ -84,26 +84,28 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
 
   for (const gArea of areas) {
     if (gArea.rule !== null) {
-      const ruleEl = document.createElement("div");
-      ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
-        ? "rule"
-        : `rule-${gArea.colLeftMm}`;
-      ruleEl.style.position = "absolute";
-      ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
-      ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
-      ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-      const ruleUsesDefault = gArea.rule.colorName === "";
-      const ruleColorName = ruleUsesDefault ? inheritedDefaultPaint.name : gArea.rule.colorName;
-      const ruleTint = ruleUsesDefault ? inheritedDefaultPaint.tint : gArea.rule.tint;
-      const ruleOverprint = ruleUsesDefault
-        ? (gArea.rule.overprint ?? inheritedDefaultPaint.overprint)
-        : gArea.rule.overprint;
-      ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(ruleColorName, ruleTint)}`;
-      if (ruleOverprint === true && ruleColorName !== SYSTEM_SWATCH_NONE) {
-        ruleEl.setAttribute("data-overprint", "true");
+      const rulePaint = resolveInheritedSlotPaint(
+        gArea.rule.colorName,
+        gArea.rule.tint,
+        gArea.rule.overprint,
+        inheritedDefaultPaint,
+      );
+      if (rulePaint.name !== SYSTEM_SWATCH_NONE) {
+        const ruleEl = document.createElement("div");
+        ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
+          ? "rule"
+          : `rule-${gArea.colLeftMm}`;
+        ruleEl.style.position = "absolute";
+        ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
+        ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
+        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(rulePaint.name, rulePaint.tint)}`;
+        if (isVisibleColorOverprint(rulePaint.name === "" ? "[Black]" : rulePaint.name, rulePaint.overprint)) {
+          ruleEl.setAttribute("data-overprint", "true");
+        }
+        ruleEl.style.pointerEvents = "none";
+        host.appendChild(ruleEl);
       }
-      ruleEl.style.pointerEvents = "none";
-      host.appendChild(ruleEl);
     }
     for (const gBlock of gArea.blocks) {
       const blkEl = document.createElement("div");
@@ -130,14 +132,15 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       onBlockCreated?.(blkEl, gBlock.footnoteId);
 
       for (const deco of gBlock.decos) {
+        const decoPaint = resolveInheritedSlotPaint(
+          deco.colorName,
+          deco.colorTint,
+          deco.colorOverprint,
+          inheritedDefaultPaint,
+        );
+        if (decoPaint.name === SYSTEM_SWATCH_NONE) continue;
         const decoEl = document.createElement("div");
-        const decoUsesDefault = deco.colorName === "";
-        const decoColorName = decoUsesDefault ? inheritedDefaultPaint.name : deco.colorName;
-        const decoTint = decoUsesDefault ? inheritedDefaultPaint.tint : deco.colorTint;
-        const decoOverprint = decoUsesDefault
-          ? (deco.colorOverprint ?? inheritedDefaultPaint.overprint)
-          : deco.colorOverprint;
-        if (decoOverprint === true && decoColorName !== SYSTEM_SWATCH_NONE) {
+        if (isVisibleColorOverprint(decoPaint.name === "" ? "[Black]" : decoPaint.name, decoPaint.overprint)) {
           decoEl.setAttribute("data-overprint", "true");
         }
         decoEl.style.position = "absolute";
@@ -145,7 +148,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
         decoEl.style.width = `${deco.widthMm}mm`;
         decoEl.style.height = `${deco.heightMm}mm`;
-        decoEl.style.backgroundColor = resolveCssColorName(decoColorName, decoTint);
+        decoEl.style.backgroundColor = resolveCssColorName(decoPaint.name, decoPaint.tint);
         decoEl.style.pointerEvents = "none";
         blkEl.appendChild(decoEl);
       }

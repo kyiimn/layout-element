@@ -218,7 +218,7 @@ export class ColorRegistry {
     const entries: ColorMap[] = this._resolver.keys().map((key) => {
       const cmyk = this._resolver.get(key);
       const raw = this._resolver.rawEntry(key);
-      if (raw !== undefined && typeof raw === "object" && !("kind" in raw)) {
+      if (raw !== undefined && raw !== null && typeof raw === "object" && !Array.isArray(raw) && !("kind" in raw)) {
         return { rgb: cmykToRgb(cmyk), cmyk };
       }
       const rgb = hexToRgb(this._resolver.getCSSColor(key));

@@ -1377,7 +1377,9 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
         },
       ],
     });
-    expect(engine.isSpot("NullEntry")).toBe(true);
+    // Patch 51 (WU-P51-02 / P1A-01): isSpot is fail-closed 1:1 with @publix/core
+    // so mixed-ink containing a null component returns false.
+    expect(engine.isSpot("NullEntry")).toBe(false);
   });
 
   it("handles custom systemRole none/paper consistently across get/getCSSColor/getPrintColorSpec (WU-P19-02 / W4-M1)", () => {

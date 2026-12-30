@@ -5,6 +5,7 @@ import {
   TableRowSizingMode,
   BorderFace,
   InheritStyle,
+  SYSTEM_SWATCH_NONE,
 } from "@/types";
 import {
   GridResolution,
@@ -24,6 +25,7 @@ import {
   createSvgLine,
   strokeDasharrayForBorderStyle,
   resolveTextFramePpm,
+  isVisibleColorOverprint,
 } from "@/utils";
 import {
   resolveNoteHitFromClientPoint,
@@ -607,6 +609,7 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
+      if (seg.color === SYSTEM_SWATCH_NONE) continue;
       const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
       const widthPx = Math.ceil(seg.width * ppm);
       const halfWidthPx = widthPx / 2;
@@ -633,7 +636,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (seg.overprint === true) lineEl.setAttribute('data-overprint', 'true');
+        if (isVisibleColorOverprint(seg.color, seg.overprint)) lineEl.setAttribute('data-overprint', 'true');
         lines.push(lineEl);
       } else {
         let cx: number;
@@ -655,7 +658,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (seg.overprint === true) lineEl.setAttribute('data-overprint', 'true');
+        if (isVisibleColorOverprint(seg.color, seg.overprint)) lineEl.setAttribute('data-overprint', 'true');
         lines.push(lineEl);
       }
     }

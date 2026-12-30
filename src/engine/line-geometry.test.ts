@@ -215,6 +215,15 @@ describe("line-geometry", () => {
     ).toMatchObject({ strokeColor: "SpotA", strokeTint: 45 });
     expect(
       resolveLineStyle({ strokeColor: "SpotA", strokeTint: Number.NaN }).strokeTint,
-    ).toBeUndefined();
+    ).toBe(0);
+    expect(
+      resolveLineStyle({ strokeColor: "SpotA", strokeTint: Number.POSITIVE_INFINITY }).strokeTint,
+    ).toBe(0);
+    expect(
+      normalizeLineStyle({ strokeColor: "SpotA", strokeTint: Number.NaN }),
+    ).toEqual({ strokeColor: "SpotA", strokeTint: 0 });
+    expect(
+      normalizeLineStyle({ strokeColor: "SpotA", strokeTint: 100 }),
+    ).toEqual({ strokeColor: "SpotA" });
   });
 });

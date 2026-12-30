@@ -559,9 +559,12 @@ export class LayoutCanvasElement extends HTMLElement {
     const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
-    const cssColor = hasFill && paintedColor.name !== ''
-      ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint)
-      : '#000000';
+    const cssColor = hasFill
+      ? colorRegistry.getCSSColor(
+          paintedColor.name !== '' ? paintedColor.name : SYSTEM_SWATCH_BLACK,
+          paintedColor.tint,
+        )
+      : 'transparent';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
@@ -666,9 +669,12 @@ export class LayoutCanvasElement extends HTMLElement {
     const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
     const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
     if (!hasFill && !hasOutline) return;
-    const cssColor = hasFill && paintedColor.name !== ''
-      ? colorRegistry.getCSSColor(paintedColor.name, paintedColor.tint)
-      : '#000000';
+    const cssColor = hasFill
+      ? colorRegistry.getCSSColor(
+          paintedColor.name !== '' ? paintedColor.name : SYSTEM_SWATCH_BLACK,
+          paintedColor.tint,
+        )
+      : 'transparent';
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent

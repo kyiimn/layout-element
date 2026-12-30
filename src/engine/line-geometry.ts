@@ -22,6 +22,7 @@ import {
   MIN_LINE_ARROW_SCALE,
   MIN_LINE_STROKE_WIDTH_MM,
 } from "../constants";
+import { clampTintPercent, normalizeOptionalTint } from "./tint";
 import type {
   FrameLineStyle,
   LineArrowhead,
@@ -131,8 +132,8 @@ export const resolveLineStyle = (style?: FrameLineStyle): ResolvedLineStyle => (
     typeof style?.strokeColor === "string" && style.strokeColor.length > 0
       ? style.strokeColor
       : DEFAULT_LINE_STROKE_COLOR,
-  ...(typeof style?.strokeTint === "number" && Number.isFinite(style.strokeTint)
-    ? { strokeTint: clamp(style.strokeTint, 0, 100) }
+  ...(style?.strokeTint !== undefined
+    ? { strokeTint: clampTintPercent(style.strokeTint) }
     : {}),
   ...(typeof style?.strokeOverprint === "boolean"
     ? { strokeOverprint: style.strokeOverprint }
@@ -168,10 +169,7 @@ export const normalizeLineStyle = (
   const strokeWidth = round3(resolved.strokeWidth);
   const arrowScale = round2(resolved.arrowScale);
 
-  const strokeTint =
-    typeof style.strokeTint === "number" && Number.isFinite(style.strokeTint)
-      ? clamp(style.strokeTint, 0, 100)
-      : undefined;
+  const strokeTint = normalizeOptionalTint(style.strokeTint);
   const out: FrameLineStyle = {
     ...(strokeWidth !== DEFAULT_LINE_STROKE_WIDTH_MM && { strokeWidth }),
     ...(resolved.strokeColor !== DEFAULT_LINE_STROKE_COLOR && {

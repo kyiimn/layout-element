@@ -195,9 +195,9 @@ describe("renderFootnoteAreasToDom", () => {
       fnEffText: { color: "[None]", colorOverprint: true },
       datasetAttr: "footnoteArea",
     });
-    expect(noneHost.querySelector("[data-footnote-area='rule-0']")?.hasAttribute("data-overprint")).toBe(false);
+    expect(noneHost.querySelector("[data-footnote-area='rule-0']")).toBeNull();
     const noneBlk = noneHost.querySelector("[data-footnote-id='fn-none']");
-    expect(noneBlk?.querySelector("div")?.hasAttribute("data-overprint")).toBe(false);
+    expect(noneBlk?.querySelector("div")).toBeNull();
     expect(noneBlk?.querySelector("span")?.hasAttribute("data-overprint")).toBe(false);
   });
 });

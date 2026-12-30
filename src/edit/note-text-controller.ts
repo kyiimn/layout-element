@@ -1,4 +1,5 @@
 import { RIGHT_INDENT_TAB_CHAR, Z_INDEX_NOTE_CURSOR } from "@/constants";
+import type { InheritStyle } from "@/types";
 import { resolveTextDecorationPaint } from "@/engine";
 import { resolveCssColorName } from "@/utils";
 import {
@@ -550,7 +551,11 @@ export class NoteTextController implements EditableTextSurface {
         hasHost: () => this._hostFrame !== null,
         insertionColor: (offset) => {
           const style = this.getInsertionStyle(offset);
-          const paint = resolveTextDecorationPaint(style, undefined, {}, "underline");
+          const declared = this._manager.currentStyle?.textStyle;
+          const inherit =
+            (this._hostFrame as { model?: { inheritStyle?: Partial<InheritStyle> } } | null)
+              ?.model?.inheritStyle ?? {};
+          const paint = resolveTextDecorationPaint(style, declared, inherit, "underline");
           return resolveCssColorName(paint.name, paint.tint);
         },
         pendingStyle: () => this._manager.pendingNextStyle,

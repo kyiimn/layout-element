@@ -1101,7 +1101,7 @@ describe("P50 matrix D: book-sync mixedInkGroups cleanup, empty inkManager conve
     expect(() => detectBookSyncDrift(book, docs, { colors: true })).toThrow(/cycle/i);
   });
 
-  it("D-05: deduplicates mixedInkGroup events when an invalid source group is also cleaned", () => {
+  it("D-05: drops phantom added event when an invalid new source group is cleaned (Patch 51 / P1C-04)", () => {
     const base = targetDoc();
     const source: DocumentData = {
       ...base,
@@ -1127,6 +1127,6 @@ describe("P50 matrix D: book-sync mixedInkGroups cleanup, empty inkManager conve
     const gEvents = [...report.added, ...report.updated, ...report.unchanged].filter((k) =>
       k.includes("mixedInkGroup:g-invalid"),
     );
-    expect(gEvents).toHaveLength(1);
+    expect(gEvents).toHaveLength(0);
   });
 });

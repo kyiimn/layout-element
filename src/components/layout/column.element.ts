@@ -1,4 +1,5 @@
 import { resolveTextRunPaint } from "@/engine";
+import { isTextFillOverprintActive } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
@@ -475,7 +476,7 @@ export class LayoutColumnElement extends HTMLElement {
         decoEl.style.pointerEvents = 'none';
         partEl.appendChild(decoEl);
       }
-      if (rect.colorOverprint === true) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
@@ -765,8 +766,8 @@ export class LayoutColumnElement extends HTMLElement {
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillOverprintActive = fillPaint.overprint === true;
-    const outlineOverprintActive = outlineEm > 0 && outlinePaint.overprint === true;
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint);
+    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {

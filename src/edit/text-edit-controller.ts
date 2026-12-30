@@ -1,5 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { areStructuredValuesEqual } from "@/engine";
+import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
 import { CursorPosition } from "@/types/edit/cursor.type";
@@ -4499,7 +4499,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     }).map((cur, i) => {
       if (i < startBlock || i > endBlock) {
         if (hasFrameText) {
-          cur.textStyle = { ...frameTextStyle, ...cur.textStyle };
+          cur.textStyle = mergeCoupledTextColorLayer(frameTextStyle, cur.textStyle ?? {});
         }
         if (hasFramePara) {
           cur.paragraphStyle = { ...frameParagraphStyle, ...cur.paragraphStyle };

@@ -5,15 +5,11 @@
  */
 
 import {
+  FORBIDDEN_ALIAS_TARGETS,
   FORBIDDEN_SWATCH_KEYS,
   MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
-  PDF_RESERVED_SPOT_NAMES,
-  SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
-  SYSTEM_SWATCH_NONE,
-  SYSTEM_SWATCH_PAPER,
-  SYSTEM_SWATCH_REGISTRATION,
   type SpotInkOverride,
 } from "../types";
 import {
@@ -22,6 +18,7 @@ import {
   isValidIdentifierString,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
+  resolveEffectiveSpotName,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
@@ -35,13 +32,7 @@ export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
  * Ink Manager `aliasTo` 대상으로 허용할 수 없는 시스템 스와치 및 PDF 예약 별색명.
  * `@publix/core`의 `FORBIDDEN_ALIAS_TARGETS`와 1:1 일치해야 한다.
  */
-export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = new Set<string>([
-  SYSTEM_SWATCH_NONE,
-  SYSTEM_SWATCH_PAPER,
-  SYSTEM_SWATCH_REGISTRATION,
-  SYSTEM_SWATCH_BLACK,
-  ...Array.from(PDF_RESERVED_SPOT_NAMES),
-]);
+export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = FORBIDDEN_ALIAS_TARGETS;
 
 /**
  * Returns true when two ink/swatch names refer to the same canonical plate
@@ -82,7 +73,7 @@ export const isValidCustomSpotAliasSwatch = (
   if (normalized === undefined) return false;
   if (normalized.kind !== "base" || normalized.colorType !== "spot") return false;
   if (normalized.systemRole !== undefined) return false;
-  return normalizeSpotColorantName(normalized.spotName ?? name) !== null;
+  return normalizeSpotColorantName(resolveEffectiveSpotName(normalized.spotName, name)) !== null;
 };
 
 /**

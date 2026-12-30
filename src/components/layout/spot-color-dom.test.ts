@@ -657,11 +657,18 @@ describe("spot color DOM component regressions", () => {
     const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
     if (!td) throw new Error("td element missing");
     td.backgroundOverprint = undefined;
+    td.diagonals = ["tl-br"];
+    td.diagonalColor = "SpotA";
 
     td.diagonalOverprint = true;
     expect(td.getAttribute("data-overprint")).toBe("true");
 
     td.diagonalOverprint = false;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    // P51 (P1B-07): [None] diagonal suppresses host data-overprint even when diagonalOverprint is true
+    td.diagonalColor = "[None]";
+    td.diagonalOverprint = true;
     expect(td.hasAttribute("data-overprint")).toBe(false);
   });
 

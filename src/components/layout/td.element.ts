@@ -6,9 +6,10 @@ import {
   FrameBorderStyle,
   BorderFace,
   InheritStyle,
+  SYSTEM_SWATCH_NONE,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -678,7 +679,9 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    if (this._backgroundOverprint === true || this._diagonalOverprint === true) {
+    const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint);
+    const diagActive = Boolean(this._diagonals?.length) && isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint);
+    if (bgActive || diagActive) {
       this.setAttribute('data-overprint', 'true');
     } else {
       this.removeAttribute('data-overprint');
@@ -691,7 +694,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
     if (!this._diagonals || this._diagonals.length === 0) return;
 
-    if (!this._diagonalColor) return;
+    if (!this._diagonalColor || this._diagonalColor === SYSTEM_SWATCH_NONE) return;
 
     const ppm = this._getPpm();
     const width = this._cellEngine?.width ?? this._width;
@@ -705,7 +708,7 @@ export class LayoutTableCellElement extends HTMLElement {
     for (const dir of this._diagonals) {
       const div = document.createElement('div');
       div.classList.add('diagonal');
-      if (this._diagonalOverprint === true) div.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint)) div.setAttribute('data-overprint', 'true');
       div.style.position = 'absolute';
       div.style.pointerEvents = 'none';
       div.style.zIndex = String(Z_INDEX_TABLE_DIAGONAL);

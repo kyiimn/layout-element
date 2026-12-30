@@ -16,13 +16,14 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
+import { SYSTEM_SWATCH_NONE } from "@/types";
 import type { TextFrameEngineData } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -461,7 +462,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (colorOverprint === true) this.setAttribute('data-overprint', 'true');
+    if (isTextFillOverprintActive(this._model?.textStyle?.color, colorOverprint)) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();
@@ -489,22 +490,24 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
 
     container.replaceChildren(
-      ...segments.map((seg) => {
-        const line = document.createElement('div');
-        const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
-        if (seg.overprint === true) line.setAttribute('data-overprint', 'true');
-        Object.assign(line.style, {
-          position: 'absolute',
-          left: `${seg.x}mm`,
-          top: `${seg.y1}mm`,
-          height: `${Math.max(0, seg.y2 - seg.y1)}mm`,
-          width: '0',
-          borderLeft: `${seg.width}mm ${seg.style} ${cssColor}`,
-          transform: 'translateX(-50%)',
-          pointerEvents: 'none',
-        });
-        return line;
-      }),
+      ...segments
+        .filter((seg) => seg.color !== SYSTEM_SWATCH_NONE)
+        .map((seg) => {
+          const line = document.createElement('div');
+          const cssColor = colorRegistry.getCSSColor(seg.color, seg.tint);
+          if (isVisibleColorOverprint(seg.color, seg.overprint)) line.setAttribute('data-overprint', 'true');
+          Object.assign(line.style, {
+            position: 'absolute',
+            left: `${seg.x}mm`,
+            top: `${seg.y1}mm`,
+            height: `${Math.max(0, seg.y2 - seg.y1)}mm`,
+            width: '0',
+            borderLeft: `${seg.width}mm ${seg.style} ${cssColor}`,
+            transform: 'translateX(-50%)',
+            pointerEvents: 'none',
+          });
+          return line;
+        }),
     );
   }
 

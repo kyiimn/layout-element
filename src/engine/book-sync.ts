@@ -27,8 +27,16 @@ import type {
   SpotInkOverride,
   TocStyleDefinition,
 } from "../types";
-import { PDF_PROCESS_COLORANT_NAMES, SYSTEM_SWATCH_NAMES } from "../types";
-import { decomposeProcessSwatch, mergeMixedComponents } from "./color-references";
+import {
+  PDF_PROCESS_COLORANT_NAMES,
+  SYSTEM_SWATCH_BLACK,
+  SYSTEM_SWATCH_NAMES,
+} from "../types";
+import {
+  decomposeProcessSwatch,
+  mergeMixedComponents,
+  remapDocumentColorNamesInPlace,
+} from "./color-references";
 import { isValidMixedInkSpotComponent } from "./color-resolver";
 
 export type BookSyncDocumentReport = {
@@ -310,7 +318,7 @@ const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
   options: BookSyncOptions,
-): BookSyncPlanOutcome<CMYKColorSet> => {
+): BookSyncPlanOutcome<CMYKColorSet> & { deletedMixedKeys?: ReadonlySet<string> } => {
   if (options.colors === false || !source) return { events: [], next: target };
   const names = Object.keys(source);
   if (names.length === 0) return { events: [], next: target };
@@ -337,18 +345,22 @@ const planColors = (
     } else {
       const prevNorm = tryNormalizeSwatchEntry(existing);
       const nextNorm = tryNormalizeSwatchEntry(incoming);
-      if (
+      const wasCustomSpotBase =
         prevNorm?.kind === "base" &&
         prevNorm.colorType === "spot" &&
+        prevNorm.systemRole === undefined;
+      const isStillCustomSpotBase =
         nextNorm?.kind === "base" &&
-        nextNorm.colorType === "process"
-      ) {
+        nextNorm.colorType === "spot" &&
+        nextNorm.systemRole === undefined;
+      if (wasCustomSpotBase && !isStillCustomSpotBase) {
         demotedSpotKeys.add(name);
       }
       next[name] = incoming;
       events.push({ category: "colors", kind: "updated", key: name });
     }
   }
+  const deletedMixedKeys = new Set<string>();
   if (demotedSpotKeys.size > 0) {
     for (const [mixKey, mixEntry] of Object.entries(next)) {
       if (FORBIDDEN_INK_KEYS.has(mixKey)) continue;
@@ -378,6 +390,7 @@ const planColors = (
       const hasSpot = validComponents.some((comp) => comp.type === "spot");
       if (validComponents.length === 0 || !hasSpot) {
         delete next[mixKey];
+        deletedMixedKeys.add(mixKey);
         events.push({ category: "colors", kind: "updated", key: mixKey });
       } else {
         next[mixKey] = { ...norm, components: validComponents };
@@ -387,7 +400,11 @@ const planColors = (
   }
   const nextColors = Object.keys(next).length > 0 ? next : undefined;
   if (nextColors !== undefined) assertNoColorSwatchCycle(nextColors);
-  return { events, next: nextColors };
+  return {
+    events,
+    next: nextColors,
+    ...(deletedMixedKeys.size > 0 ? { deletedMixedKeys } : {}),
+  };
 };
 
 const planMixedInkGroups = (
@@ -425,6 +442,7 @@ const planMixedInkGroups = (
       mutated = true;
     }
   }
+  const targetGroupIds = new Set(next.map((g) => g.id));
 
   for (const sourceGroup of sourceGroups) {
     if (!isPlainObjectRecord(sourceGroup) || typeof sourceGroup.id !== "string") continue;
@@ -463,8 +481,12 @@ const planMixedInkGroups = (
             (ink.type === "spot" && isValidMixedInkSpotComponent(colors, ink.name))),
       );
       if (validInks.length === 0 || !validInks.some((ink) => ink.type === "spot")) {
-        recordEvent("updated", key);
-        mutated = true;
+        if (!targetGroupIds.has(group.id)) {
+          eventByKey.delete(key);
+        } else {
+          recordEvent("updated", key);
+          mutated = true;
+        }
         continue;
       }
       if (validInks.length !== group.inks.length) {
@@ -475,12 +497,20 @@ const planMixedInkGroups = (
         filtered.push(group);
       }
     }
+    const nextGroups = filtered.length > 0 ? filtered : undefined;
     if (!mutated && sourceGroups.length === 0) {
       return { events: [], next: target };
     }
+    if (
+      nextGroups !== undefined &&
+      areStructuredValuesEqual(targetGroups, nextGroups) &&
+      Array.from(eventByKey.values()).every((e) => e.kind === "unchanged")
+    ) {
+      return { events: Array.from(eventByKey.values()), next: target };
+    }
     return {
       events: Array.from(eventByKey.values()),
-      next: filtered.length > 0 ? filtered : undefined,
+      next: nextGroups,
     };
   }
 
@@ -812,11 +842,16 @@ export const synchronizeBookDocument = (
   if (styles !== undefined) working.styles = styles;
   else delete working.styles;
 
-  const colors = recordOutcome(
-    planColors(source.colors, working.colors, options),
-  );
+  const colorsOutcome = planColors(source.colors, working.colors, options);
+  const colors = recordOutcome(colorsOutcome);
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
+  if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
+    const deletedKeys = colorsOutcome.deletedMixedKeys;
+    remapDocumentColorNamesInPlace(working, (name) =>
+      deletedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name,
+    );
+  }
 
   const mixedInkGroups = recordOutcome(
     planMixedInkGroups(source.mixedInkGroups, working.mixedInkGroups, options, working.colors),
