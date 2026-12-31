@@ -2,7 +2,6 @@ import { resolveTextRunPaint } from "@/engine";
 import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
-import { ColorRegistry } from "@/resource";
 import {
   CROSS_REFERENCE_GUIDE_BG_COLOR,
   CROSS_REFERENCE_GUIDE_BORDER_COLOR,
@@ -767,9 +766,15 @@ export class LayoutColumnElement extends HTMLElement {
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
-    const outlineCss = resolveOptionalCssColor(outlinePaint.name, outlinePaint.tint);
+    const outlineKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+    const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
+      ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
+      : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
-    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss, outlinePaint.tint);
+    const outlineOverprintActive =
+      outlineEm > 0 &&
+      outlineCss !== undefined &&
+      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {
@@ -821,13 +826,14 @@ export class LayoutColumnElement extends HTMLElement {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
       if (outlineEm > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE) {
         const outlineColorKey = outlinePaint.name.trim() !== '' ? outlinePaint.name.trim() : SYSTEM_SWATCH_BLACK;
-        const outlineCssColor = ColorRegistry.getInstance().getCSSColor(
+        const outlineCssColor = resolveOptionalCssColor(
           outlineColorKey,
           outlinePaint.tint,
         );
-        charEl.style.webkitTextStroke = outlineCssColor !== 'transparent'
-          ? `${outlineEm * fs}mm ${outlineCssColor}`
-          : '';
+        charEl.style.webkitTextStroke =
+          outlineCssColor !== undefined && outlineCssColor !== 'transparent'
+            ? `${outlineEm * fs}mm ${outlineCssColor}`
+            : '';
       } else {
         charEl.style.webkitTextStroke = '';
       }

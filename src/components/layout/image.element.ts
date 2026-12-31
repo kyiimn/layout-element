@@ -983,6 +983,7 @@ export class LayoutImageElement extends HTMLElement {
     const next = typeof value === "boolean" ? value : undefined;
     if (this._colorizeOverprint === next) return;
     this._colorizeOverprint = next;
+    this._syncHostOverprintAttribute();
     this._layoutStructure();
     this._applyStyle();
     this._updateEngine();

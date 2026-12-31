@@ -403,6 +403,7 @@ export const updateMasterPage = (
     }
   }
 
+  const targetParagraphStyle = (target as MasterPageData & { paragraphStyle?: unknown }).paragraphStyle;
   const updatedMaster: MasterPageData = {
     id: target.id,
     prefix: patch.prefix !== undefined ? patch.prefix.trim() : target.prefix,
@@ -410,6 +411,8 @@ export const updateMasterPage = (
     ...(nextBasedOn !== undefined && { basedOnMasterId: nextBasedOn }),
     pages: nextPages,
     ...(target.lockups && target.lockups.length > 0 && { lockups: target.lockups }),
+    ...(target.textStyle !== undefined && { textStyle: target.textStyle }),
+    ...(targetParagraphStyle !== undefined && { paragraphStyle: targetParagraphStyle }),
   };
 
   const nextMasters = masters.map((m, idx) => (idx === targetIdx ? updatedMaster : m));
@@ -514,6 +517,7 @@ export const duplicateMasterPage = (
     };
   });
 
+  const sourceParagraphStyle = (source as MasterPageData & { paragraphStyle?: unknown }).paragraphStyle;
   const duplicated: MasterPageData = {
     id: duplicatedMasterId,
     prefix: nextPrefix,
@@ -521,6 +525,8 @@ export const duplicateMasterPage = (
     ...(source.basedOnMasterId !== undefined && { basedOnMasterId: source.basedOnMasterId }),
     pages: clonedPages,
     ...(clonedLockups && clonedLockups.length > 0 && { lockups: clonedLockups }),
+    ...(source.textStyle !== undefined && { textStyle: structuredClone(source.textStyle) }),
+    ...(sourceParagraphStyle !== undefined && { paragraphStyle: structuredClone(sourceParagraphStyle) }),
   };
 
   return {

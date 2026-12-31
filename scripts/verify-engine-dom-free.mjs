@@ -130,12 +130,35 @@ function stripCommentsOnly(src) {
   return out.join('');
 }
 
-/** 주석(`//`, `/* *\/`)과 문자열 리터럴을 공백으로 치환한 코드를 반환한다 (템플릿 `${...}` 보간 코드는 보존). */
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'delete',
+  'void',
+  'typeof',
+  'yield',
+  'await',
+  'in',
+  'instanceof',
+  'new',
+  'of',
+]);
+
+function canStartRegex(prevNonWs, prevWord) {
+  if (prevNonWs === '') return true;
+  if ('([,{;:?!&|=+-*%^~<>'.includes(prevNonWs)) return true;
+  return REGEX_PREFIX_KEYWORDS.has(prevWord);
+}
+
+/** 주석(`//`, `/* *\/`)과 문자열/정규식 리터럴을 공백으로 치환한 코드를 반환한다 (템플릿 `${...}` 보간 코드는 보존). */
 function stripCommentsAndStrings(src) {
   const out = [];
   let i = 0;
   const n = src.length;
   let inBlock = false;
+  let prevNonWs = '';
+  let prevWord = '';
   // Stack of brace depths for active template literal `${ ... }` interpolations.
   const templateBraceStack = [];
   const consumeTemplateLiteral = () => {
@@ -143,16 +166,62 @@ function stripCommentsAndStrings(src) {
     i++;
     while (i < n) {
       if (src[i] === '\\') { out.push(' ', ' '); i += 2; continue; }
-      if (src[i] === '`') { out.push(' '); i++; return; }
+      if (src[i] === '`') { out.push(' '); i++; prevNonWs = '`'; prevWord = ''; return; }
       if (src[i] === '$' && src[i + 1] === '{') {
         out.push(' ', ' ');
         i += 2;
         templateBraceStack.push(0);
+        prevNonWs = '{';
+        prevWord = '';
         return;
       }
       out.push(src[i] === '\n' ? '\n' : ' ');
       i++;
     }
+  };
+  const consumeRegexLiteral = () => {
+    out.push(' ');
+    i++;
+    let inCharClass = false;
+    while (i < n && src[i] !== '\n') {
+      if (src[i] === '\\') {
+        out.push(' ');
+        if (i + 1 < n) {
+          out.push(src[i + 1] === '\n' ? '\n' : ' ');
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (src[i] === '[') {
+        inCharClass = true;
+        out.push(' ');
+        i++;
+        continue;
+      }
+      if (src[i] === ']') {
+        inCharClass = false;
+        out.push(' ');
+        i++;
+        continue;
+      }
+      if (src[i] === '/' && !inCharClass) {
+        out.push(' ');
+        i++;
+        while (i < n && /[a-zA-Z]/.test(src[i])) {
+          out.push(' ');
+          i++;
+        }
+        prevNonWs = '/';
+        prevWord = '';
+        return;
+      }
+      out.push(' ');
+      i++;
+    }
+    prevNonWs = '/';
+    prevWord = '';
   };
   while (i < n) {
     if (inBlock) {
@@ -165,6 +234,10 @@ function stripCommentsAndStrings(src) {
       while (i < n && src[i] !== '\n') { out.push(' '); i++; }
       continue;
     }
+    if (src[i] === '/' && canStartRegex(prevNonWs, prevWord)) {
+      consumeRegexLiteral();
+      continue;
+    }
     if (src[i] === '"' || src[i] === "'") {
       const q = src[i];
       out.push(' ');
@@ -175,6 +248,8 @@ function stripCommentsAndStrings(src) {
         out.push(src[i] === '\n' ? '\n' : ' ');
         i++;
       }
+      prevNonWs = q;
+      prevWord = '';
       continue;
     }
     if (src[i] === '`') {
@@ -186,6 +261,8 @@ function stripCommentsAndStrings(src) {
         templateBraceStack[templateBraceStack.length - 1] += 1;
         out.push('{');
         i++;
+        prevNonWs = '{';
+        prevWord = '';
         continue;
       }
       if (src[i] === '}') {
@@ -198,10 +275,28 @@ function stripCommentsAndStrings(src) {
         templateBraceStack[templateBraceStack.length - 1] = depth - 1;
         out.push('}');
         i++;
+        prevNonWs = '}';
+        prevWord = '';
         continue;
       }
     }
-    out.push(src[i]);
+    const ch = src[i];
+    if (/[a-zA-Z0-9_$]/.test(ch)) {
+      let word = '';
+      while (i < n && /[a-zA-Z0-9_$]/.test(src[i])) {
+        word += src[i];
+        out.push(src[i]);
+        i++;
+      }
+      prevWord = word;
+      prevNonWs = word[word.length - 1];
+      continue;
+    }
+    out.push(ch);
+    if (!/\s/.test(ch)) {
+      prevNonWs = ch;
+      prevWord = '';
+    }
     i++;
   }
   return out.join('');

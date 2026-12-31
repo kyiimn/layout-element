@@ -89,7 +89,14 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   for (const key of Object.keys(inks)) {
     if (FORBIDDEN_INK_KEYS.has(key)) continue;
     const plate = normalizeSpotPlateKey(key);
-    if (!plateToKey.has(plate)) plateToKey.set(plate, key);
+    const prevKey = plateToKey.get(plate);
+    if (prevKey !== undefined) {
+      const isNfc = key === key.normalize("NFC");
+      const prevIsNfc = prevKey === prevKey.normalize("NFC");
+      // color-resolver.ts:1432-1438과 동일한 NFC 우선, 동률 선착순 규칙
+      if (!isNfc || prevIsNfc) continue;
+    }
+    plateToKey.set(plate, key);
   }
   for (const startName of Object.keys(inks)) {
     if (FORBIDDEN_INK_KEYS.has(startName)) continue;

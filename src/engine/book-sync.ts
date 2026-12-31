@@ -40,8 +40,11 @@ import {
   remapDocumentColorNamesInPlace,
 } from "./color-references";
 import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
-import { clampTintPercent } from "./tint";
 import {
+  cleanMasterColorDefaults,
+  cleanNoteOptionsColorDefaults,
+  cleanParagraphStyleColorDefaults,
+  cleanStyleColorDefaults,
   sanitizeInkManagerScalars,
   sanitizeMixedInkGroupInks,
   sanitizeSpotInkOverride,
@@ -240,28 +243,23 @@ const canonicalizeSyncSwatch = (raw: unknown): CMYKColorSet[string] => {
   }
 };
 
-const TINT_STYLE_KEYS = [
-  "colorTint",
-  "outlineColorTint",
-  "underlineColorTint",
-  "breaklineColorTint",
-] as const;
-
-const canonicalizeTintFields = (target: unknown): void => {
-  if (!target || typeof target !== "object") return;
-  const rec = target as Record<string, unknown>;
-  for (const k of TINT_STYLE_KEYS) {
-    if (rec[k] !== undefined) {
-      const clamped = clampTintPercent(rec[k] as number);
-      rec[k] = Object.is(clamped, -0) ? 0 : clamped;
-    }
-  }
-};
-
 const canonicalizeSyncStyle = <T extends NamedStyleDefinition>(style: T): T => {
   const cloned = clone(style);
-  canonicalizeTintFields(cloned.textStyle);
-  canonicalizeTintFields(cloned.paragraphStyle?.listStyle?.markerStyle);
+  const nextTextStyle = cleanStyleColorDefaults(cloned.textStyle, { stripDefaultTint: false });
+  const nextParagraphStyle = cleanParagraphStyleColorDefaults(cloned.paragraphStyle, {
+    stripDefaultTint: false,
+  });
+  if (nextTextStyle !== cloned.textStyle) {
+    if (nextTextStyle === undefined) delete (cloned as Partial<NamedStyleDefinition>).textStyle;
+    else cloned.textStyle = nextTextStyle;
+  }
+  if (nextParagraphStyle !== cloned.paragraphStyle) {
+    if (nextParagraphStyle === undefined) {
+      delete (cloned as Partial<NamedStyleDefinition>).paragraphStyle;
+    } else {
+      cloned.paragraphStyle = nextParagraphStyle;
+    }
+  }
   return cloned;
 };
 
@@ -884,12 +882,13 @@ const planMasters = (
       sm.basedOnMasterId !== undefined
         ? sourceIdToTargetId.get(sm.basedOnMasterId)
         : undefined;
-    const incoming: MasterPageData = {
+    const rawIncoming: MasterPageData = {
       ...clone(sm),
       id: targetId,
       ...(remappedBasedOn !== undefined && { basedOnMasterId: remappedBasedOn }),
     };
-    if (remappedBasedOn === undefined) delete (incoming as Partial<MasterPageData>).basedOnMasterId;
+    if (remappedBasedOn === undefined) delete (rawIncoming as Partial<MasterPageData>).basedOnMasterId;
+    const incoming = cleanMasterColorDefaults(rawIncoming);
 
     const idx = matchedTargetIndexBySourceId.get(sm.id);
     if (idx === undefined) {
@@ -972,13 +971,14 @@ const planOptionsObject = <T extends object>(
 ): BookSyncPlanOutcome<T> => {
   if (!enabled || source === undefined) return { events: [], next: target };
   const key = category;
+  const incoming = cleanNoteOptionsColorDefaults(clone(source));
   if (target === undefined) {
-    return { events: [{ category, kind: "added", key }], next: clone(source) };
+    return { events: [{ category, kind: "added", key }], next: incoming };
   }
-  if (areStructuredValuesEqual(target, source)) {
+  if (areStructuredValuesEqual(target, incoming)) {
     return { events: [{ category, kind: "unchanged", key }], next: target };
   }
-  return { events: [{ category, kind: "updated", key }], next: clone(source) };
+  return { events: [{ category, kind: "updated", key }], next: incoming };
 };
 
 const remapInkManagerByNfcMap = (

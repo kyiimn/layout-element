@@ -551,7 +551,7 @@ const STYLE_OVERPRINT_FIELDS = [
  * // → { colorOverprint: false } (루트 레이어 기본 Tint만 제거)
  * ```
  */
-const cleanStyleColorDefaults = <T extends object>(
+export const cleanStyleColorDefaults = <T extends object>(
   style: T | undefined,
   options?: { stripDefaultTint?: boolean },
 ): T | undefined => {
@@ -595,13 +595,14 @@ const cleanStyleColorDefaults = <T extends object>(
  * @returns 정리된 배열 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const cleanParagraphStyleColorDefaults = (
+export const cleanParagraphStyleColorDefaults = (
   ps: ParagraphStyle | undefined,
+  options?: { stripDefaultTint?: boolean },
 ): ParagraphStyle | undefined => {
   if (!ps || typeof ps !== "object") return ps;
   const listStyle = ps.listStyle;
   if (!listStyle || typeof listStyle !== "object" || !listStyle.markerStyle) return ps;
-  const nextMarkerStyle = cleanStyleColorDefaults(listStyle.markerStyle) as Partial<TextStyle> | undefined;
+  const nextMarkerStyle = cleanStyleColorDefaults(listStyle.markerStyle, options) as Partial<TextStyle> | undefined;
   if (nextMarkerStyle === listStyle.markerStyle) return ps;
   return {
     ...ps,
@@ -984,7 +985,7 @@ const cleanNoteItemColorDefaults = (note: NoteItemData): NoteItemData => {
  * @returns 정리된 옵션 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T): T => {
+export const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T): T => {
   if (!options || typeof options !== "object") return options;
   const record = options as Record<string, unknown>;
   let changed = false;
@@ -1007,6 +1008,45 @@ const cleanNoteOptionsColorDefaults = <T extends object | undefined>(options: T)
     changed = true;
   }
   return changed ? (out as T) : options;
+};
+
+/**
+ * 마스터 페이지의 스타일/페이지 기본값 색상 필드를 정리한다.
+ *
+ * `stripDefaultTint`는 최상위 루트 `DocumentData.textStyle` 전용이므로
+ * 마스터 자체 `textStyle`·`paragraphStyle`은 명시적 `tint: 100` 오버라이드를 보존한다.
+ *
+ * @param master - 마스터 페이지 데이터
+ * @returns 정리된 마스터 페이지 데이터 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+export const cleanMasterColorDefaults = (master: MasterPageData): MasterPageData => {
+  if (!master || typeof master !== "object") return master;
+  // WU-P58-02 (B-03): stripDefaultTint는 최상위 루트 DocumentData.textStyle 전용 (WU-SC02-P02).
+  // master.textStyle은 문서 루트 아래 레이어이므로 명시적 tint: 100 오버라이드를 보존한다.
+  const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle);
+  const rawMasterParagraphStyle = (master as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
+  const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
+  const nextPages = Array.isArray(master.pages)
+    ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
+    : master.pages;
+  const pagesChanged =
+    Array.isArray(nextPages) &&
+    Array.isArray(master.pages) &&
+    nextPages.some((p, i) => p !== master.pages[i]);
+  const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
+  const paragraphStyleChanged = cleanedMasterParagraphStyle !== rawMasterParagraphStyle;
+  if (!pagesChanged && !textStyleChanged && !paragraphStyleChanged) return master;
+  return {
+    ...master,
+    ...(textStyleChanged && cleanedMasterTextStyle !== undefined
+      ? { textStyle: cleanedMasterTextStyle }
+      : {}),
+    ...(paragraphStyleChanged && cleanedMasterParagraphStyle !== undefined
+      ? { paragraphStyle: cleanedMasterParagraphStyle }
+      : {}),
+    ...(pagesChanged ? { pages: nextPages } : {}),
+  } as MasterPageData;
 };
 
 /**
@@ -1089,33 +1129,9 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   if (Array.isArray(base.masters)) {
     let changed = false;
     const nextMasters = base.masters.map((master) => {
-      if (!master || typeof master !== "object") return master;
-      // WU-P58-02 (B-03): stripDefaultTint는 최상위 루트 DocumentData.textStyle 전용 (WU-SC02-P02).
-      // master.textStyle은 문서 루트 아래 레이어이므로 명시적 tint: 100 오버라이드를 보존한다.
-      const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle);
-      const rawMasterParagraphStyle = (master as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
-      const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
-      const nextPages = Array.isArray(master.pages)
-        ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
-        : master.pages;
-      const pagesChanged =
-        Array.isArray(nextPages) &&
-        Array.isArray(master.pages) &&
-        nextPages.some((p, i) => p !== master.pages[i]);
-      const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
-      const paragraphStyleChanged = cleanedMasterParagraphStyle !== rawMasterParagraphStyle;
-      if (!pagesChanged && !textStyleChanged && !paragraphStyleChanged) return master;
-      changed = true;
-      return {
-        ...master,
-        ...(textStyleChanged && cleanedMasterTextStyle !== undefined
-          ? { textStyle: cleanedMasterTextStyle }
-          : {}),
-        ...(paragraphStyleChanged && cleanedMasterParagraphStyle !== undefined
-          ? { paragraphStyle: cleanedMasterParagraphStyle }
-          : {}),
-        ...(pagesChanged ? { pages: nextPages } : {}),
-      } as MasterPageData;
+      const cleaned = cleanMasterColorDefaults(master);
+      if (cleaned !== master) changed = true;
+      return cleaned;
     });
     if (changed) base.masters = nextMasters;
   }
@@ -1472,10 +1488,13 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       });
     }
     if (isPlainObjectRecord(raw.inkManager) && isPlainObjectRecord(raw.inkManager.inks)) {
-      const remappedInks: Record<string, unknown> = {};
+      const remappedInks: Record<string, unknown> = Object.create(null);
       const nonSurviving: Array<[string, string, unknown]> = [];
       for (const [inkKey, inkVal] of Object.entries(raw.inkManager.inks)) {
         const mappedKey = remapName(inkKey);
+        if (FORBIDDEN_INK_KEYS.has(inkKey) || FORBIDDEN_INK_KEYS.has(mappedKey)) {
+          continue;
+        }
         const mappedVal =
           isPlainObjectRecord(inkVal) && typeof inkVal.aliasTo === "string"
             ? { ...inkVal, aliasTo: remapName(inkVal.aliasTo) }

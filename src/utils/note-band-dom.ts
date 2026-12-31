@@ -1,8 +1,13 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
-import { SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
+import {
+  isTextFillOverprintActive,
+  isVisibleColorOverprint,
+  resolveCssColorName,
+  resolveOptionalCssColor,
+} from "@/utils";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
 
 const GLYPH_WIDTH_RATIO_SCALE = 0.88;
@@ -196,12 +201,13 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             "outline",
             fallbackInheritStyle,
           );
-          if (outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-            const outlineCssColor = resolveCssColorName(outlinePaint.name, outlinePaint.tint);
-            if (outlineCssColor !== "transparent") {
+          if (outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE) {
+            const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+            const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
+            if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {
               span.style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
               outlineOverprint = isTextFillOverprintActive(
-                outlinePaint.name,
+                outlineKey,
                 outlinePaint.overprint,
                 outlineCssColor,
                 outlinePaint.tint,

@@ -65,6 +65,11 @@ import { TableCellEngine } from "./table-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
+import { updateMasterPage } from "./master-ops";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
@@ -3432,6 +3437,274 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const b = build({ [upper]: { solidity: 0.9 }, [lower]: { solidity: 0.2 } });
       expect(a.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
       expect(b.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
+    });
+
+    it("P60-M-A (T2-01): updateMasterPage preserves textStyle/paragraphStyle and omits keys when absent", () => {
+      const baseMaster = {
+        id: "m1",
+        prefix: "A",
+        name: "Master A",
+        pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right" as const, children: [], guides: [] }],
+      } as unknown as NonNullable<DocumentData["masters"]>[number];
+      const docWithStyles = makeMinimalDoc({
+        masters: [
+          {
+            ...baseMaster,
+            textStyle: { color: "SpotA", colorTint: 40 },
+            paragraphStyle: { listStyle: { markerStyle: { color: "SpotA", colorTint: 60 } } },
+          } as never,
+        ],
+      });
+      const updatedWith = updateMasterPage(docWithStyles, "m1", { name: "Renamed", prefix: "B" });
+      const mWith = updatedWith.masters?.[0] as Record<string, unknown>;
+      expect(mWith.name).toBe("Renamed");
+      expect(mWith.prefix).toBe("B");
+      expect(mWith.textStyle).toEqual({ color: "SpotA", colorTint: 40 });
+      expect(mWith.paragraphStyle).toEqual({
+        listStyle: { markerStyle: { color: "SpotA", colorTint: 60 } },
+      });
+
+      const docWithoutStyles = makeMinimalDoc({ masters: [baseMaster] });
+      const updatedWithout = updateMasterPage(docWithoutStyles, "m1", { name: "Renamed" });
+      const mWithout = updatedWithout.masters?.[0] as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(mWithout, "textStyle")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mWithout, "paragraphStyle")).toBe(false);
+    });
+
+    it("P60-M-B (T2-02): book-sync styles SSOT matches cleanStyleColorDefaults and reaches 0 drift", () => {
+      const source = makeMinimalDoc({
+        id: "src-p60b",
+        styles: [
+          {
+            id: "ps-1",
+            name: "Body",
+            type: "paragraph",
+            textStyle: {
+              color: "SpotA",
+              colorTint: null as unknown as number,
+              outlineColorTint: 100,
+              underlineColorTint: -5,
+              breaklineColorTint: 150,
+              colorOverprint: "true" as unknown as boolean,
+              outlineColorOverprint: false,
+            },
+            paragraphStyle: {
+              listStyle: {
+                type: "bullet",
+                markerStyle: {
+                  color: "SpotA",
+                  colorTint: null as unknown as number,
+                  outlineColorTint: 100,
+                  underlineColorTint: -5,
+                  breaklineColorTint: 150,
+                  colorOverprint: 123 as unknown as boolean,
+                  outlineColorOverprint: false,
+                },
+              },
+            },
+          } as never,
+        ],
+      });
+      const target = makeMinimalDoc({ id: "tgt-p60b" });
+      const { document: synced } = synchronizeBookDocument(source, target, {
+        colors: false,
+        paragraphStyles: true,
+      });
+      const ps = synced.styles?.[0];
+      expect(ps?.textStyle).not.toHaveProperty("colorTint");
+      expect(ps?.textStyle?.outlineColorTint).toBe(100);
+      expect(ps?.textStyle?.underlineColorTint).toBe(0);
+      expect(ps?.textStyle?.breaklineColorTint).toBe(100);
+      expect(ps?.textStyle).not.toHaveProperty("colorOverprint");
+      expect(ps?.textStyle?.outlineColorOverprint).toBe(false);
+
+      const ms = ps?.paragraphStyle?.listStyle?.markerStyle;
+      expect(ms).not.toHaveProperty("colorTint");
+      expect(ms?.outlineColorTint).toBe(100);
+      expect(ms?.underlineColorTint).toBe(0);
+      expect(ms?.breaklineColorTint).toBe(100);
+      expect(ms).not.toHaveProperty("colorOverprint");
+      expect(ms?.outlineColorOverprint).toBe(false);
+
+      const normalized = normalizeDocumentData(synced);
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p60b",
+          name: "b-p60b",
+          styleSourceDocumentId: "src-p60b",
+          documents: [
+            { id: "src-p60b", name: "s", path: "s" },
+            { id: "tgt-p60b", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p60b", source],
+          ["tgt-p60b", normalized],
+        ]),
+        { colors: false, paragraphStyles: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P60-M-C (T2-03): book-sync masters and footnote/endnote options canonicalize tint/overprint to 0 drift", () => {
+      const source = makeMinimalDoc({
+        id: "src-p60c",
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: "SpotA", colorTint: null as unknown as number, colorOverprint: "bad" as unknown as boolean },
+            pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+          } as never,
+        ],
+        footnoteOptions: {
+          rule: { color: "SpotA", tint: 100, overprint: false },
+          ruleAbove: { color: "SpotA", tint: 150, overprint: "yes" as unknown as boolean },
+          continuationRuleAbove: { color: "SpotA", tint: Number.NaN, overprint: false },
+        } as never,
+        endnoteOptions: {
+          rule: { color: "SpotA", tint: null as unknown as number, overprint: false },
+        } as never,
+      });
+      const target = makeMinimalDoc({ id: "tgt-p60c" });
+      const { document: synced } = synchronizeBookDocument(source, target, {
+        colors: false,
+        masters: true,
+        footnoteOptions: true,
+        endnoteOptions: true,
+      });
+      const fnOpts = synced.footnoteOptions as unknown as Record<string, Record<string, unknown>>;
+      expect(fnOpts.rule).not.toHaveProperty("tint");
+      expect(fnOpts.rule.overprint).toBe(false);
+      expect(fnOpts.ruleAbove).not.toHaveProperty("tint");
+      expect(fnOpts.ruleAbove).not.toHaveProperty("overprint");
+      expect(fnOpts.continuationRuleAbove.tint).toBe(0);
+      expect(fnOpts.continuationRuleAbove.overprint).toBe(false);
+
+      const enOpts = synced.endnoteOptions as unknown as Record<string, Record<string, unknown>>;
+      expect(enOpts.rule).not.toHaveProperty("tint");
+      expect(enOpts.rule.overprint).toBe(false);
+
+      const normalized = normalizeDocumentData(synced);
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p60c",
+          name: "b-p60c",
+          styleSourceDocumentId: "src-p60c",
+          documents: [
+            { id: "src-p60c", name: "s", path: "s" },
+            { id: "tgt-p60c", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p60c", source],
+          ["tgt-p60c", normalized],
+        ]),
+        { colors: false, masters: true, footnoteOptions: true, endnoteOptions: true },
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P60-M-G (T1-05): breakInkAliasCycles prefers NFC key regardless of input key order", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const upper = "CAF\u00c9"; // not an own key -> forces plateToKey lookup
+      // If plateToKey picks NFC (Caf\u00e9) -> follows nfc.aliasTo -> Other (cycle detected & deleted on nfc).
+      // If plateToKey picked NFD (Cafe\u0301) -> follows nfd.aliasTo -> DeadEnd (no cycle on nfc, nfc.aliasTo kept!).
+      const inksNfdFirst = {
+        Other: { aliasTo: upper },
+        [nfd]: { aliasTo: "DeadEnd" },
+        [nfc]: { aliasTo: "Other" },
+      };
+      const inksNfcFirst = {
+        Other: { aliasTo: upper },
+        [nfc]: { aliasTo: "Other" },
+        [nfd]: { aliasTo: "DeadEnd" },
+      };
+      breakInkAliasCycles(inksNfdFirst);
+      breakInkAliasCycles(inksNfcFirst);
+      expect(inksNfdFirst).toEqual(inksNfcFirst);
+      expect(inksNfdFirst[nfc]?.aliasTo).toBeUndefined();
+      expect(inksNfdFirst[nfd]?.aliasTo).toBe("DeadEnd");
+      expect(inksNfdFirst.Other?.aliasTo).toBe(upper);
+    });
+
+    it("P60-M-H (T2-04): normalizeDocumentData guards remappedInks against __proto__ pollution", () => {
+      const rawInks = JSON.parse('{"__proto__":{"aliasTo":"SpotA"},"SpotB":{"aliasTo":"SpotA"}}') as Record<
+        string,
+        { aliasTo: string }
+      >;
+      const normalized = normalizeDocumentData(
+        makeMinimalDoc({
+          colors: {
+            ...createDefaultSystemSwatches(),
+            SpotA: makeSpot("SpotA"),
+            "  SpotA  ": makeSpot("SpotA"),
+            SpotB: makeSpot("SpotB"),
+          },
+          inkManager: { inks: rawInks },
+        }),
+      );
+      expect(({} as Record<string, unknown>).aliasTo).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(normalized.inkManager?.inks ?? {}, "__proto__")).toBe(false);
+      expect(normalized.inkManager?.inks?.SpotB).toEqual({ aliasTo: "SpotA" });
+    });
+
+    it("P60-M-I (T3-01): verify-engine-dom-free catches DOM refs after regex literals without division false positives", async () => {
+      const { readFileSync } = await import("node:fs");
+      const scriptSource = readFileSync(
+        join(process.cwd(), "scripts", "verify-engine-dom-free.mjs"),
+        "utf8",
+      );
+      const runCheck = (dir: string): { ok: boolean; output: string } => {
+        const scriptsDir = join(dir, "scripts");
+        execFileSync("mkdir", ["-p", scriptsDir]);
+        const copiedScript = join(scriptsDir, "verify-engine-dom-free.mjs");
+        writeFileSync(copiedScript, scriptSource, "utf8");
+        try {
+          const out = execFileSync(process.execPath, [copiedScript], {
+            cwd: dir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          return { ok: true, output: out };
+        } catch (err) {
+          const e = err as { stdout?: string; stderr?: string };
+          return { ok: false, output: `${e.stdout ?? ""}${e.stderr ?? ""}` };
+        }
+      };
+
+      const badSnippets = [
+        "const r = /'/; document.body;",
+        'const r = /"/; window.x;',
+        "const r = /`/; document.x;",
+        `const r = /['"]/g; document.x;`,
+        `const r = /[/"']/; document.x;`,
+      ];
+      for (const code of badSnippets) {
+        const tmp = mkdtempSync(join(tmpdir(), "dom-free-p60-bad-"));
+        try {
+          const engDir = join(tmp, "src", "engine");
+          execFileSync("mkdir", ["-p", engDir]);
+          writeFileSync(join(engDir, "probe.ts"), `${code}\n`, "utf8");
+          const res = runCheck(tmp);
+          expect(res.ok, `Expected violation for: ${code}`).toBe(false);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+
+      const tmpOk = mkdtempSync(join(tmpdir(), "dom-free-p60-ok-"));
+      try {
+        const engDir = join(tmpOk, "src", "engine");
+        execFileSync("mkdir", ["-p", engDir]);
+        writeFileSync(join(engDir, "ok.ts"), "export const v = (a: number, b: number) => a / b + b / a;\n", "utf8");
+        const res = runCheck(tmpOk);
+        expect(res.ok, res.output).toBe(true);
+      } finally {
+        rmSync(tmpOk, { recursive: true, force: true });
+      }
     });
   });
 });

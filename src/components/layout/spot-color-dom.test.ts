@@ -1825,4 +1825,159 @@ describe("spot color DOM component regressions", () => {
     expect(fnSpan?.style.webkitTextStroke ?? "").toBe("");
     expect(fnSpan?.hasAttribute("data-overprint")).toBe(false);
   });
+
+  it("P60-M-D (T3-03) & P60-M-J (T3-02): uninitialized ColorRegistry degrades safely in column, text-edit-controller, and note-band-dom", async () => {
+    // Force uninitialized registry state via spy (ColorRegistry.ready is a getter)
+    const cssSpy = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor").mockImplementation(() => {
+      throw new Error("color map is not ready");
+    });
+    const specSpy = vi.spyOn(ColorRegistry.getInstance(), "getPrintColorSpec").mockImplementation(() => {
+      throw new Error("color map is not ready");
+    });
+    try {
+      // P60-M-D: column.element.ts _applyInlineOverrides outline path
+      const { LayoutColumnElement } = await import("./column.element");
+      const charEl = document.createElement("span");
+      const fakeCol = {
+        model: { fontSize: 10, effectiveTextStyle: { fontSize: 10, outline: 0.1 }, declaredTextStyle: { fontSize: 10 }, inheritStyle: {} },
+      };
+      expect(() => {
+        (LayoutColumnElement.prototype as unknown as {
+          _applyInlineOverrides: (el: HTMLSpanElement, style: TextInlineStyle) => void;
+        })._applyInlineOverrides.call(fakeCol, charEl, {
+          outline: 0.1,
+          outlineColor: "MySpotColor",
+          outlineColorOverprint: true,
+        });
+      }).not.toThrow();
+      expect(charEl.style.webkitTextStroke).toBe("");
+      expect(charEl.hasAttribute("data-overprint")).toBe(false);
+
+      // P60-M-J: text-edit-controller.ts _applyOptimisticInlineOverrides
+      const tecSpan = document.createElement("span");
+      const fakeTec = {
+        _textFrame: { model: { fontSize: 10, effectiveTextStyle: { fontSize: 10 }, declaredTextStyle: { fontSize: 10 }, inheritStyle: {} } },
+      };
+      (TextEditController.prototype as unknown as {
+        _applyOptimisticInlineOverrides: (
+          this: typeof fakeTec,
+          span: HTMLSpanElement,
+          inlineStyle: TextInlineStyle | undefined,
+          model: typeof fakeTec._textFrame.model,
+        ) => void;
+      })._applyOptimisticInlineOverrides.call(
+        fakeTec,
+        tecSpan,
+        { outline: 0.1, outlineColor: "MySpotColor", outlineColorOverprint: true },
+        fakeTec._textFrame.model,
+      );
+      expect(tecSpan.style.webkitTextStroke).not.toContain("MySpotColor");
+      expect(tecSpan.hasAttribute("data-overprint")).toBe(false);
+
+      // P60-M-J: note-band-dom.ts renderFootnoteAreasToDom
+      const fnHost = document.createElement("div");
+      renderFootnoteAreasToDom({
+        host: fnHost,
+        datasetAttr: "footnoteArea",
+        areas: [
+          {
+            colLeftMm: 0,
+            colWidthMm: 50,
+            rule: null,
+            blocks: [
+              {
+                footnoteId: "fn-p60j",
+                yMm: 0,
+                heightMm: 10,
+                decos: [],
+                glyphs: [
+                  {
+                    char: "A",
+                    xMm: 0,
+                    yMm: 0,
+                    widthMm: 5,
+                    fontSizeMm: 10,
+                    lineMaxFontSizeMm: 10,
+                    inlineStyle: { outline: 0.1, outlineColor: "MySpotColor", outlineColorOverprint: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ] as never,
+        fnEffText: { fontSize: 10 },
+      });
+      const fnSpan = fnHost.querySelector<HTMLSpanElement>("span");
+      expect(fnSpan?.style.webkitTextStroke ?? "").not.toContain("MySpotColor");
+      expect(fnSpan?.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      cssSpy.mockRestore();
+      specSpy.mockRestore();
+      ColorRegistry.getInstance().init(colorSet);
+    }
+  });
+
+  it("P60-M-E (T1-03) & P60-M-F (T1-04): optional inkManager overprint context and default tint=0 parity", () => {
+    const zeroSpot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 0, y: 0, k: 0 },
+      spotName: "ZeroSpot",
+    };
+    ColorRegistry.getInstance().init({ ...colorSet, ZeroSpot: zeroSpot });
+
+    // P60-M-E: opt-in inkManager convertToProcess -> (0,0,0,0) process disables overprint
+    const inkManager = { inks: { ZeroSpot: { convertToProcess: true } } };
+    expect(isVisibleColorOverprint("ZeroSpot", true, "#ffffff", 100)).toBe(true);
+    expect(
+      isVisibleColorOverprint("ZeroSpot", true, "#ffffff", 100, { inkManager, applyInkManagerOverrides: true }),
+    ).toBe(false);
+    expect(isTextFillOverprintActive("ZeroSpot", true, "#ffffff", 100)).toBe(true);
+    expect(
+      isTextFillOverprintActive("ZeroSpot", true, "#ffffff", 100, { inkManager, applyInkManagerOverrides: true }),
+    ).toBe(false);
+
+    // P60-M-F: "default" with tint=0 disables overprint; tint=50 / undefined keeps existing contract
+    expect(isVisibleColorOverprint("default", true, "#000000", 0)).toBe(false);
+    expect(isTextFillOverprintActive("default", true, "#000000", 0)).toBe(false);
+    expect(isVisibleColorOverprint("default", true, "#000000", 50)).toBe(true);
+    expect(isVisibleColorOverprint("default", true, "#000000", undefined)).toBe(true);
+    expect(isTextFillOverprintActive("default", true, "#000000", 50)).toBe(true);
+    expect(isTextFillOverprintActive("default", true, "#000000", undefined)).toBe(true);
+  });
+
+  it("P60-M-K (T3-04): disconnected td background setters and image colorizeOverprint sync data-overprint", () => {
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      CyanProc: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
+    });
+
+    const td = document.createElement("x-layout-td") as LayoutTableCellElement;
+    expect(td.isConnected).toBe(false);
+    td.backgroundColor = "CyanProc";
+    td.backgroundOverprint = true;
+    td.backgroundTint = 50;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+    td.backgroundTint = 0;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+    td.backgroundTint = 50;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+    td.backgroundOverprint = false;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+    td.backgroundOverprint = true;
+    td.backgroundColor = "[Paper]";
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    expect(img.isConnected).toBe(false);
+    img.colorizeColor = "CyanProc";
+    img.colorizeTint = 50;
+    img.colorizeOverprint = true;
+    expect(img.getAttribute("data-overprint")).toBe("true");
+    img.colorizeOverprint = false;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+    img.colorizeOverprint = true;
+    expect(img.getAttribute("data-overprint")).toBe("true");
+  });
 });

@@ -5,7 +5,14 @@ import {
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
+  type InkManagerConfig,
+  type PrintColorSpecOptions,
 } from "@/types";
+
+export type DomOverprintOptions = {
+  inkManager?: InkManagerConfig;
+  applyInkManagerOverrides?: boolean;
+};
 
 const normalizeLookupColorName = (raw: string): string => {
   const trimmed = raw.trim();
@@ -26,19 +33,32 @@ const normalizeLookupColorName = (raw: string): string => {
  * (`Tint([Paper])`, 커스텀 `systemRole: 'paper' | 'none'`, `BrokenMixed` 등)는
  * 인쇄 스펙(`getPrintColorSpec`)에서 오버프린트가 제거되므로 DOM `data-overprint`도 차단한다.
  */
-const isNonOverprintableSwatch = (lookupName: string, tint?: number): boolean => {
+const isNonOverprintableSwatch = (
+  lookupName: string,
+  tint?: number,
+  options?: DomOverprintOptions,
+): boolean => {
   if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
     return true;
   }
   if (lookupName === "default") {
-    return false;
+    return tint !== undefined && clampTintPercent(tint) === 0;
   }
   const effectiveLookup = lookupName === "" ? SYSTEM_SWATCH_BLACK : lookupName;
   try {
-    const spec = ColorRegistry.getInstance().getPrintColorSpec(
-      effectiveLookup,
-      tint !== undefined ? { tint } : undefined,
-    );
+    const specOptions: PrintColorSpecOptions | undefined =
+      tint !== undefined ||
+      options?.applyInkManagerOverrides !== undefined ||
+      options?.inkManager !== undefined
+        ? {
+            ...(tint !== undefined ? { tint } : {}),
+            ...(options?.inkManager !== undefined ? { inkManager: options.inkManager } : {}),
+            ...(options?.applyInkManagerOverrides !== undefined
+              ? { applyInkManagerOverrides: options.applyInkManagerOverrides }
+              : {}),
+          }
+        : undefined;
+    const spec = ColorRegistry.getInstance().getPrintColorSpec(effectiveLookup, specOptions);
     if (spec.kind === "none" || spec.kind === "paper") return true;
     // WU-P58-05 (A-05) + WU-P59-02 (T1-01/T3-01):
     // CMYK (0,0,0,0) 프로세스 흰색 또는 tint 0%(NaN 포함)로 무잉크화된 프로세스/[Black]은
@@ -70,11 +90,12 @@ export const isVisibleColorOverprint = (
   overprint: boolean | undefined,
   resolvedCssColor?: string,
   tint?: number,
+  options?: DomOverprintOptions,
 ): boolean => {
   if (overprint !== true || typeof colorName !== "string") return false;
   const lookup = normalizeLookupColorName(colorName);
   if (lookup === "" || resolvedCssColor === "transparent") return false;
-  if (isNonOverprintableSwatch(lookup, tint)) return false;
+  if (isNonOverprintableSwatch(lookup, tint, options)) return false;
   return true;
 };
 
@@ -86,10 +107,11 @@ export const isTextFillOverprintActive = (
   overprint: boolean | undefined,
   resolvedCssColor?: string,
   tint?: number,
+  options?: DomOverprintOptions,
 ): boolean => {
   if (overprint !== true || resolvedCssColor === "transparent") return false;
   const lookup = typeof colorName === "string" ? normalizeLookupColorName(colorName) : "";
-  if (isNonOverprintableSwatch(lookup, tint)) return false;
+  if (isNonOverprintableSwatch(lookup, tint, options)) return false;
   return true;
 };
 

@@ -1,6 +1,6 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { isTextFillOverprintActive, resolveCssColorName, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
-import { SYSTEM_SWATCH_NONE } from "@/types";
+import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -3395,11 +3395,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fillCss = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveTextFillCssColor(fillPaint.name, fillPaint.tint)
       : undefined;
+    const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
     const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
-      ? resolveCssColorName(outlinePaint.name, outlinePaint.tint)
+      ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
-    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss, outlinePaint.tint);
+    const outlineOverprintActive =
+      outlineEm > 0 &&
+      outlineCss !== undefined &&
+      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {

@@ -248,6 +248,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get backgroundColor(): string | undefined { return this._backgroundColor; }
   set backgroundColor(value: string | undefined) {
     this._backgroundColor = value;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -256,6 +257,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._backgroundTint === next) return;
     this._backgroundTint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -264,6 +266,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._backgroundOverprint === next) return;
     this._backgroundOverprint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
