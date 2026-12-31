@@ -20,6 +20,7 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeReadAliasTo,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
@@ -145,12 +146,7 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     if (plateToKey.get(plate) === key) continue;
     const entry = inks[key];
     if (!isPlainObjectRecord(entry)) continue;
-    let next: unknown;
-    try {
-      next = entry.aliasTo;
-    } catch {
-      continue;
-    }
+    const next = safeReadAliasTo(entry);
     if (typeof next === "string" && next !== "" && normalizeSpotPlateKey(next) === plate) {
       clearAliasToSafe(inks, key, entry);
     }
@@ -205,7 +201,12 @@ export const remapInkOverridesMap = (
     rawValue: unknown,
   ): Record<string, unknown> | undefined => {
     if (!isPlainObjectRecord(rawValue)) return undefined;
-    const entry: Record<string, unknown> = { ...rawValue };
+    let entry: Record<string, unknown>;
+    try {
+      entry = { ...rawValue };
+    } catch {
+      return undefined;
+    }
     if (typeof entry.aliasTo === "string") {
       if (entry.aliasTo.trim() === "") {
         delete entry.aliasTo;

@@ -18,6 +18,7 @@ import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTe
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
+import { normalizePlacedSpotInks } from "./document-normalize";
 
 export type RgbaData = {
   data: Uint8Array;
@@ -720,9 +721,10 @@ export class ImageEngine {
       ...(this._data.colorizeColor !== undefined ? { colorizeColor: this._data.colorizeColor } : {}),
       ...(this._data.colorizeTint !== undefined && this._data.colorizeTint !== 100 ? { colorizeTint: this._data.colorizeTint } : {}),
       ...(typeof this._data.colorizeOverprint === 'boolean' ? { colorizeOverprint: this._data.colorizeOverprint } : {}),
-      ...(this._data.placedSpotInks !== undefined && this._data.placedSpotInks.length > 0
-        ? { placedSpotInks: this._data.placedSpotInks }
-        : {}),
+      ...(() => {
+        const placedSpotInks = normalizePlacedSpotInks(this._data.placedSpotInks);
+        return placedSpotInks !== undefined ? { placedSpotInks } : {};
+      })(),
     };
   }
 
@@ -771,8 +773,9 @@ export class ImageEngine {
         ...(resources?.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
       },
     );
-    const placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
-      ? { placedSpotInks: data.placedSpotInks }
+    const normalizedPlacedSpotInks = normalizePlacedSpotInks(data.placedSpotInks);
+    const placedSpotInks = normalizedPlacedSpotInks !== undefined
+      ? { placedSpotInks: normalizedPlacedSpotInks }
       : {};
 
     // omit-when-zero/undefined: 클리핑 반경/타원 shape가 존재할 때만 키를 방출한다.
@@ -835,6 +838,7 @@ const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
   const fy = normalizeImageFlip(rawFy);
   const rot = normalizeImageRotation(rawRot);
   const colorizeTint = normalizeOptionalTint(rawColorizeTint);
+  const normalizedPlacedSpotInks = normalizePlacedSpotInks(rawPlacedSpotInks);
   return {
     ...rest,
     ...(fx !== undefined ? { flipX: fx } : {}),
@@ -842,8 +846,8 @@ const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
     ...(rot !== undefined ? { rotation: rot } : {}),
     ...(colorizeTint !== undefined ? { colorizeTint } : {}),
     ...(typeof rawColorizeOverprint === "boolean" ? { colorizeOverprint: rawColorizeOverprint } : {}),
-    ...(rawPlacedSpotInks !== undefined && rawPlacedSpotInks.length > 0
-      ? { placedSpotInks: rawPlacedSpotInks }
+    ...(normalizedPlacedSpotInks !== undefined
+      ? { placedSpotInks: normalizedPlacedSpotInks }
       : {}),
   };
 };

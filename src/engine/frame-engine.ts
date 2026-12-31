@@ -31,6 +31,7 @@ import {
 } from "./corner-radius";
 import { normalizeFrameShape } from "./ellipse-geometry";
 import { normalizeOptionalTint } from "./tint";
+import { normalizePlacedSpotInks } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
@@ -2860,7 +2861,10 @@ export class FrameEngine {
         ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
         ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
         ...(typeof imgData.colorizeOverprint === 'boolean' ? { colorizeOverprint: imgData.colorizeOverprint } : {}),
-        ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
+        ...(() => {
+          const placedSpotInks = normalizePlacedSpotInks(imgData.placedSpotInks);
+          return placedSpotInks !== undefined ? { placedSpotInks } : {};
+        })(),
       };
       imgEngine.id = imgData.id;
       imgEngine.zIndex = imgData.zIndex;
@@ -2895,7 +2899,10 @@ export class FrameEngine {
       ...(imgData.colorizeColor !== undefined ? { colorizeColor: imgData.colorizeColor } : {}),
       ...(imgData.colorizeTint !== undefined && imgData.colorizeTint !== 100 ? { colorizeTint: imgData.colorizeTint } : {}),
       ...(typeof imgData.colorizeOverprint === 'boolean' ? { colorizeOverprint: imgData.colorizeOverprint } : {}),
-      ...(imgData.placedSpotInks !== undefined && imgData.placedSpotInks.length > 0 ? { placedSpotInks: imgData.placedSpotInks } : {}),
+      ...(() => {
+        const placedSpotInks = normalizePlacedSpotInks(imgData.placedSpotInks);
+        return placedSpotInks !== undefined ? { placedSpotInks } : {};
+      })(),
     });
     newEngine.id = imgData.id;
     newEngine.zIndex = imgData.zIndex;

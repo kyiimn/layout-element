@@ -33,6 +33,7 @@ import {
   type PageData,
   type PageGuide,
   type ParagraphBlockStyle,
+  type PlacedSpotInkInfo,
   type StoryData,
   type TableCellData,
   type TableData,
@@ -768,6 +769,119 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
  * @returns 정리된 이미지 데이터 (변경 없으면 원본 참조)
  * @throws 없음
  */
+const VALID_PLACED_SPOT_FORMATS: ReadonlySet<string> = new Set([
+  "pdf",
+  "eps",
+  "ai",
+  "psd",
+  "tiff",
+]);
+
+/**
+ * `ImageData.placedSpotInks`를 비배열·희소 배열·null/무효 원소·무효 `spotName`에 대해
+ * 예외 없이 정제하는 단일 SSOT (`@throws 없음`).
+ *
+ * 기존 경량 픽스처(`{ spotName }` 단독)와 하위 호환을 유지하기 위해 `alternate`/`sourceFormat`이
+ * 생략된 엔트리는 유효 `spotName`이면 보존하되, 존재할 때는 형식을 검증한다.
+ */
+export const normalizePlacedSpotInks = (
+  raw: unknown,
+): PlacedSpotInkInfo[] | undefined => {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PlacedSpotInkInfo[] = [];
+  const len = raw.length;
+  for (let i = 0; i < len; i += 1) {
+    if (!(i in raw)) continue;
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainObjectRecord(item)) continue;
+    const spotName = safeReadOwnProp(item, "spotName");
+    if (typeof spotName !== "string" || normalizeSpotColorantName(spotName) === null) {
+      continue;
+    }
+    const cleaned: Record<string, unknown> = { spotName };
+    const alternate = safeReadOwnProp(item, "alternate");
+    if (isPlainObjectRecord(alternate)) {
+      cleaned.alternate = { ...alternate };
+    }
+    const solidity = safeReadOwnProp(item, "solidity");
+    if (typeof solidity === "number" && Number.isFinite(solidity)) {
+      cleaned.solidity = Math.max(0, Math.min(1, solidity));
+    }
+    const sourceFormat = safeReadOwnProp(item, "sourceFormat");
+    if (typeof sourceFormat === "string" && VALID_PLACED_SPOT_FORMATS.has(sourceFormat)) {
+      cleaned.sourceFormat = sourceFormat;
+    }
+    out.push(cleaned as PlacedSpotInkInfo);
+  }
+  return out.length > 0 ? out : undefined;
+};
+
+/**
+ * `ImageData.placedSpotInks`에서 유효한 별색 판 키(`normalizeSpotPlateKey`)를
+ * 예외 없이 수집하는 단일 SSOT (`@throws 없음`).
+ */
+export const collectPlacedSpotPlateKeys = (
+  raw: unknown,
+  out: Set<string>,
+): void => {
+  if (!Array.isArray(raw)) return;
+  const len = raw.length;
+  for (let i = 0; i < len; i += 1) {
+    if (!(i in raw)) continue;
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainObjectRecord(item)) continue;
+    const spotName = safeReadOwnProp(item, "spotName");
+    if (typeof spotName === "string" && normalizeSpotColorantName(spotName) !== null) {
+      out.add(normalizeSpotPlateKey(spotName));
+    }
+  }
+};
+
+const arePlacedSpotInksEqual = (
+  raw: unknown,
+  normalized: readonly PlacedSpotInkInfo[],
+): boolean => {
+  if (!Array.isArray(raw) || raw.length !== normalized.length) return false;
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (!(i in raw)) return false;
+    let a: unknown;
+    try {
+      a = raw[i];
+    } catch {
+      return false;
+    }
+    const b = normalized[i]!;
+    if (!isPlainObjectRecord(a)) return false;
+    if (a.spotName !== b.spotName) return false;
+    if (a.sourceFormat !== b.sourceFormat) return false;
+    if (a.solidity !== b.solidity) return false;
+    if (b.alternate !== undefined) {
+      if (!isPlainObjectRecord(a.alternate)) return false;
+      const aKeys = Object.keys(a.alternate);
+      const bKeys = Object.keys(b.alternate);
+      if (aKeys.length !== bKeys.length) return false;
+      for (const k of bKeys) {
+        if ((a.alternate as Record<string, unknown>)[k] !== (b.alternate as unknown as Record<string, unknown>)[k]) {
+          return false;
+        }
+      }
+    } else if ("alternate" in a && a.alternate !== undefined) {
+      return false;
+    }
+  }
+  return true;
+};
+
 const cleanImageColorDefaults = (image: ImageData): ImageData => {
   const record = image as unknown as Record<string, unknown>;
   let changed = false;
@@ -786,9 +900,15 @@ const cleanImageColorDefaults = (image: ImageData): ImageData => {
     delete out.colorizeOverprint;
     changed = true;
   }
-  if ("placedSpotInks" in out && Array.isArray(out.placedSpotInks) && out.placedSpotInks.length === 0) {
-    delete out.placedSpotInks;
-    changed = true;
+  if ("placedSpotInks" in out) {
+    const normalizedInks = normalizePlacedSpotInks(out.placedSpotInks);
+    if (normalizedInks === undefined) {
+      delete out.placedSpotInks;
+      changed = true;
+    } else if (!arePlacedSpotInksEqual(out.placedSpotInks, normalizedInks)) {
+      out.placedSpotInks = normalizedInks;
+      changed = true;
+    }
   }
   return changed ? (out as unknown as ImageData) : image;
 };

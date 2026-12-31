@@ -5546,4 +5546,164 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(out).toBeDefined();
     });
   });
+
+  describe("Patch 70 — Public Contract Matrix (P70-M-A..F)", () => {
+    it("P70-M-A (T2-01): normalizePlacedSpotInks / collectPlacedSpotPlateKeys / countSwatchReferences / findUnusedSwatches / ImageEngine tolerate malformed inputs", async () => {
+      const { normalizePlacedSpotInks, collectPlacedSpotPlateKeys } = await import("./document-normalize");
+      const { countSwatchReferences, findUnusedSwatches } = await import("./color-references");
+      const { ImageEngine } = await import("./image-engine");
+
+      const validEntry = {
+        spotName: "PANTONE 185 C",
+        alternate: { model: "cmyk" as const, cmyk: { c: 0, m: 255, y: 200, k: 0 } },
+        sourceFormat: "pdf" as const,
+      };
+      const sparseWithNull = new Array<unknown>(3);
+      sparseWithNull[1] = null;
+      sparseWithNull[2] = validEntry;
+      const throwingItem = Object.defineProperty({}, "spotName", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:spotName");
+        },
+      });
+      const badInputs: unknown[] = [
+        123,
+        {},
+        "bad",
+        null,
+        [],
+        [null, undefined, 42, { spotName: "  " }, { spotName: "All" }, { spotName: "Cyan" }, throwingItem],
+      ];
+      for (const bad of badInputs) {
+        expect(() => normalizePlacedSpotInks(bad)).not.toThrow();
+        expect(normalizePlacedSpotInks(bad)).toBeUndefined();
+        const set = new Set<string>();
+        expect(() => collectPlacedSpotPlateKeys(bad, set)).not.toThrow();
+        expect(set.size).toBe(0);
+      }
+
+      const normSparse = normalizePlacedSpotInks(sparseWithNull);
+      expect(normSparse).toHaveLength(1);
+      expect(normSparse?.[0]?.spotName).toBe("PANTONE 185 C");
+
+      const docWithBadPlaced = makeMinimalDoc({
+        id: "p70-placed",
+        colors: {
+          "PANTONE 185 C": { ...makeSpot("PANTONE 185 C"), linkedExternal: true } as never,
+        },
+        pages: [
+          {
+            width: 210,
+            height: 297,
+            columns: 1,
+            gap: 0,
+            children: [
+              {
+                type: "frame",
+                id: "f1",
+                children: { type: "image", id: "i1", url: "a.pdf", width: 10, height: 10, placedSpotInks: "bad" },
+              },
+            ],
+          } as never,
+        ],
+      });
+      expect(() => countSwatchReferences(docWithBadPlaced, "PANTONE 185 C")).not.toThrow();
+      expect(() => findUnusedSwatches(docWithBadPlaced)).not.toThrow();
+
+      const imgEng = ImageEngine.create({
+        url: "a.pdf",
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+        dpi: 300,
+        textWrapOffset: 0,
+        textWrapMode: "none",
+        objectFit: "contain",
+        placedSpotInks: "bad" as never,
+      });
+      expect(imgEng.extractData.placedSpotInks).toBeUndefined();
+    });
+
+    it("P70-M-B (T1-01): breakInkAliasCycles and breakPlateAliasCycles tolerate throwing aliasTo in Pass 1 and Pass 2", async () => {
+      const { breakInkAliasCycles, remapInkOverridesMap } = await import("./ink-alias");
+      const { breakPlateAliasCycles, safeReadAliasTo } = await import("./color-resolver");
+
+      const throwingCanon: Record<string, unknown> = { solidity: 0.5 };
+      Object.defineProperty(throwingCanon, "aliasTo", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:canon-aliasTo");
+        },
+      });
+      expect(safeReadAliasTo(throwingCanon)).toBeUndefined();
+      const map = new Map<string, { aliasTo?: string }>([["spota", throwingCanon as { aliasTo?: string }]]);
+      expect(() => breakPlateAliasCycles(map)).not.toThrow();
+
+      const inks = {
+        SpotA: throwingCanon,
+        SpotB: { aliasTo: "SpotC" },
+        SpotC: { aliasTo: "SpotB" },
+      };
+      expect(() => breakInkAliasCycles(inks as never)).not.toThrow();
+      expect(inks.SpotC.aliasTo).toBeUndefined();
+
+      expect(() =>
+        remapInkOverridesMap({ SpotA: throwingCanon }, (k) => k, { isEntryValid: () => true }),
+      ).not.toThrow();
+    });
+
+    it("P70-M-C (T1-02, T1-04): ColorResolver.getSwatch densifies sparse components and _resolveSpotBaseAndTint snapshots once", async () => {
+      const resolver = new ColorResolver();
+      const sparseComps = new Array<unknown>(2);
+      sparseComps[1] = { type: "spot", name: "SpotA", tint: 50 };
+      let reads = 0;
+      const toctouSwatch: Record<string, unknown> = {
+        kind: "base",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotToctou",
+      };
+      Object.defineProperty(toctouSwatch, "colorType", {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads <= 2 ? "spot" : "process";
+        },
+      });
+      resolver.init({
+        SpotA: makeSpot("SpotA"),
+        SpotToctou: toctouSwatch as never,
+        SparseMix: { kind: "mixed-ink", components: sparseComps } as never,
+        ToctouMix: { kind: "mixed-ink", components: [{ type: "spot", name: "SpotToctou", tint: 50 }] } as never,
+      });
+
+      const sparseSnap = resolver.getSwatch("SparseMix") as { components?: unknown[] } | undefined;
+      expect(Array.isArray(sparseSnap?.components)).toBe(true);
+      expect(0 in sparseSnap!.components! && 1 in sparseSnap!.components!).toBe(true);
+      expect(resolver.getPrintColorSpec("SparseMix")).toEqual({ kind: "none" });
+      expect(() => resolver.getPrintColorSpec("ToctouMix")).not.toThrow();
+    });
+
+    it("P70-M-E (T1-06): resolveLineStyle matches normalizeLineStyle for strokeTint:null and geometry guards NaN", async () => {
+      const {
+        resolveLineStyle,
+        normalizeLineStyle,
+        computeLineDashArray,
+        computeDoubleLineMetrics,
+        computeArrowheadGeometry,
+      } = await import("./line-geometry");
+      expect(resolveLineStyle({ strokeTint: null as never }).strokeTint).toBeUndefined();
+      expect(normalizeLineStyle({ strokeTint: null as never })?.strokeTint).toBeUndefined();
+
+      const dash = computeLineDashArray("dashed", Number.NaN);
+      expect(dash.every(Number.isFinite)).toBe(true);
+      const dbl = computeDoubleLineMetrics(Number.NaN);
+      expect(Number.isFinite(dbl.bandWidth) && Number.isFinite(dbl.offset)).toBe(true);
+      expect(computeArrowheadGeometry("triangle", Number.NaN, Number.NaN, Number.NaN, 0, 1)).toBeNull();
+      const arrow = computeArrowheadGeometry("triangle", Number.NaN, Number.NaN, 10, 5, 1);
+      expect(arrow).not.toBeNull();
+    });
+  });
 });

@@ -9,6 +9,7 @@ import {
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
+  SYSTEM_SWATCH_REGISTRATION,
   type InkManagerConfig,
   type PrintColorSpecOptions,
 } from "@/types";
@@ -128,7 +129,12 @@ export const resolveCssColorName = (name: string, tint?: number): string => {
   try {
     return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
-    if (lookup === "" || lookup === "default" || lookup === SYSTEM_SWATCH_BLACK) {
+    if (
+      lookup === "" ||
+      lookup === "default" ||
+      lookup === SYSTEM_SWATCH_BLACK ||
+      lookup === SYSTEM_SWATCH_REGISTRATION
+    ) {
       return formatBlackFallbackTintHex(tint);
     }
     if (lookup === SYSTEM_SWATCH_PAPER) return "#FFFFFF";

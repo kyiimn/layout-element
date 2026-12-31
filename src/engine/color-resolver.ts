@@ -238,6 +238,18 @@ export const isValidInkManagerKey = (key: string): boolean => {
  * - 맵의 값 객체 `entry.aliasTo`만 in-place 삭제하므로, 불변 입력이 필요한 호출자는
  *   미리 얕은 사본 맵을 구성해 전달해야 한다.
  */
+/**
+ * 객체에서 `aliasTo` 프로퍼티를 getter 예외 없이 안전하게 읽는 단일 SSOT (`@throws 없음`).
+ */
+export function safeReadAliasTo(entry: unknown): unknown {
+  if (!entry || typeof entry !== "object") return undefined;
+  try {
+    return (entry as { aliasTo?: unknown }).aliasTo;
+  } catch {
+    return undefined;
+  }
+}
+
 export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
   overrideByPlate: Map<string, T>,
   onDeleteAlias?: (plate: string, entry: T) => void,
@@ -248,7 +260,7 @@ export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
     while (true) {
       const entry = overrideByPlate.get(currentPlate);
       if (!entry) break;
-      const next = entry.aliasTo;
+      const next = safeReadAliasTo(entry);
       if (typeof next !== "string" || next === "" || isForbiddenSwatchKey(next)) break;
       if (normalizeSpotColorantName(next) === null) break;
       const nextPlate = normalizeSpotPlateKey(next);
@@ -490,6 +502,22 @@ export const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColo
  * Process·시스템 스와치·예약 색상명(`All`/`None`/프로세스 원판명)·빈/공백 이름은
  * 모두 거부한다.
  */
+/**
+ * 정규화된 스와치가 비시스템 사용자 정의 Base 별색이며 유효한 색판명을 갖는지 판정하는 SSOT.
+ */
+export const isNormalizedCustomSpotBase = (
+  entry: NormalizedColorSwatch | undefined,
+  keyName: string,
+): entry is BaseColorSwatch => {
+  if (!entry || entry.kind !== "base") return false;
+  const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, keyName);
+  return (
+    entry.colorType === "spot" &&
+    entry.systemRole === undefined &&
+    normalizeSpotColorantName(effectiveSpotName) !== null
+  );
+};
+
 export const isValidMixedInkSpotComponent = (
   colors: CMYKColorSet | undefined,
   componentName: string,
@@ -508,13 +536,7 @@ export const isValidMixedInkSpotComponent = (
   const raw = colors[componentName];
   if (raw === undefined || raw === null || typeof raw !== "object") return false;
   const entry = tryNormalizeSwatchEntry(raw);
-  if (!entry || entry.kind !== "base") return false;
-  const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, componentName);
-  return (
-    entry.colorType === "spot" &&
-    entry.systemRole === undefined &&
-    normalizeSpotColorantName(effectiveSpotName) !== null
-  );
+  return isNormalizedCustomSpotBase(entry, componentName);
 };
 
 /**
@@ -1100,7 +1122,10 @@ export class ColorResolver {
    * @returns 정규화 스와치 또는 undefined
    * @throws 없음
    */
-  private _snapshotNormalizedSwatch(entry: NormalizedColorSwatch): NormalizedColorSwatch {
+  private _snapshotNormalizedSwatch(
+    entry: NormalizedColorSwatch,
+    densifySparseArrays = false,
+  ): NormalizedColorSwatch {
     if (entry.kind === "base") {
       const snap: Record<string, unknown> = {};
       for (const key of Object.keys(entry)) {
@@ -1127,9 +1152,20 @@ export class ColorResolver {
       if (FORBIDDEN_SWATCH_KEYS.has(key)) continue;
       const val = (entry as unknown as Record<string, unknown>)[key];
       if (key === "components") {
-        snap[key] = Array.isArray(val)
-          ? val.map((comp) => (isPlainObjectRecord(comp) ? { ...comp } : comp))
-          : val;
+        if (Array.isArray(val)) {
+          if (densifySparseArrays) {
+            const dense = new Array<unknown>(val.length);
+            for (let i = 0; i < val.length; i += 1) {
+              const comp = i in val ? val[i] : undefined;
+              dense[i] = isPlainObjectRecord(comp) ? { ...comp } : comp;
+            }
+            snap[key] = dense;
+          } else {
+            snap[key] = val.map((comp) => (isPlainObjectRecord(comp) ? { ...comp } : comp));
+          }
+        } else {
+          snap[key] = val;
+        }
       } else {
         snap[key] = val;
       }
@@ -1931,18 +1967,20 @@ export class ColorResolver {
   private _resolveSpotBaseAndTint(
     name: string,
   ): { base: BaseColorSwatch; baseName: string; tintFactor: number } | undefined {
-    if (!isValidMixedInkSpotComponent(this._colorSet, name)) return undefined;
-    const entry = this._resolveEntry(name);
-    if (!entry || entry.kind !== "base") return undefined;
-    const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, name);
     if (
-      entry.colorType !== "spot" ||
-      entry.systemRole !== undefined ||
-      effectiveSpotName === undefined ||
-      isReservedSpotColorantName(effectiveSpotName)
+      !this._colorSet ||
+      typeof name !== "string" ||
+      name.trim().length === 0 ||
+      name !== name.trim() ||
+      isForbiddenSwatchKey(name) ||
+      SYSTEM_SWATCH_NAMES.has(name) ||
+      !Object.prototype.hasOwnProperty.call(this._colorSet, name)
     ) {
       return undefined;
     }
+    // TOCTOU 방지: _resolveEntry(내부 tryNormalizeSwatchEntry)를 단 1회만 호출한다.
+    const entry = this._resolveEntry(name);
+    if (!isNormalizedCustomSpotBase(entry, name)) return undefined;
     return { base: entry, baseName: name, tintFactor: 1 };
   }
 
@@ -2160,7 +2198,7 @@ export class ColorResolver {
     const key = this._canonicalizeLookupName(name);
     const entry = this._resolveEntry(key);
     if (entry === undefined) return undefined;
-    return this._snapshotNormalizedSwatch(entry);
+    return this._snapshotNormalizedSwatch(entry, true);
   }
 
   /**
@@ -2202,7 +2240,7 @@ export class ColorResolver {
     }
     if (SYSTEM_SWATCH_NAMES.has(key)) {
       const resolved = this._resolveEntry(key);
-      return resolved !== undefined ? this._snapshotNormalizedSwatch(resolved) : undefined;
+      return resolved !== undefined ? this._snapshotNormalizedSwatch(resolved, true) : undefined;
     }
     if (!Object.prototype.hasOwnProperty.call(this._colorSet, key)) {
       return undefined;

@@ -1391,9 +1391,11 @@ export class LayoutFrameElement extends HTMLElement {
         borderWidth: '0',
       };
 
+      const isPositiveFiniteWidth = (w: number): boolean =>
+        typeof w === 'number' && Number.isFinite(w) && w > 0;
       const directions: Array<{ dir: string; width: number; outerStyle: Partial<CSSStyleDeclaration>; innerStyle: Partial<CSSStyleDeclaration> }> = [];
 
-      if (this.borderTopWidth) {
+      if (isPositiveFiniteWidth(this.borderTopWidth)) {
         directions.push({
           dir: 'top',
           width: this.borderTopWidth,
@@ -1401,7 +1403,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderTopWidth: '100px', height: '0', width: '100%' },
         });
       }
-      if (this.borderBottomWidth) {
+      if (isPositiveFiniteWidth(this.borderBottomWidth)) {
         directions.push({
           dir: 'bottom',
           width: this.borderBottomWidth,
@@ -1409,7 +1411,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderBottomWidth: '100px', height: '0', width: '100%' },
         });
       }
-      if (this.borderLeftWidth) {
+      if (isPositiveFiniteWidth(this.borderLeftWidth)) {
         directions.push({
           dir: 'left',
           width: this.borderLeftWidth,
@@ -1417,7 +1419,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderLeftWidth: '100px', height: '100%', width: '0' },
         });
       }
-      if (this.borderRightWidth) {
+      if (isPositiveFiniteWidth(this.borderRightWidth)) {
         directions.push({
           dir: 'right',
           width: this.borderRightWidth,

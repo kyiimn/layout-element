@@ -3,6 +3,7 @@ import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
+import { normalizePlacedSpotInks } from "@/engine/document-normalize";
 
 /**
  * URL 로더 함수 타입.
@@ -670,9 +671,7 @@ export class LayoutImageElement extends HTMLElement {
     this._colorizeColor = data.colorizeColor;
     this._colorizeTint = normalizeTint(data.colorizeTint);
     this._colorizeOverprint = typeof data.colorizeOverprint === "boolean" ? data.colorizeOverprint : undefined;
-    this._placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
-      ? data.placedSpotInks
-      : undefined;
+    this._placedSpotInks = normalizePlacedSpotInks(data.placedSpotInks);
 
     if (urlChanged) {
       this._clearImageCache();
@@ -722,7 +721,10 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
       ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
-      ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
+      ...(() => {
+        const placedSpotInks = normalizePlacedSpotInks(this._placedSpotInks);
+        return placedSpotInks !== undefined ? { placedSpotInks } : {};
+      })(),
     };
     if (!this._engine) {
       this._engine = ImageEngine.create(engineData);
@@ -986,7 +988,7 @@ export class LayoutImageElement extends HTMLElement {
 
   get placedSpotInks(): PlacedSpotInkInfo[] | undefined { return this._placedSpotInks; }
   set placedSpotInks(value: PlacedSpotInkInfo[] | undefined) {
-    const next = value !== undefined && value.length > 0 ? value : undefined;
+    const next = normalizePlacedSpotInks(value);
     if (this._placedSpotInks === next) return;
     this._placedSpotInks = next;
     this._updateEngine();
@@ -1077,7 +1079,10 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
       ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
-      ...(this._placedSpotInks !== undefined && this._placedSpotInks.length > 0 ? { placedSpotInks: this._placedSpotInks } : {}),
+      ...(() => {
+        const placedSpotInks = normalizePlacedSpotInks(this._placedSpotInks);
+        return placedSpotInks !== undefined ? { placedSpotInks } : {};
+      })(),
       type: this.type,
     };
   }

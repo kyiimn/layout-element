@@ -133,7 +133,7 @@ export const resolveLineStyle = (style?: FrameLineStyle): ResolvedLineStyle => (
     typeof style?.strokeColor === "string" && style.strokeColor.trim().length > 0
       ? normalizeReservedLookupName(style.strokeColor)
       : DEFAULT_LINE_STROKE_COLOR,
-  ...(style?.strokeTint !== undefined
+  ...(typeof style?.strokeTint === "number"
     ? { strokeTint: clampTintPercent(style.strokeTint) }
     : {}),
   ...(typeof style?.strokeOverprint === "boolean"
@@ -300,7 +300,11 @@ export const computeLineDashArray = (
   strokeWidth: number,
   lineCap: LineCap = "butt",
 ): number[] => {
-  const t = Math.max(strokeWidth, 0.01);
+  const safeWidth =
+    typeof strokeWidth === "number" && Number.isFinite(strokeWidth)
+      ? strokeWidth
+      : DEFAULT_LINE_STROKE_WIDTH_MM;
+  const t = Math.max(safeWidth, 0.01);
   switch (strokeStyle) {
     case "dashed":
       return [t * 3, t * 1.5];
@@ -320,10 +324,16 @@ export const computeLineDashArray = (
  */
 export const computeDoubleLineMetrics = (
   strokeWidth: number,
-): { bandWidth: number; offset: number } => ({
-  bandWidth: strokeWidth / 3,
-  offset: strokeWidth / 3,
-});
+): { bandWidth: number; offset: number } => {
+  const safeWidth =
+    typeof strokeWidth === "number" && Number.isFinite(strokeWidth) && strokeWidth >= 0
+      ? strokeWidth
+      : DEFAULT_LINE_STROKE_WIDTH_MM;
+  return {
+    bandWidth: safeWidth / 3,
+    offset: safeWidth / 3,
+  };
+};
 
 /**
  * 프레임 로컬 좌표계에서 화살표 프리미티브 기하를 계산한다.
@@ -343,10 +353,19 @@ export const computeArrowheadGeometry = (
   dir: -1 | 1,
 ): ArrowheadPrimitive | null => {
   if (arrowhead === "none") return null;
+  if (!Number.isFinite(tipX) || !Number.isFinite(cy)) return null;
 
-  const t = Math.max(strokeWidthMm, MIN_LINE_STROKE_WIDTH_MM);
+  const safeWidth =
+    typeof strokeWidthMm === "number" && Number.isFinite(strokeWidthMm)
+      ? strokeWidthMm
+      : DEFAULT_LINE_STROKE_WIDTH_MM;
+  const safeScale =
+    typeof arrowScale === "number" && Number.isFinite(arrowScale)
+      ? arrowScale
+      : DEFAULT_LINE_ARROW_SCALE;
+  const t = Math.max(safeWidth, MIN_LINE_STROKE_WIDTH_MM);
   const s = dir;
-  const u = Math.max(t, DEFAULT_LINE_STROKE_WIDTH_MM) * arrowScale;
+  const u = Math.max(t, DEFAULT_LINE_STROKE_WIDTH_MM) * safeScale;
 
   switch (arrowhead) {
     case "triangle":

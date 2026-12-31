@@ -18,6 +18,7 @@ import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "./text-color-inheritance";
+import { isSkippableShapePaintColorName } from "./color-resolver";
 import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
@@ -669,17 +670,24 @@ export function buildTextFrameDrawList(
         gArea.rule.overprint,
         fnDefaultPaint,
       );
-      footnoteRules.push({
-        kind: 'footnoteRule',
-        xMm: gArea.rule.xMm,
-        yMm: gArea.rule.yMm,
-        widthMm: gArea.rule.widthMm,
-        weightMm: gArea.rule.weightMm,
-        style: gArea.rule.style,
-        colorName: rulePaint.name,
-        ...(rulePaint.tint !== undefined && { tint: rulePaint.tint }),
-        ...(rulePaint.overprint !== undefined && { overprint: rulePaint.overprint }),
-      });
+      const explicitRuleColor = gArea.rule.colorName;
+      const ruleColorName = rulePaint.name.trim();
+      const skipRule =
+        (explicitRuleColor !== undefined && isSkippableShapePaintColorName(explicitRuleColor)) ||
+        (ruleColorName !== '' && isSkippableShapePaintColorName(ruleColorName));
+      if (!skipRule) {
+        footnoteRules.push({
+          kind: 'footnoteRule',
+          xMm: gArea.rule.xMm,
+          yMm: gArea.rule.yMm,
+          widthMm: gArea.rule.widthMm,
+          weightMm: gArea.rule.weightMm,
+          style: gArea.rule.style,
+          colorName: rulePaint.name,
+          ...(rulePaint.tint !== undefined && { tint: rulePaint.tint }),
+          ...(rulePaint.overprint !== undefined && { overprint: rulePaint.overprint }),
+        });
+      }
     }
     for (const gBlock of gArea.blocks) {
       for (const glyph of gBlock.glyphs) {

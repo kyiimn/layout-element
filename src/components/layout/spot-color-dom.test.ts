@@ -2851,4 +2851,36 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     // B-4: padded custom spot exact-match
     expect(strokeOf({ outline: 0.1, outlineColor: " SpotP69 " })).toBe("1mm #FF00FF");
   });
+
+  it("P70-M-G (T2-01, T3-06): ImageElement sanitizes invalid placedSpotInks and FrameElement ignores non-positive/NaN border widths", () => {
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    expect(() => {
+      img.placedSpotInks = "bad" as never;
+    }).not.toThrow();
+    expect(img.placedSpotInks).toBeUndefined();
+
+    const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
+    frame.borderTopWidth = -5;
+    frame.borderBottomWidth = Number.NaN;
+    frame.borderLeftWidth = 0;
+    frame.borderRightWidth = Number.POSITIVE_INFINITY;
+    expect(() => frame.layout()).not.toThrow();
+    const borderDivs = frame.shadowRoot?.querySelectorAll("[data-border-dir]") ?? [];
+    expect(borderDivs.length).toBe(0);
+  });
+
+  it("P70-M-D (T1-05): uninitialized resolveCssColorName maps [Registration] to Black/tint fallback", async () => {
+    const { resolveCssColorName } = await import("@/utils/css-color");
+    const reg = ColorRegistry.getInstance();
+    const spy = vi.spyOn(reg, "getCSSColor").mockImplementation(() => {
+      throw new Error("not initialized");
+    });
+    try {
+      expect(resolveCssColorName("[Registration]")).toBe("#000000");
+      expect(resolveCssColorName(" [Registration] ", 50)).toBe("#808080");
+      expect(resolveCssColorName("[Registration]", 0)).toBe("#FFFFFF");
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

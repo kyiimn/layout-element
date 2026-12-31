@@ -36,6 +36,7 @@ import {
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
 import { mapDense } from "./dense-array";
+import { collectPlacedSpotPlateKeys } from "./document-normalize";
 import {
   combineSubtractiveTintPercent,
   isForbiddenSwatchKey,
@@ -750,7 +751,9 @@ const cleanupMixedInksAfterReplacement = (
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
 
-    let components = mapDense(normalized.components, (comp) => ({ ...comp }));
+    let components = mapDense(normalized.components, (comp) =>
+      isPlainObjectRecord(comp) ? { ...comp } : comp,
+    ).filter((comp): comp is MixedInkComponent => isPlainObjectRecord(comp));
 
     if (targetIsProcess) {
       const processed: MixedInkComponent[] = [];
@@ -1472,11 +1475,7 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
       return candidate;
     },
     (image) => {
-      for (const info of image.placedSpotInks ?? []) {
-        if (typeof info.spotName === "string" && info.spotName !== "") {
-          placedSpotNames.add(normalizeSpotPlateKey(info.spotName));
-        }
-      }
+      collectPlacedSpotPlateKeys(image.placedSpotInks, placedSpotNames);
     },
     true,
     true,
@@ -1518,11 +1517,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
       return name;
     },
     (image) => {
-      for (const info of image.placedSpotInks ?? []) {
-        if (typeof info.spotName === "string" && info.spotName !== "") {
-          placedSpotNames.add(normalizeSpotPlateKey(info.spotName));
-        }
-      }
+      collectPlacedSpotPlateKeys(image.placedSpotInks, placedSpotNames);
     },
     true,
     false,

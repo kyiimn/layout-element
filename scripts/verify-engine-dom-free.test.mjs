@@ -138,6 +138,21 @@ const mustFail = [
   "const get = () => globalThis; const o: any = {}; Object.defineProperty(o, 'g', { get }); export const d = o.document;",
   "function getter() { return globalThis; } const o: any = {}; Object.defineProperty(o, 'g', { get: getter }); export const d = o.document;",
   "const cond = false; const { g } = { get g() { if (cond) return 1; return globalThis; } }; export const d = g.document;",
+  // P70-M-H (WU-P70-09): +14 blocked 3-axis cases (dynamic exec, static import, taint propagation)
+  'export const x = eval("document");',
+  'export const x = (0, eval)("document");',
+  'export const x = globalThis.eval("document");',
+  'export const x = (() => {}).constructor("return document")();',
+  'export const x = Reflect.apply(Function, null, ["return document"]);',
+  'const { globalThis: g } = globalThis; export const x = g["document"];',
+  'const { self: s } = globalThis; export const x = s["window"];',
+  'const o: any = {}; Object.setPrototypeOf(o, globalThis); export const x = o["document"];',
+  'const box = { g: globalThis }; export const x = box.g["document"];',
+  'const arr = [globalThis]; for (const g of arr) { void g["document"]; }',
+  'export const p = new Proxy({}, { get: () => globalThis });',
+  'export class C { g = globalThis; }',
+  "import { x } from '../components/layout/frame.element'; export const y = x;",
+  "export { resolveCssColorName } from '../utils/css-color';",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -191,6 +206,12 @@ const mustPass = [
   "const props = { x: { get() { return 'safe'; } } }; const o: any = Object.create(null, props); export const s = o.x;",
   "const get = () => 123; const o: any = {}; Object.defineProperty(o, 'x', { get }); export const n = o.x;",
   "const inner = { x: { value: true } }; const o: any = {}; Object.defineProperties(o, { ...inner }); export const b = o.x;",
+  // P70-M-H (WU-P70-09): +5 allowed counter-cases (0 false positives)
+  "export const n = (obj: object) => obj.constructor.name;",
+  "const nums = [1, 2, 3]; export function sum() { let s = 0; for (const n of nums) s += n; return s; }",
+  "export const p = new Proxy({ a: 1 }, { get: (t, k) => (t as Record<PropertyKey, unknown>)[k] });",
+  "import type { FrameData } from '../components/layout/frame.element'; export type F = FrameData;",
+  "import { clampTintPercent } from './tint'; export const t = clampTintPercent(50);",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);
