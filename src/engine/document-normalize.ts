@@ -1500,20 +1500,20 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             height: legacy.height ?? 0,
             ...(rawWithoutSlotMode.paddingTop !== undefined && { paddingTop: rawWithoutSlotMode.paddingTop }),
             ...(rawWithoutSlotMode.paddingRight !== undefined && { paddingRight: rawWithoutSlotMode.paddingRight }),
-            ...(raw.paddingBottom !== undefined && { paddingBottom: raw.paddingBottom }),
-            ...(raw.paddingLeft !== undefined && { paddingLeft: raw.paddingLeft }),
+            ...(rawWithoutSlotMode.paddingBottom !== undefined && { paddingBottom: rawWithoutSlotMode.paddingBottom }),
+            ...(rawWithoutSlotMode.paddingLeft !== undefined && { paddingLeft: rawWithoutSlotMode.paddingLeft }),
             columns: legacy.columns ?? 1,
             gap: legacy.gap ?? 0,
-            paragraphStyle: raw.paragraphStyle ?? {},
-            textStyle: raw.textStyle ?? {},
+            paragraphStyle: rawWithoutSlotMode.paragraphStyle ?? {},
+            textStyle: rawWithoutSlotMode.textStyle ?? {},
             children: legacyChildren,
           }],
         };
       })();
 
-  const normalizedStyles = normalizeNamedStyles(raw.styles);
-  const rawColorsRecord = isPlainObjectRecord(raw.colors) ? raw.colors : undefined;
-  const { colors: normalizedColors, dedupedSpotRemap } = normalizeColorSetWithRemap(raw.colors);
+  const normalizedStyles = normalizeNamedStyles(rawWithoutSlotMode.styles);
+  const rawColorsRecord = isPlainObjectRecord(rawWithoutSlotMode.colors) ? rawWithoutSlotMode.colors : undefined;
+  const { colors: normalizedColors, dedupedSpotRemap } = normalizeColorSetWithRemap(rawWithoutSlotMode.colors);
   const droppedColorKeys = new Set<string>();
   if (rawColorsRecord !== undefined) {
     for (const key of Object.keys(rawColorsRecord)) {
@@ -1527,11 +1527,11 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     }
   }
   const remapName = (name: string): string => dedupedSpotRemap.get(name) ?? name;
-  let mixedInkGroupsInput: unknown = raw.mixedInkGroups;
-  let inkManagerInput: unknown = raw.inkManager;
+  let mixedInkGroupsInput: unknown = rawWithoutSlotMode.mixedInkGroups;
+  let inkManagerInput: unknown = rawWithoutSlotMode.inkManager;
   if (dedupedSpotRemap.size > 0) {
-    if (Array.isArray(raw.mixedInkGroups)) {
-      mixedInkGroupsInput = raw.mixedInkGroups.map((group) => {
+    if (Array.isArray(rawWithoutSlotMode.mixedInkGroups)) {
+      mixedInkGroupsInput = rawWithoutSlotMode.mixedInkGroups.map((group) => {
         if (!isPlainObjectRecord(group) || !Array.isArray(group.inks)) return group;
         return {
           ...group,
@@ -1543,20 +1543,20 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         };
       });
     }
-    if (isPlainObjectRecord(raw.inkManager) && isPlainObjectRecord(raw.inkManager.inks)) {
+    if (isPlainObjectRecord(rawWithoutSlotMode.inkManager) && isPlainObjectRecord(rawWithoutSlotMode.inkManager.inks)) {
       const remappedInks = remapInkOverridesMap(
-        raw.inkManager.inks,
+        rawWithoutSlotMode.inkManager.inks,
         remapName,
         {
           isEntryValid: (_mappedKey, entry) => sanitizeSpotInkOverride(entry) !== undefined,
         },
       );
-      inkManagerInput = { ...raw.inkManager, inks: remappedInks };
+      inkManagerInput = { ...rawWithoutSlotMode.inkManager, inks: remappedInks };
     }
   }
   const normalizedMixedInkGroups = normalizeMixedInkGroups(mixedInkGroupsInput, normalizedColors ?? {});
   const normalizedInkManager = normalizeInkManager(inkManagerInput, normalizedColors, droppedColorKeys);
-  const normalizedLists = normalizeListDefinitions(raw.lists);
+  const normalizedLists = normalizeListDefinitions(rawWithoutSlotMode.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
     base.styleName = base.styleName.trim();
   } else {

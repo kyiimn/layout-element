@@ -620,6 +620,18 @@ for (const file of files) {
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
       trackGlobalAliasesFromBinding(unwrapExpression(node.left), node.right);
+    } else if (ts.isForInStatement(node)) {
+      const iter = unwrapExpression(node.expression);
+      if (
+        ts.isObjectLiteralExpression(iter) &&
+        iter.properties.some(
+          (p) =>
+            (ts.isPropertyAssignment(p) && isForbiddenGlobalObjectBase(p.initializer)) ||
+            (ts.isSpreadAssignment(p) && isForbiddenGlobalObjectBase(p.expression)),
+        )
+      ) {
+        report(node, 'for-in over object containing global');
+      }
     } else if (ts.isForOfStatement(node)) {
       const elems = extractStaticArrayElements(node.expression);
       if (elems) {

@@ -477,4 +477,27 @@ describe("normalizeDocumentData — strict Ink Manager field normalization (WU-1
     expect(norm.masters).toBeUndefined();
     expect(norm.indexTopics).toEqual([{ levels: [""] }]);
   });
+
+  it("normalizeDocumentData never throws when core document fields (colors/styles/textStyle/paragraphStyle/lists/mixedInkGroups/inkManager) are throwing getters", () => {
+    const raw: Record<string, unknown> = { id: "p67-throwing-core", pages: [] };
+    for (const field of [
+      "paddingBottom",
+      "paddingLeft",
+      "paragraphStyle",
+      "textStyle",
+      "styles",
+      "colors",
+      "mixedInkGroups",
+      "inkManager",
+      "lists",
+    ]) {
+      Object.defineProperty(raw, field, {
+        enumerable: true,
+        get() {
+          throw new Error(`boom:${field}`);
+        },
+      });
+    }
+    expect(() => normalizeDocumentData(raw as unknown as import("@/types").DocumentData)).not.toThrow();
+  });
 });

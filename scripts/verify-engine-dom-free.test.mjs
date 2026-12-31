@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Blocked cases (68 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Blocked cases (69 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -99,6 +99,7 @@ const mustFail = [
   'export const fn = Function("return document");',
   'export const fn2 = new Function("return 1");',
   'export const m = import("../utils/css-color");',
+  "for (const k in { a: globalThis }) { void k; }",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
