@@ -9,7 +9,7 @@ import {
   SYSTEM_SWATCH_NONE,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveOptionalCssColor } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -660,10 +660,7 @@ export class LayoutTableCellElement extends HTMLElement {
     }
 
     const colorRegistry = ColorRegistry.getInstance();
-    const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent')
-      : 'transparent';
+    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const bg = backgroundNone
       ? 'transparent'
@@ -688,14 +685,8 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const bgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE && trimmedBg !== 'default'
-      ? (resolveOptionalCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent')
-      : 'transparent';
-    const trimmedDiag = this._diagonalColor?.trim() ?? '';
-    const diagCss = trimmedDiag !== '' && trimmedDiag !== SYSTEM_SWATCH_NONE && trimmedDiag !== 'default'
-      ? (resolveOptionalCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent')
-      : 'transparent';
+    const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
+    const diagCss = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent';
     const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;
     const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint);
     const diagActive =
@@ -724,7 +715,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const widthPx = width * ppm;
     const heightPx = height * ppm;
 
-    const cssColor = resolveOptionalCssColor(this._diagonalColor, this._diagonalTint);
+    const cssColor = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint);
     if (!cssColor || cssColor === 'transparent') return;
     const widthPxBorder = Math.max(1, Math.ceil(this._diagonalWidth * ppm));
 

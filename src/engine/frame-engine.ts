@@ -13,7 +13,8 @@
 
 import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
-import { SYSTEM_SWATCH_NONE, type PrintPostData } from "@/types";
+import type { PrintPostData } from "@/types";
+import { resolveOptionalPrintColorSpec } from "./color-resolver";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -1777,22 +1778,15 @@ export class FrameEngine {
       ? applyTransform(selfTransform, 0, 0)
       : { x: rect.absLeft, y: rect.absTop };
     const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
-    const canEmitSpec = Boolean(
-      colorRegistry &&
-      colorRegistry.ready !== false &&
-      typeof colorRegistry.getPrintColorSpec === "function",
-    );
     if (this.isLine) {
       const resolved = this.resolvedLineStyle;
       const lineStyle = this._data.lineStyle;
-      const colorSpec = canEmitSpec
-        ? colorRegistry!.getPrintColorSpec(resolved.strokeColor, {
-            ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
-            ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
-            isTextOrLine: true,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          })
-        : undefined;
+      const colorSpec = resolveOptionalPrintColorSpec(colorRegistry, resolved.strokeColor, {
+        ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
+        ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
+        isTextOrLine: true,
+        ...(inkManager !== undefined ? { inkManager } : {}),
+      });
       data.push({
         color: colorRegistry ? colorRegistry.get(resolved.strokeColor) : undefined,
         ...(colorSpec !== undefined ? { colorSpec } : {}),
@@ -1821,24 +1815,20 @@ export class FrameEngine {
           (this._data.borderRightWidth ?? 0) > 0 ||
           (this._data.borderBottomWidth ?? 0) > 0 ||
           (this._data.borderLeftWidth ?? 0) > 0);
-    const borderColorSpec =
-      hasVisibleBorder && trimmedBorder !== "" && trimmedBorder !== SYSTEM_SWATCH_NONE && canEmitSpec
-        ? colorRegistry!.getPrintColorSpec(trimmedBorder, {
-            ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
-            ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
-            isTextOrLine: true,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          })
-        : undefined;
-    const backgroundSpec =
-      trimmedBg !== "" && trimmedBg !== SYSTEM_SWATCH_NONE && canEmitSpec
-        ? colorRegistry!.getPrintColorSpec(trimmedBg, {
-            ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
-            ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
-            isTextOrLine: false,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          })
-        : undefined;
+    const borderColorSpec = hasVisibleBorder
+      ? resolveOptionalPrintColorSpec(colorRegistry, this._data.borderColor, {
+          ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
+          ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        })
+      : undefined;
+    const backgroundSpec = resolveOptionalPrintColorSpec(colorRegistry, this._data.backgroundColor, {
+      ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
+      ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
+      isTextOrLine: false,
+      ...(inkManager !== undefined ? { inkManager } : {}),
+    });
     data.push({
       color: trimmedBorder !== "" && colorRegistry
         ? colorRegistry.get(trimmedBorder)

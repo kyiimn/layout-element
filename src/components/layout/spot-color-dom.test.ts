@@ -2337,3 +2337,29 @@ describe("Patch 62 — DOM & Edit Overprint Parity (P62-M-H..L)", () => {
     }
   });
 });
+
+describe("Patch 62.1 — Shape Paint CSS SSOT Parity (P62.1-M-C)", () => {
+  it("P62.1-M-C (R62-01): frame and td omit background-color and data-overprint consistently for 'default'", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    const td = docEl.querySelector("#td-dom") as LayoutTableCellElement | null;
+    expect(frame).not.toBeNull();
+    expect(td).not.toBeNull();
+
+    frame!.backgroundColor = "default";
+    frame!.backgroundOverprint = true;
+    frame!.layout();
+    const frameRule = frame!.shadowRoot?.querySelector("style")?.sheet?.cssRules[0] as CSSStyleRule | undefined;
+    expect(frameRule?.style.backgroundColor ?? "").toBe("");
+    expect(frame!.hasAttribute("data-overprint")).toBe(false);
+
+    td!.backgroundColor = "default";
+    td!.backgroundOverprint = true;
+    td!.layout();
+    const tdRule = td!.shadowRoot?.querySelector("style")?.sheet?.cssRules[0] as CSSStyleRule | undefined;
+    expect(tdRule?.style.backgroundColor ?? "").toBe("");
+    expect(td!.hasAttribute("data-overprint")).toBe(false);
+
+    docEl.remove();
+  });
+});

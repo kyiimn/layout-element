@@ -15,7 +15,7 @@ import {
   type TableFootnoteAreaData,
 } from "./footnote-layout";
 import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
-import { DEFAULT_COLOR_CMYK } from "./color-resolver";
+import { DEFAULT_COLOR_CMYK, resolveOptionalPrintColorSpec } from "./color-resolver";
 import { normalizeOptionalTint } from "./tint";
 import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
@@ -1086,14 +1086,12 @@ export class TableEngine {
       for (const seg of segments) {
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
         const segColor = firstNonEmptyColorName(seg.color) ?? SYSTEM_SWATCH_BLACK;
-        const edgeColorSpec = colorRegistry && colorRegistry.ready !== false
-          ? colorRegistry.getPrintColorSpec(segColor, {
-              ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
-              ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
-              isTextOrLine: true,
-              ...(inkManager !== undefined ? { inkManager } : {}),
-            })
-          : undefined;
+        const edgeColorSpec = resolveOptionalPrintColorSpec(colorRegistry, segColor, {
+          ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
+          ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
+          isTextOrLine: true,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         borderEdges.push({
           direction: seg.direction,
           x: segOrigin.x,
@@ -1138,14 +1136,12 @@ export class TableEngine {
           const diagColor = colorRegistry && diagonalColor !== undefined
             ? colorRegistry.get(diagonalColor)
             : { ...DEFAULT_COLOR_CMYK };
-          const diagColorSpec = colorRegistry && colorRegistry.ready !== false && diagonalColor !== undefined
-            ? colorRegistry.getPrintColorSpec(diagonalColor, {
-                ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
-                ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
-                isTextOrLine: true,
-                ...(inkManager !== undefined ? { inkManager } : {}),
-              })
-            : undefined;
+          const diagColorSpec = resolveOptionalPrintColorSpec(colorRegistry, diagonalColor, {
+            ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
+            ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          });
 
           // 대각선 끝점을 보더 안쪽 가장자리로 보정한다 (EDITING_TABLE.md 9.4 정렬 규칙).
           // 셀 경계(absLeft/absTop/absRight/absBottom)에서 보더 두께만큼 안쪽으로 당긴다.
@@ -1239,14 +1235,12 @@ export class TableEngine {
         const resolvedBg = cellBgName !== undefined && colorRegistry
           ? colorRegistry.get(cellBgName)
           : undefined;
-        const resolvedBgSpec = cellBgName !== undefined && colorRegistry && colorRegistry.ready !== false
-          ? colorRegistry.getPrintColorSpec(cellBgName, {
-              ...(cellData?.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
-              ...(cellData?.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
-              isTextOrLine: false,
-              ...(inkManager !== undefined ? { inkManager } : {}),
-            })
-          : undefined;
+        const resolvedBgSpec = resolveOptionalPrintColorSpec(colorRegistry, cellBgName, {
+          ...(cellData?.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
+          ...(cellData?.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
+          isTextOrLine: false,
+          ...(inkManager !== undefined ? { inkManager } : {}),
+        });
         data.push({
           ...(resolvedBg !== undefined && { backgroundColor: resolvedBg }),
           ...(resolvedBgSpec !== undefined && { backgroundColorSpec: resolvedBgSpec }),

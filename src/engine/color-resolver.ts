@@ -2163,3 +2163,27 @@ export class ColorResolver {
   }
 
 }
+
+/**
+ * 선택적 인쇄 색상 스펙을 단일 SSOT로 해석한다.
+ * - `colorRegistry` 미준비, 빈 문자열, `[None]` 스와치에서는 `undefined`(키 생략)로 단락한다.
+ */
+export function resolveOptionalPrintColorSpec(
+  colorRegistry: { ready?: boolean; getPrintColorSpec?: ColorResolver["getPrintColorSpec"] } | null | undefined,
+  colorName: string | undefined,
+  options: PrintColorSpecOptions = {},
+): PrintColorSpec | undefined {
+  if (
+    !colorRegistry ||
+    colorRegistry.ready === false ||
+    typeof colorRegistry.getPrintColorSpec !== "function" ||
+    typeof colorName !== "string"
+  ) {
+    return undefined;
+  }
+  const trimmed = colorName.trim();
+  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE) {
+    return undefined;
+  }
+  return colorRegistry.getPrintColorSpec(trimmed, options);
+}

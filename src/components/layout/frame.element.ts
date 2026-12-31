@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveOptionalCssColor } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -718,10 +718,7 @@ export class LayoutFrameElement extends HTMLElement {
       : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
-      : 'transparent';
+    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const backgroundCss = this._shape === 'ellipse' || this._shape === 'line' || backgroundNone
       ? 'transparent'
@@ -1009,7 +1006,7 @@ export class LayoutFrameElement extends HTMLElement {
     ) {
       return false;
     }
-    const css = resolveOptionalCssColor(trimmed, this._borderTint);
+    const css = resolveShapePaintCssColor(this._borderColor, this._borderTint);
     return css !== undefined && css !== 'transparent';
   }
 
@@ -1043,8 +1040,8 @@ export class LayoutFrameElement extends HTMLElement {
           this.borderLeftWidth,
           0,
         );
-    const bgCss = resolveOptionalCssColor(this._backgroundColor, this._backgroundTint);
-    const borderCss = resolveOptionalCssColor(this.borderColor, this._borderTint);
+    const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint);
+    const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
     const hasBorder = this._hasVisibleBorderColor() && strokeMm > 0;
     const trimmedBg = this._backgroundColor?.trim() ?? '';
     const hasBackground = trimmedBg !== ''
@@ -1181,7 +1178,7 @@ export class LayoutFrameElement extends HTMLElement {
     }
 
     const resolved = resolveLineStyle(this._lineStyle);
-    const cssColor = resolveOptionalCssColor(resolved.strokeColor, resolved.strokeTint) ?? 'transparent';
+    const cssColor = resolveShapePaintCssColor(resolved.strokeColor, resolved.strokeTint) ?? 'transparent';
     const cy = hMm / 2;
 
     if (this._lineOverlayEl) {
@@ -1389,7 +1386,7 @@ export class LayoutFrameElement extends HTMLElement {
         zIndex: String(Z_INDEX_FRAME_BORDER),
       };
       const borderInsideStyle: Partial<CSSStyleDeclaration> = {
-        borderColor: resolveOptionalCssColor(this.borderColor, this._borderTint) ?? 'transparent',
+        borderColor: resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent',
         borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
         borderWidth: '0',
       };
@@ -1443,7 +1440,7 @@ export class LayoutFrameElement extends HTMLElement {
         return;
       }
 
-      const resolvedDirBorderCss = resolveOptionalCssColor(this.borderColor, this._borderTint);
+      const resolvedDirBorderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
       for (const { dir, width, outerStyle, innerStyle } of directions) {
         const dirOverprint = this._hasVisibleBorderColor() && width > 0 && isVisibleColorOverprint(this.borderColor, this._borderOverprint, resolvedDirBorderCss, this._borderTint);
         if (this._borderEls[dir] && this._borderEls[dir]!.isConnected) {
@@ -1612,7 +1609,7 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: String(Z_INDEX_FRAME_BORDER),
       borderRadius: toCssBorderRadiusMm(effectiveRadii),
       borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
-      borderColor: resolveOptionalCssColor(this.borderColor, this._borderTint) ?? 'transparent',
+      borderColor: resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent',
       borderTopWidth: `${Math.ceil(this.borderTopWidth * ppm)}px`,
       borderRightWidth: `${Math.ceil(this.borderRightWidth * ppm)}px`,
       borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
@@ -2165,10 +2162,7 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE && trimmedBg !== 'default'
-      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
-      : 'transparent';
+    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
@@ -2179,20 +2173,10 @@ export class LayoutFrameElement extends HTMLElement {
     const resolvedLineForOp = this._shape === 'line'
       ? resolveLineStyle(this._lineStyle)
       : undefined;
-    const trimmedLineStrokeForOp = resolvedLineForOp?.strokeColor?.trim() ?? '';
     const resolvedLineCssForOp =
-      trimmedLineStrokeForOp !== '' &&
-      trimmedLineStrokeForOp !== SYSTEM_SWATCH_NONE &&
-      trimmedLineStrokeForOp !== 'default'
-        ? (resolveOptionalCssColor(trimmedLineStrokeForOp, resolvedLineForOp?.strokeTint) ?? 'transparent')
-        : 'transparent';
-    const trimmedBorderForOp = this._borderColor?.trim() ?? '';
+      resolveShapePaintCssColor(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeTint) ?? 'transparent';
     const resolvedBorderCssForOp =
-      trimmedBorderForOp !== '' &&
-      trimmedBorderForOp !== SYSTEM_SWATCH_NONE &&
-      trimmedBorderForOp !== 'default'
-        ? (resolveOptionalCssColor(trimmedBorderForOp, this._borderTint) ?? 'transparent')
-        : 'transparent';
+      resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
     const hasActiveHostOverprint =
       this._shape === 'line'
         ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))

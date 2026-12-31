@@ -164,6 +164,24 @@ export const resolveOptionalCssColor = (
 };
 
 /**
+ * 프레임·도형·테이블 셀 등 비텍스트 페인트(배경/테두리/직선/대각선)의 CSS 색상을 해석한다.
+ * - 빈 문자열, `[None]`, 금지 리터럴 `"default"`는 비렌더링(`undefined`)으로 단락한다(`P56.1-M-H`).
+ * - 그 외 커스텀 스와치는 `WU-P58-04` exact-match 계약을 보존하기 위해 미트림 원본을
+ *   `resolveOptionalCssColor`에 그대로 위임한다.
+ */
+export const resolveShapePaintCssColor = (
+  name: string | undefined,
+  tint?: number,
+): string | undefined => {
+  if (typeof name !== "string") return undefined;
+  const trimmed = name.trim();
+  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === "default") {
+    return undefined;
+  }
+  return resolveOptionalCssColor(name, tint);
+};
+
+/**
  * 텍스트 채움(빈 이름 = 암묵 `[Black]`)의 CSS 색상을 해석한다.
  * - 명시적 색상명이 있으면 `resolveOptionalCssColor(name, tint)` 사용.
  * - 색상명이 비어 있고 `tint`가 100이 아닌 경우 `clampTintPercent` SSOT로 클램핑해 `[Black]` + `tint`로 해석(Print/Canvas 3-Way 패리티).

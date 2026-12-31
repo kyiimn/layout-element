@@ -1,5 +1,6 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { SYSTEM_SWATCH_NONE, type TextWrapMode, type ImageObjectFit } from "@/types";
+import type { TextWrapMode, ImageObjectFit } from "@/types";
+import { resolveOptionalPrintColorSpec } from "./color-resolver";
 import type { ImageData, PrintPostData, PrintColorSpec } from "@/types";
 import type { ResolvedCornerRadii, RGBColor } from "@/types";
 import type { ImageEngineData, MmRect, TextWrapResult, AbsRect, ColorRegistryEngine, InkManagerConfig } from "./types";
@@ -759,22 +760,17 @@ export class ImageEngine {
       height: height,
     };
 
-    const colorizeColor = data.colorizeColor;
-    const trimmedColorize = typeof colorizeColor === "string" ? colorizeColor.trim() : "";
     const colorRegistry = resources?.colorRegistry;
-    const colorizeColorSpec: PrintColorSpec | undefined =
-      trimmedColorize !== "" &&
-      trimmedColorize !== SYSTEM_SWATCH_NONE &&
-      colorRegistry !== undefined &&
-      colorRegistry.ready !== false &&
-      typeof colorRegistry.getPrintColorSpec === "function"
-        ? colorRegistry.getPrintColorSpec(trimmedColorize, {
-            ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
-            ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
-            isTextOrLine: false,
-            ...(resources?.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
-          })
-        : undefined;
+    const colorizeColorSpec: PrintColorSpec | undefined = resolveOptionalPrintColorSpec(
+      colorRegistry,
+      data.colorizeColor,
+      {
+        ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
+        ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
+        isTextOrLine: false,
+        ...(resources?.inkManager !== undefined ? { inkManager: resources.inkManager } : {}),
+      },
+    );
     const placedSpotInks = data.placedSpotInks !== undefined && data.placedSpotInks.length > 0
       ? { placedSpotInks: data.placedSpotInks }
       : {};

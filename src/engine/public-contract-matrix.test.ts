@@ -28,6 +28,7 @@ import {
   normalizeSpotPlateKey,
   normalizeSwatchEntry,
   resolveEffectiveSpotName,
+  resolveOptionalPrintColorSpec,
   sanitizeSwatchForSerialization,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
@@ -4307,6 +4308,68 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(framePost).toBeDefined();
       expect(framePost?.colorSpec).toBeUndefined();
       expect(framePost?.backgroundColorSpec).toBeUndefined();
+    });
+  });
+
+  describe("Patch 62.1 — SSOT Short-Circuit Contract Matrix (P62.1-M-A..B)", () => {
+    it("P62.1-M-A (R62-02): FrameEngine line printPostData omits colorSpec for [None] and emits spot for SpotRed", () => {
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotRed: makeSpot("SpotRed") });
+      const fontEng = FontLoaderEngineImpl.create();
+      const makeLinePage = (strokeColor: string) => ({
+        id: "p-p621a",
+        pageNumber: 1,
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            id: "line-p621a",
+            type: "frame",
+            shape: "line",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: 50,
+            height: 1,
+            lineStyle: { strokeColor, strokeWidth: 1 },
+            children: [],
+          },
+        ],
+      });
+      const runLine = (strokeColor: string) => {
+        const pageData = makeLinePage(strokeColor);
+        const docEng = DocumentEngine.create(makeMinimalDoc({ pages: [pageData as never] }), fontEng, colorEng);
+        const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+        pe.layout(pageData.children as never);
+        docEng.adoptPageEngines([pe]);
+        docEng.layout();
+        return pe.printPostData.find((item) => item.data.id === "line-p621a");
+      };
+      const noneLine = runLine("[None]");
+      expect(noneLine).toBeDefined();
+      expect(noneLine?.colorSpec).toBeUndefined();
+      const spotLine = runLine("SpotRed");
+      expect(spotLine?.colorSpec?.kind).toBe("spot");
+    });
+
+    it("P62.1-M-B (R62-02): resolveOptionalPrintColorSpec short-circuits unready, empty, and [None] inputs", () => {
+      const resolver = new ColorResolver();
+      resolver.init({ ...createDefaultSystemSwatches(), SpotRed: makeSpot("SpotRed") });
+      expect(resolveOptionalPrintColorSpec(undefined, "SpotRed")).toBeUndefined();
+      expect(
+        resolveOptionalPrintColorSpec(
+          { ready: false, getPrintColorSpec: resolver.getPrintColorSpec.bind(resolver) },
+          "SpotRed",
+        ),
+      ).toBeUndefined();
+      expect(resolveOptionalPrintColorSpec(resolver, "")).toBeUndefined();
+      expect(resolveOptionalPrintColorSpec(resolver, "[None]")).toBeUndefined();
+      expect(resolveOptionalPrintColorSpec(resolver, " [None] ")).toBeUndefined();
+      expect(resolveOptionalPrintColorSpec(resolver, "SpotRed")?.kind).toBe("spot");
     });
   });
 });
