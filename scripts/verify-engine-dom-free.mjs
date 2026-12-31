@@ -54,23 +54,24 @@ async function loadTypeScriptParser() {
   throw new Error('Could not locate a TypeScript package exporting createSourceFile().');
 }
 
-const FORBIDDEN_GLOBAL_PROPS = new Set([
+const FORBIDDEN_REFERENCE_GLOBALS = new Set([
   'window',
   'document',
   'navigator',
   'location',
   'screen',
-  'localStorage',
-  'sessionStorage',
+  'history',
   'Image',
+  'Range',
 ]);
-const FORBIDDEN_GLOBAL_OBJECT_BASES = new Set(['globalThis', 'self']);
+const FORBIDDEN_GLOBAL_OBJECT_BASES = new Set(['globalThis', 'self', 'global']);
 const FORBIDDEN_MEMBER_ACCESS_BASES = new Set([
   'window',
   'document',
   'navigator',
   'location',
   'screen',
+  'history',
 ]);
 const FORBIDDEN_IDENTIFIERS = new Set([
   'customElements',
@@ -128,9 +129,14 @@ const FORBIDDEN_IDENTIFIERS = new Set([
   'CanvasRenderingContext2D',
   'DOMParser',
   'XMLSerializer',
+  'XMLHttpRequest',
   'MutationObserver',
   'IntersectionObserver',
   'ResizeObserver',
+]);
+const FORBIDDEN_GLOBAL_PROPS = new Set([
+  ...FORBIDDEN_REFERENCE_GLOBALS,
+  ...FORBIDDEN_IDENTIFIERS,
 ]);
 
 /** 재귀적으로 `.ts` 파일을 수집한다. */
@@ -165,6 +171,23 @@ function extractStaticString(expr) {
   if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
     return unwrapped.text;
   }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = extractStaticString(unwrapped.left);
+    const right = extractStaticString(unwrapped.right);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let out = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const part = extractStaticString(span.expression);
+      if (part === undefined) return undefined;
+      out += part + span.literal.text;
+    }
+    return out;
+  }
   return undefined;
 }
 
@@ -180,7 +203,7 @@ function extractStaticPropertyName(nameNode) {
   return undefined;
 }
 
-function isNonReferenceWindowOrDocument(node) {
+function isNonReferenceGlobalIdentifier(node) {
   const parent = node.parent;
   if (!parent) return false;
   if (ts.isPropertySignature(parent) && parent.name === node) return true;
@@ -189,10 +212,88 @@ function isNonReferenceWindowOrDocument(node) {
   if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
   if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
   if (ts.isMethodSignature(parent) && parent.name === node) return true;
-  if (ts.isBindingElement(parent) && parent.propertyName === node) return true;
-  if (ts.isImportSpecifier(parent) && parent.propertyName === node) return true;
-  if (ts.isExportSpecifier(parent) && parent.name === node) return true;
+  if (ts.isBindingElement(parent) && (parent.propertyName === node || parent.name === node)) return true;
+  if (ts.isImportSpecifier(parent) && (parent.propertyName === node || parent.name === node)) return true;
+  if (ts.isExportSpecifier(parent) && (parent.propertyName === node || parent.name === node)) return true;
+  if (ts.isVariableDeclaration(parent) && parent.name === node) return true;
+  if (ts.isParameter(parent) && parent.name === node) return true;
+  if (ts.isFunctionDeclaration(parent) && parent.name === node) return true;
+  if (ts.isClassDeclaration(parent) && parent.name === node) return true;
+  if (ts.isInterfaceDeclaration(parent) && parent.name === node) return true;
+  if (ts.isTypeAliasDeclaration(parent) && parent.name === node) return true;
+  if (ts.isEnumDeclaration(parent) && parent.name === node) return true;
+  if (ts.isTypeParameterDeclaration(parent) && parent.name === node) return true;
   return false;
+}
+
+function collectBindingNames(nameNode, targetSet) {
+  if (!nameNode) return;
+  if (ts.isIdentifier(nameNode)) {
+    targetSet.add(nameNode.text);
+  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+    for (const el of nameNode.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(el.name, targetSet);
+    }
+  }
+}
+
+function isScopeNode(node) {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isModuleBlock(node) ||
+    ts.isFunctionLike(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isCatchClause(node)
+  );
+}
+
+function populateScopeBindings(node, scope) {
+  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+    for (const stmt of node.statements) {
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          collectBindingNames(decl.name, scope);
+        }
+      } else if (
+        (ts.isFunctionDeclaration(stmt) ||
+          ts.isClassDeclaration(stmt) ||
+          ts.isInterfaceDeclaration(stmt) ||
+          ts.isTypeAliasDeclaration(stmt) ||
+          ts.isEnumDeclaration(stmt)) &&
+        stmt.name
+      ) {
+        scope.add(stmt.name.text);
+      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        if (stmt.importClause.name) scope.add(stmt.importClause.name.text);
+        const nb = stmt.importClause.namedBindings;
+        if (nb) {
+          if (ts.isNamespaceImport(nb)) scope.add(nb.name.text);
+          else if (ts.isNamedImports(nb)) {
+            for (const spec of nb.elements) scope.add(spec.name.text);
+          }
+        }
+      }
+    }
+  } else if (ts.isFunctionLike(node)) {
+    if (node.name && ts.isIdentifier(node.name)) scope.add(node.name.text);
+    if (node.typeParameters) {
+      for (const tp of node.typeParameters) scope.add(tp.name.text);
+    }
+    for (const param of node.parameters) collectBindingNames(param.name, scope);
+  } else if (
+    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    for (const decl of node.initializer.declarations) {
+      collectBindingNames(decl.name, scope);
+    }
+  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+    collectBindingNames(node.variableDeclaration.name, scope);
+  }
 }
 
 const files = collectTs(ROOT);
@@ -214,14 +315,32 @@ for (const file of files) {
     console.error(`  ✗ ${rel}:${lineNo} — ${label}  →  ${text}`);
   };
 
+  const globalObjectAliases = new Set();
+  const scopeStack = [];
+  const isLocallyBound = (name) => scopeStack.some((scope) => scope.has(name));
+
+  const isForbiddenGlobalObjectBase = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    return (
+      ts.isIdentifier(u) &&
+      (FORBIDDEN_GLOBAL_OBJECT_BASES.has(u.text) || globalObjectAliases.has(u.text))
+    );
+  };
+
+  const formatGlobalBaseLabel = (expr) => {
+    const u = unwrapExpression(expr);
+    return ts.isIdentifier(u) ? u.text : 'global';
+  };
+
   const checkGlobalObjectDestructure = (pattern, initExpr) => {
-    const init = unwrapExpression(initExpr);
-    if (!ts.isIdentifier(init) || !FORBIDDEN_GLOBAL_OBJECT_BASES.has(init.text)) return;
+    if (!isForbiddenGlobalObjectBase(initExpr)) return;
+    const baseLabel = formatGlobalBaseLabel(initExpr);
     if (ts.isObjectBindingPattern(pattern)) {
       for (const el of pattern.elements) {
         const key = extractStaticPropertyName(el.propertyName ?? el.name);
         if (key && FORBIDDEN_GLOBAL_PROPS.has(key)) {
-          report(el, `${init.text}.${key} (destructure)`);
+          report(el, `${baseLabel}.${key} (destructure)`);
         }
       }
     } else if (ts.isObjectLiteralExpression(pattern)) {
@@ -229,24 +348,40 @@ for (const file of files) {
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
         const key = extractStaticPropertyName(prop.name);
         if (key && FORBIDDEN_GLOBAL_PROPS.has(key)) {
-          report(prop, `${init.text}.${key} (destructure)`);
+          report(prop, `${baseLabel}.${key} (destructure)`);
         }
       }
     }
   };
 
   const visit = (node) => {
+    const pushedScope = isScopeNode(node);
+    if (pushedScope) {
+      const scope = new Set();
+      populateScopeBindings(node, scope);
+      scopeStack.push(scope);
+    }
+
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      isForbiddenGlobalObjectBase(node.initializer)
+    ) {
+      globalObjectAliases.add(node.name.text);
+    }
+
     if (ts.isPropertyAccessExpression(node)) {
       const base = unwrapExpression(node.expression);
       const prop = node.name.text;
-      if (ts.isIdentifier(base) && FORBIDDEN_MEMBER_ACCESS_BASES.has(base.text)) {
-        report(node, `${base.text}.${prop}`);
-      } else if (
+      if (
         ts.isIdentifier(base) &&
-        FORBIDDEN_GLOBAL_OBJECT_BASES.has(base.text) &&
-        FORBIDDEN_GLOBAL_PROPS.has(prop)
+        FORBIDDEN_MEMBER_ACCESS_BASES.has(base.text) &&
+        (base.text === 'window' || base.text === 'document' || !isLocallyBound(base.text))
       ) {
         report(node, `${base.text}.${prop}`);
+      } else if (isForbiddenGlobalObjectBase(base) && FORBIDDEN_GLOBAL_PROPS.has(prop)) {
+        report(node, `${formatGlobalBaseLabel(base)}.${prop}`);
       } else if ((prop === 'window' || prop === 'document') && !ts.isIdentifier(base)) {
         report(node, `expr.${prop}`);
       } else if (prop === 'items' && !node.questionDotToken) {
@@ -255,13 +390,8 @@ for (const file of files) {
     } else if (ts.isElementAccessExpression(node)) {
       const base = unwrapExpression(node.expression);
       const key = extractStaticString(node.argumentExpression);
-      if (
-        ts.isIdentifier(base) &&
-        FORBIDDEN_GLOBAL_OBJECT_BASES.has(base.text) &&
-        key !== undefined &&
-        FORBIDDEN_GLOBAL_PROPS.has(key)
-      ) {
-        report(node, `${base.text}[${JSON.stringify(key)}]`);
+      if (isForbiddenGlobalObjectBase(base) && key !== undefined && FORBIDDEN_GLOBAL_PROPS.has(key)) {
+        report(node, `${formatGlobalBaseLabel(base)}[${JSON.stringify(key)}]`);
       }
     } else if (ts.isObjectBindingPattern(node)) {
       const parent = node.parent;
@@ -280,8 +410,29 @@ for (const file of files) {
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
       const left = unwrapExpression(node.left);
-      if (ts.isObjectLiteralExpression(left)) {
+      if (ts.isIdentifier(left) && isForbiddenGlobalObjectBase(node.right)) {
+        globalObjectAliases.add(left.text);
+      } else if (ts.isObjectLiteralExpression(left)) {
         checkGlobalObjectDestructure(left, node.right);
+      }
+    } else if (ts.isForOfStatement(node)) {
+      const iter = unwrapExpression(node.expression);
+      const globalElem = ts.isArrayLiteralExpression(iter)
+        ? iter.elements.find((el) => isForbiddenGlobalObjectBase(el))
+        : undefined;
+      if (globalElem) {
+        if (ts.isVariableDeclarationList(node.initializer)) {
+          for (const decl of node.initializer.declarations) {
+            if (ts.isObjectBindingPattern(decl.name)) {
+              checkGlobalObjectDestructure(decl.name, globalElem);
+            }
+          }
+        } else {
+          const lhs = unwrapExpression(node.initializer);
+          if (ts.isObjectLiteralExpression(lhs)) {
+            checkGlobalObjectDestructure(lhs, globalElem);
+          }
+        }
       }
     } else if (ts.isNewExpression(node)) {
       const expr = unwrapExpression(node.expression);
@@ -292,13 +443,15 @@ for (const file of files) {
       if (FORBIDDEN_IDENTIFIERS.has(node.text)) {
         report(node, node.text);
       } else if (
-        (node.text === 'window' || node.text === 'document') &&
-        !isNonReferenceWindowOrDocument(node)
+        FORBIDDEN_REFERENCE_GLOBALS.has(node.text) &&
+        !isNonReferenceGlobalIdentifier(node) &&
+        (node.text === 'window' || node.text === 'document' || !isLocallyBound(node.text))
       ) {
         report(node, node.text);
       }
     }
     ts.forEachChild(node, visit);
+    if (pushedScope) scopeStack.pop();
   };
 
   visit(sf);

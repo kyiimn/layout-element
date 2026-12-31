@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A: Blocked cases (24 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E: Blocked cases (38 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -55,6 +55,20 @@ const mustFail = [
   'export const i = new globalThis["Image"]();',
   "export const I = globalThis.Image;",
   "export const { Image: Img } = globalThis;",
+  'export const g = globalThis["doc" + "ument"];',
+  'export const g = globalThis[`doc${"ument"}`];',
+  'export const { ["doc" + "ument"]: d } = globalThis;',
+  "export const d = global.document;",
+  'export const g = global["window"];',
+  "const g = globalThis; export const d = g.document;",
+  'const g = globalThis as any; export const d = g["doc" + "ument"];',
+  "const g = self; const { document: d } = g;",
+  "for (const { document: d } of [globalThis]) { void d; }",
+  "let d: unknown; for ({ document: d } of [globalThis]) { void d; }",
+  "export const x = new XMLHttpRequest();",
+  "export const h = history.length;",
+  "export const n = navigator;",
+  "export const r = new Range();",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -63,7 +77,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A: Allowed cases (8 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E: Allowed cases (13 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -73,6 +87,11 @@ const mustPass = [
   "export const pick = (res: { document: number }) => { const { document: d } = res; return d; };",
   "export const assign = (res: { document: number }) => { let d = 0; ({ document: d } = res); return d; };",
   "export const fromObj = (obj: { Image: string }) => obj.Image;",
+  "const g = globalThis as { __filename?: string }; export const f = g.__filename;",
+  'export const c = typeof globalThis !== "undefined" ? (globalThis as { crypto?: unknown }).crypto : undefined;',
+  "export const fn = (location: string) => location.trim();",
+  "export interface IndexLocation { location: number; range: string; }",
+  "export const pickCfg = (cfg: { history: number[]; screen: number }) => cfg.history.length + cfg.screen;",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

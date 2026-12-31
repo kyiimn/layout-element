@@ -229,6 +229,40 @@ export const isValidInkManagerKey = (key: string): boolean => {
   return !isReservedSpotColorantName(key);
 };
 
+/**
+ * 정규화된 별색 판 키(`normalizeSpotPlateKey`) 기준 맵에서 `aliasTo` 순환 간선(back-edge)을
+ * 결정론적으로 제거하는 단일 SSOT 헬퍼.
+ *
+ * - `ink-alias.ts`의 `breakInkAliasCycles`(문서 정규화 Phase 1)와
+ *   `ColorResolver._applyInkManagerOverridesToSpec`(인쇄 해석 Phase 2)가
+ *   동일한 그래프 알고리즘을 공유하여 순환 입력에서도 색판 수렴 결과를 1:1 일치시킨다.
+ * - 맵의 값 객체 `entry.aliasTo`만 in-place 삭제하므로, 불변 입력이 필요한 호출자는
+ *   미리 얕은 사본 맵을 구성해 전달해야 한다.
+ */
+export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
+  overrideByPlate: Map<string, T>,
+): void {
+  for (const startPlate of overrideByPlate.keys()) {
+    const visitedPlates = new Set<string>([startPlate]);
+    let currentPlate = startPlate;
+    while (true) {
+      const entry = overrideByPlate.get(currentPlate);
+      if (!entry) break;
+      const next = entry.aliasTo;
+      if (typeof next !== "string" || next === "" || FORBIDDEN_SWATCH_KEYS.has(next)) break;
+      if (normalizeSpotColorantName(next) === null) break;
+      const nextPlate = normalizeSpotPlateKey(next);
+      if (visitedPlates.has(nextPlate)) {
+        delete entry.aliasTo;
+        break;
+      }
+      if (!overrideByPlate.has(nextPlate)) break;
+      visitedPlates.add(nextPlate);
+      currentPlate = nextPlate;
+    }
+  }
+}
+
 type MutableDeviceNColorant = {
   name: string;
   type: "process" | "spot";
@@ -1048,7 +1082,7 @@ export class ColorResolver {
    */
   private _assertReadyName(name: string, method: string): void {
     if (!this._ready) throw new Error("color map is not ready");
-    if (name === "default") {
+    if (normalizeReservedLookupName(name) === "default") {
       throw new Error(`ColorRegistryEngine.${method}: 'default' is a reserved name and cannot be used as a color name`);
     }
   }
@@ -1103,12 +1137,7 @@ export class ColorResolver {
    * 커스텀 스와치 키는 정확 일치 계약을 유지한다.
    */
   private _canonicalizeLookupName(name: string): string {
-    if (typeof name !== "string") return name;
-    const trimmed = name.trim();
-    if (trimmed !== name && SYSTEM_SWATCH_NAMES.has(trimmed)) {
-      return trimmed;
-    }
-    return name;
+    return normalizeReservedLookupName(name);
   }
 
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
@@ -1458,6 +1487,7 @@ export class ColorResolver {
         overrideByPlate.set(plateKey, entry);
       }
     }
+    breakPlateAliasCycles(overrideByPlate);
 
     const resolveSpotAction = (spotName: string): {
       canonicalSpotName: string;
@@ -1476,7 +1506,9 @@ export class ColorResolver {
         const ov = overrideByPlate.get(normalizeSpotPlateKey(current));
         if (!ov) break;
         if (ov.convertToProcess === true) convertToProcess = true;
-        if (ov.solidity !== undefined && solidityOverride === undefined) {
+        // 별칭 체인에서는 물리 정본 색판(마지막 도달 잉크)의 solidity를 우선 적용한다.
+        // 정본 색판에 solidity override가 없으면 직전 조상 잉크의 override가 유지된다.
+        if (ov.solidity !== undefined) {
           solidityOverride = ov.solidity;
         }
         const aliasTo = ov.aliasTo;
@@ -2165,14 +2197,28 @@ export class ColorResolver {
 }
 
 /**
+ * 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)과 예약 리터럴 `"default"`에 한해
+ * 앞뒤 공백을 제거해 정규 이름으로 통일한다(`WU-P58-04` exact-match 계약 보존).
+ * 커스텀 스와치 키(예: `" SpotA "`)는 원본 문자열을 그대로 반환한다.
+ */
+export function normalizeReservedLookupName(name: string): string {
+  if (typeof name !== "string") return name;
+  const trimmed = name.trim();
+  if (trimmed !== name && (trimmed === "default" || SYSTEM_SWATCH_NAMES.has(trimmed))) {
+    return trimmed;
+  }
+  return name;
+}
+
+/**
  * 비텍스트 페인트(배경·테두리·직선·대각선·이미지 착색)에서
  * 인쇄 색상/스펙 방출을 생략해야 하는 스와치명인지 판별한다.
  * DOM `resolveShapePaintCssColor`(`P56.1-M-H`)와 1:1 대칭 계약을 유지한다.
  */
 export function isSkippableShapePaintColorName(colorName: unknown): boolean {
   if (typeof colorName !== "string") return true;
-  const trimmed = colorName.trim();
-  return trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === "default";
+  const normalized = normalizeReservedLookupName(colorName);
+  return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || normalized === "default";
 }
 
 /**

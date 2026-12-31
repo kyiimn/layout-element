@@ -1576,16 +1576,20 @@ export const isLegacySwatchEntry = (entry: ColorSwatchEntry): boolean => isLegac
  */
 export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): Set<string> => {
   const refs = new Set<string>();
-  if (!set) return refs;
-  for (const entry of Object.values(set)) {
-    if (entry === undefined) continue;
+  if (!set || !isPlainObjectRecord(set)) return refs;
+  for (const [key, entry] of Object.entries(set)) {
+    if (FORBIDDEN_INK_KEYS.has(key) || entry === undefined) continue;
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined) continue;
     if (normalized.kind === "tint") {
-      if (normalized.parentName !== "") refs.add(normalized.parentName);
+      if (normalized.parentName !== "" && !FORBIDDEN_INK_KEYS.has(normalized.parentName)) {
+        refs.add(normalized.parentName);
+      }
     } else if (normalized.kind === "mixed-ink") {
       for (const comp of normalized.components) {
-        if (comp.name !== "") refs.add(comp.name);
+        if (comp.type === "spot" && comp.name !== "" && !FORBIDDEN_INK_KEYS.has(comp.name)) {
+          refs.add(comp.name);
+        }
       }
     }
   }

@@ -965,6 +965,54 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(merged.textStyle.color).toBe("ProcessRed");
   });
 
+  it("P64-M-D: collectSwatchInternalReferences ignores process mixed-ink components and forbidden keys", () => {
+    const colors: CMYKColorSet = {
+      SpotA: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotA",
+      },
+      SpotB: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+        spotName: "SpotB",
+      },
+      MixWithProcess: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 30 },
+          { name: "Black", type: "process", tint: 10 },
+          { name: "SpotA", type: "spot", tint: 50 },
+        ],
+      },
+      TintOfB: {
+        kind: "tint",
+        parentName: "SpotB",
+        tint: 40,
+      },
+    };
+    Object.defineProperty(colors, "__proto__", {
+      enumerable: true,
+      configurable: true,
+      value: { kind: "tint", parentName: "SpotPoison", tint: 50 },
+    });
+
+    const refs = collectSwatchInternalReferences(colors);
+    expect(refs.has("SpotA")).toBe(true);
+    expect(refs.has("SpotB")).toBe(true);
+    expect(refs.has("Cyan")).toBe(false);
+    expect(refs.has("Black")).toBe(false);
+    expect(refs.has("SpotPoison")).toBe(false);
+
+    expect(collectSwatchInternalReferences(undefined).size).toBe(0);
+    expect(collectSwatchInternalReferences(null as unknown as CMYKColorSet).size).toBe(0);
+    expect(collectSwatchInternalReferences([] as unknown as CMYKColorSet).size).toBe(0);
+  });
+
   it("protects PDF reserved spot names and never migrates ink overrides onto them", () => {
     for (const reserved of ["All", "None"]) {
       const doc = makeDoc();

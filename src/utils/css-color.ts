@@ -1,10 +1,13 @@
 import { ColorRegistry } from "@/resource";
+import {
+  isSkippableShapePaintColorName,
+  normalizeReservedLookupName,
+} from "@/engine/color-resolver";
 import { clampTintPercent } from "@/engine/tint";
 import {
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
-  SYSTEM_SWATCH_REGISTRATION,
   type InkManagerConfig,
   type PrintColorSpecOptions,
 } from "@/types";
@@ -17,15 +20,7 @@ export type DomOverprintOptions = {
 export const normalizeLookupColorName = (raw: string): string => {
   const trimmed = raw.trim();
   if (trimmed === "") return "";
-  if (
-    trimmed === SYSTEM_SWATCH_NONE ||
-    trimmed === SYSTEM_SWATCH_PAPER ||
-    trimmed === SYSTEM_SWATCH_BLACK ||
-    trimmed === SYSTEM_SWATCH_REGISTRATION
-  ) {
-    return trimmed;
-  }
-  return raw;
+  return normalizeReservedLookupName(raw);
 };
 
 /**
@@ -178,9 +173,7 @@ export const resolveShapePaintCssColor = (
   name: string | undefined,
   tint?: number,
 ): string | undefined => {
-  if (typeof name !== "string") return undefined;
-  const trimmed = name.trim();
-  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === "default") {
+  if (isSkippableShapePaintColorName(name)) {
     return undefined;
   }
   return resolveOptionalCssColor(name, tint);

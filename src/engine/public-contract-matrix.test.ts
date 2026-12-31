@@ -20,6 +20,7 @@ import {
   isLegacyCmykColor,
   isPlainObjectRecord,
   isReservedSpotColorantName,
+  isSkippableShapePaintColorName,
   isSystemSwatchName,
   isValidIdentifierString,
   isValidInkManagerKey as colorResolverIsValidInkManagerKey,
@@ -77,7 +78,7 @@ import { join } from "node:path";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
 import { isNodeJs } from "./image-decoder";
 import { mergeMasterCanvasData } from "./master-ops";
 import {
@@ -4596,6 +4597,204 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         { isEntryValid: isValid },
       );
       expect(coexisting[nfc]).toEqual({ convertToProcess: true });
+    });
+  });
+
+  describe("Patch 64 — Public Contract Matrix (Matrix A–C)", () => {
+    it("P64-M-A: alias chains prefer canonical target solidity and stay order-independent in DeviceN", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        SpotB: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 }, spotName: "SpotB" },
+        SpotC: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 0, y: 255, k: 0 }, spotName: "SpotC" },
+        MixAB: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotA", type: "spot", tint: 50 },
+            { name: "SpotB", type: "spot", tint: 30 },
+          ],
+        },
+        MixBA: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotB", type: "spot", tint: 30 },
+            { name: "SpotA", type: "spot", tint: 50 },
+          ],
+        },
+      });
+
+      const ink2Hop = {
+        inks: {
+          SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+          SpotB: { solidity: 0.9 },
+        },
+      };
+      const specA = resolver.getPrintColorSpec("SpotA", { applyInkManagerOverrides: true, inkManager: ink2Hop });
+      const specB = resolver.getPrintColorSpec("SpotB", { applyInkManagerOverrides: true, inkManager: ink2Hop });
+      expect(specA.kind === "spot" ? { spotName: specA.spotName, solidity: specA.solidity } : null).toEqual({
+        spotName: "SpotB",
+        solidity: 0.9,
+      });
+      expect(specB.kind === "spot" ? { spotName: specB.spotName, solidity: specB.solidity } : null).toEqual({
+        spotName: "SpotB",
+        solidity: 0.9,
+      });
+
+      const ink3Hop = {
+        inks: {
+          SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+          SpotB: { aliasTo: "SpotC" },
+          SpotC: { solidity: 0.85 },
+        },
+      };
+      const spec3 = resolver.getPrintColorSpec("SpotA", { applyInkManagerOverrides: true, inkManager: ink3Hop });
+      expect(spec3.kind === "spot" ? { spotName: spec3.spotName, solidity: spec3.solidity } : null).toEqual({
+        spotName: "SpotC",
+        solidity: 0.85,
+      });
+
+      const inkAncestorFallback = {
+        inks: {
+          SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+          SpotB: {},
+        },
+      };
+      const specFallback = resolver.getPrintColorSpec("SpotA", { applyInkManagerOverrides: true, inkManager: inkAncestorFallback });
+      expect(specFallback.kind === "spot" ? { spotName: specFallback.spotName, solidity: specFallback.solidity } : null).toEqual({
+        spotName: "SpotB",
+        solidity: 0.2,
+      });
+
+      const mixAB = resolver.getPrintColorSpec("MixAB", { applyInkManagerOverrides: true, inkManager: ink2Hop });
+      const mixBA = resolver.getPrintColorSpec("MixBA", { applyInkManagerOverrides: true, inkManager: ink2Hop });
+      expect(mixAB.kind).toBe("devicen");
+      expect(mixBA.kind).toBe("devicen");
+      if (mixAB.kind === "devicen" && mixBA.kind === "devicen") {
+        expect(mixAB.colorants).toHaveLength(1);
+        expect(mixBA.colorants).toHaveLength(1);
+        expect(mixAB.colorants[0]?.name).toBe("SpotB");
+        expect(mixBA.colorants[0]?.name).toBe("SpotB");
+        expect(mixAB.colorants[0]?.solidity).toBe(0.9);
+        expect(mixBA.colorants[0]?.solidity).toBe(0.9);
+      }
+    });
+
+    it("P64-M-B: cyclic aliasTo converges 1:1 with breakInkAliasCycles without mutating frozen inkManager", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        SpotB: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 }, spotName: "SpotB" },
+        SpotC: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 0, y: 255, k: 0 }, spotName: "SpotC" },
+        [nfc]: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 100, m: 0, y: 0, k: 0 }, spotName: nfc },
+      });
+
+      // 2-node cycle with frozen input
+      const cyc2 = Object.freeze({
+        inks: Object.freeze({
+          SpotA: Object.freeze({ aliasTo: "SpotB", solidity: 0.2 }),
+          SpotB: Object.freeze({ aliasTo: "SpotA", solidity: 0.9 }),
+        }),
+      });
+      const r2A = resolver.getPrintColorSpec("SpotA", { applyInkManagerOverrides: true, inkManager: cyc2 });
+      const r2B = resolver.getPrintColorSpec("SpotB", { applyInkManagerOverrides: true, inkManager: cyc2 });
+      expect(r2A.kind === "spot" ? { spotName: r2A.spotName, solidity: r2A.solidity } : null).toEqual({
+        spotName: "SpotB",
+        solidity: 0.9,
+      });
+      expect(r2B.kind === "spot" ? { spotName: r2B.spotName, solidity: r2B.solidity } : null).toEqual({
+        spotName: "SpotB",
+        solidity: 0.9,
+      });
+      expect(cyc2.inks.SpotB.aliasTo).toBe("SpotA");
+
+      // 3-node cycle parity with breakInkAliasCycles
+      const cyc3 = {
+        SpotA: { aliasTo: "SpotB" },
+        SpotB: { aliasTo: "SpotC" },
+        SpotC: { aliasTo: "SpotA" },
+      };
+      const cyc3Copy = structuredClone(cyc3);
+      breakInkAliasCycles(cyc3Copy);
+      expect(cyc3Copy.SpotC.aliasTo).toBeUndefined();
+      for (const name of ["SpotA", "SpotB", "SpotC"]) {
+        const res = resolver.getPrintColorSpec(name, {
+          applyInkManagerOverrides: true,
+          inkManager: { inks: cyc3 },
+        });
+        expect(res.kind).toBe("spot");
+        if (res.kind === "spot") expect(res.spotName).toBe("SpotC");
+      }
+
+      // Self-alias preserves solidity
+      const selfInk = { inks: { SpotA: { aliasTo: "SpotA", solidity: 0.6 } } };
+      const selfRes = resolver.getPrintColorSpec("SpotA", { applyInkManagerOverrides: true, inkManager: selfInk });
+      expect(selfRes.kind === "spot" ? { spotName: selfRes.spotName, solidity: selfRes.solidity } : null).toEqual({
+        spotName: "SpotA",
+        solidity: 0.6,
+      });
+
+      // NFC/NFD mixed cycle matches breakInkAliasCycles
+      const nfcCycle = {
+        [nfc]: { aliasTo: "SpotB" },
+        [nfd]: { aliasTo: "SpotC" },
+        SpotB: { aliasTo: nfd },
+      };
+      const nfcCopy = structuredClone(nfcCycle);
+      breakInkAliasCycles(nfcCopy);
+      expect(nfcCopy.SpotB.aliasTo).toBeUndefined();
+      const nfcRes = resolver.getPrintColorSpec(nfc, {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: nfcCycle },
+      });
+      const bRes = resolver.getPrintColorSpec("SpotB", {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: nfcCycle },
+      });
+      expect(nfcRes.kind === "spot" ? nfcRes.spotName : null).toBe("SpotB");
+      expect(bRes.kind === "spot" ? bRes.spotName : null).toBe("SpotB");
+    });
+
+    it("P64-M-C: reserved 'default' trims consistently across resolver/DOM/print while preserving WU-P58-04 exact-match", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+      });
+
+      for (const variant of ["default", " default ", "\tdefault\n"]) {
+        expect(() => resolver.get(variant)).toThrow(/reserved name/);
+        expect(() => resolver.getCSSColor(variant)).toThrow(/reserved name/);
+        expect(() => resolver.isSpot(variant)).toThrow(/reserved name/);
+        expect(() => resolver.getPrintColorSpec(variant)).toThrow(/reserved name/);
+      }
+
+      for (const skippable of ["default", " default ", "[None]", " [None] "]) {
+        expect(isSkippableShapePaintColorName(skippable)).toBe(true);
+        expect(resolveOptionalPrintColorSpec(resolver, skippable)).toBeUndefined();
+        expect(resolveOptionalPrintCmyk(resolver, skippable)).toBeUndefined();
+        expect(resolveShapePaintCssColor(skippable)).toBeUndefined();
+      }
+
+      const prevRegistry = ColorRegistry.getInstance();
+      const prevReady = prevRegistry.ready;
+      prevRegistry.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+      });
+      try {
+        expect(resolveCssColorName(" default ", 50)).toBe("#808080");
+        expect(resolveTextFillCssColor(" default ", 50)).toBe("#808080");
+        expect(isVisibleColorOverprint(" default ", true, "#000000", undefined)).toBe(true);
+        expect(isVisibleColorOverprint(" default ", true, "#FFFFFF", 0)).toBe(false);
+      } finally {
+        if (!prevReady) {
+          (prevRegistry as unknown as { _ready: boolean })._ready = false;
+        }
+      }
+
+      // WU-P58-04 exact-match preserved for custom swatch keys
+      expect(resolver.isSpot(" SpotA ")).toBe(false);
+      expect(resolver.getCSSColor(" SpotA ")).toBe("#000000");
     });
   });
 });

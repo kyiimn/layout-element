@@ -11,6 +11,7 @@ import {
   type SpotInkOverride,
 } from "../types";
 import {
+  breakPlateAliasCycles,
   isPlainObjectRecord,
   isValidIdentifierString,
   isValidInkManagerKey,
@@ -101,29 +102,15 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     }
     plateToKey.set(plate, key);
   }
-  // Pass 1: color-resolver.ts overrideByPlate와 1:1 동일한 정본 키 그래프에서만 순환 간선 제거
-  for (const startName of plateToKey.values()) {
-    const visitedPlates = new Set<string>([normalizeSpotPlateKey(startName)]);
-    let current = startName;
-    while (true) {
-      const entry = Object.prototype.hasOwnProperty.call(inks, current)
-        ? inks[current]
-        : undefined;
-      if (!isPlainObjectRecord(entry)) break;
-      const next = entry.aliasTo;
-      if (typeof next !== "string" || next === "" || FORBIDDEN_INK_KEYS.has(next)) break;
-      if (normalizeSpotColorantName(next) === null) break;
-      const nextPlate = normalizeSpotPlateKey(next);
-      if (visitedPlates.has(nextPlate)) {
-        delete entry.aliasTo;
-        break;
-      }
-      const resolvedNext = plateToKey.get(nextPlate);
-      if (resolvedNext === undefined || FORBIDDEN_INK_KEYS.has(resolvedNext)) break;
-      visitedPlates.add(nextPlate);
-      current = resolvedNext;
+  // Pass 1: color-resolver.ts와 1:1 동일한 SSOT 그래프 알고리즘으로 정본 키 그래프의 순환 간선 제거
+  const canonicalEntries = new Map<string, SpotInkOverride>();
+  for (const [plate, key] of plateToKey.entries()) {
+    const entry = Object.prototype.hasOwnProperty.call(inks, key) ? inks[key] : undefined;
+    if (isPlainObjectRecord(entry)) {
+      canonicalEntries.set(plate, entry as SpotInkOverride);
     }
   }
+  breakPlateAliasCycles(canonicalEntries);
   // Pass 2: 섀도된 비정본 키(예: NFC 공존 시 NFD 키)는 정본 간선을 변이하지 않고
   // 자신의 직접 자기참조(self-plate)만 정리한다.
   for (const key of validKeys) {
