@@ -1981,3 +1981,119 @@ describe("spot color DOM component regressions", () => {
     expect(img.getAttribute("data-overprint")).toBe("true");
   });
 });
+
+describe("Patch 61 — DOM & Edit Overprint Parity (P61-M-I..L)", () => {
+  beforeEach(() => {
+    ensureDomShims();
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "SpotRed",
+      },
+      PaperCustom: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        systemRole: "paper",
+      },
+    });
+  });
+
+  it("P61-M-I (T1-04): resolveTextFillCssColor normalizes 'default' to [Black] while preserving empty string inheritance", () => {
+    expect(resolveTextFillCssColor("default", 50)).toBe(resolveCssColorName("[Black]", 50));
+    expect(resolveTextFillCssColor("default", 0)).toBe(resolveCssColorName("[Black]", 0));
+    expect(resolveTextFillCssColor("default", 100)).toBe(resolveCssColorName("[Black]", 100));
+    expect(resolveTextFillCssColor("", 100)).toBeUndefined();
+  });
+
+  it("P61-M-J (T3-02): column _applyInlineOverrides treats padded custom spot consistently for stroke and data-overprint", async () => {
+    const { LayoutColumnElement } = await import("./column.element");
+    const run = (outlineColor: string) => {
+      const el = document.createElement("span");
+      const fakeCol = {
+        model: { fontSize: 10, effectiveTextStyle: { fontSize: 10 }, declaredTextStyle: { fontSize: 10 }, inheritStyle: {} },
+      };
+      (LayoutColumnElement.prototype as unknown as {
+        _applyInlineOverrides: (el: HTMLSpanElement, style: TextInlineStyle) => void;
+      })._applyInlineOverrides.call(fakeCol, el, {
+        outline: 0.1,
+        outlineColor,
+        outlineColorOverprint: true,
+      });
+      return el;
+    };
+
+    // resolveTextRunPaint (text-color-inheritance.ts:205) trims outlineColor to "SpotRed",
+    // so both webkitTextStroke and data-overprint remain 1:1 symmetric.
+    const paddedCustom = run(" SpotRed ");
+    expect(paddedCustom.style.webkitTextStroke).toBe("1mm #FF0000");
+    expect(paddedCustom.getAttribute("data-overprint")).toBe("true");
+
+    const exactSpot = run("SpotRed");
+    expect(exactSpot.style.webkitTextStroke).not.toBe("");
+    expect(exactSpot.getAttribute("data-overprint")).toBe("true");
+
+    const paddedSystem = run(" [Black] ");
+    expect(paddedSystem.style.webkitTextStroke).not.toBe("");
+    expect(paddedSystem.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P61-M-K (T3-03): td set data syncs data-overprint while disconnected and ignores padded custom paper swatches", () => {
+    const td = document.createElement("x-layout-td") as LayoutTableCellElement;
+    expect(td.isConnected).toBe(false);
+    td.data = { id: "c1", backgroundColor: "SpotRed", backgroundOverprint: true } as never;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+    td.data = { id: "c1", backgroundColor: "[Paper]", backgroundOverprint: true } as never;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    // Untrimmed custom " PaperCustom " does not match exact key "PaperCustom" (systemRole: "paper")
+    // and falls back to K100 process in ColorResolver, matching _applyStyle and _syncHostOverprintAttribute.
+    td.data = { id: "c1", backgroundColor: " PaperCustom ", backgroundOverprint: true } as never;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+    td.data = { id: "c1", backgroundColor: "PaperCustom", backgroundOverprint: true } as never;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+  });
+
+  it("P61-M-L (T3-04): column and text-edit-controller suppress both stroke and data-overprint when fontSize <= 0", async () => {
+    const { LayoutColumnElement } = await import("./column.element");
+    const colEl = document.createElement("span");
+    const fakeCol = {
+      model: { fontSize: 0, effectiveTextStyle: { fontSize: 0 }, declaredTextStyle: { fontSize: 0 }, inheritStyle: {} },
+    };
+    (LayoutColumnElement.prototype as unknown as {
+      _applyInlineOverrides: (el: HTMLSpanElement, style: TextInlineStyle) => void;
+    })._applyInlineOverrides.call(fakeCol, colEl, {
+      fontSize: 0,
+      outline: 0.1,
+      outlineColor: "SpotRed",
+      outlineColorOverprint: true,
+    });
+    expect(colEl.style.webkitTextStroke).toBe("");
+    expect(colEl.hasAttribute("data-overprint")).toBe(false);
+
+    const tecEl = document.createElement("span");
+    const fakeTec = {
+      _textFrame: { model: { fontSize: 0, effectiveTextStyle: { fontSize: 0 }, declaredTextStyle: { fontSize: 0 }, inheritStyle: {} } },
+    };
+    (TextEditController.prototype as unknown as {
+      _applyOptimisticInlineOverrides: (
+        this: typeof fakeTec,
+        span: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        model: typeof fakeTec._textFrame.model,
+      ) => void;
+    })._applyOptimisticInlineOverrides.call(
+      fakeTec,
+      tecEl,
+      { fontSize: 0, outline: 0.1, outlineColor: "SpotRed", outlineColorOverprint: true },
+      fakeTec._textFrame.model,
+    );
+    expect(tecEl.style.webkitTextStroke).toBe("");
+    expect(tecEl.hasAttribute("data-overprint")).toBe(false);
+  });
+});

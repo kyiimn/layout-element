@@ -207,6 +207,7 @@ export class LayoutTableCellElement extends HTMLElement {
         (this as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = wasRebuilding;
       }
 
+      this._syncHostOverprintAttribute();
       if (!wasRebuilding) {
         this.layout();
         void this.render();
@@ -661,7 +662,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const colorRegistry = ColorRegistry.getInstance();
     const trimmedBg = this._backgroundColor?.trim() ?? '';
     const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
+      ? (resolveOptionalCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent')
       : 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const bg = backgroundNone
@@ -689,11 +690,11 @@ export class LayoutTableCellElement extends HTMLElement {
   private _syncHostOverprintAttribute(): void {
     const trimmedBg = this._backgroundColor?.trim() ?? '';
     const bgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
+      ? (resolveOptionalCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent')
       : 'transparent';
     const trimmedDiag = this._diagonalColor?.trim() ?? '';
     const diagCss = trimmedDiag !== '' && trimmedDiag !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedDiag, this._diagonalTint) ?? 'transparent')
+      ? (resolveOptionalCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent')
       : 'transparent';
     const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;
     const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint);

@@ -143,11 +143,19 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'instanceof',
   'new',
   'of',
+  'else',
+  'do',
 ]);
 
-function canStartRegex(prevNonWs, prevWord) {
-  if (prevNonWs === '') return true;
-  if ('([,{;:?!&|=+-*%^~<>'.includes(prevNonWs)) return true;
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+const REGEX_PREFIX_TOKENS = new Set([
+  '', '(', '[', ',', '{', ';', ':', '?', '!', '&', '|', '=', '+', '-', '*', '%', '^', '~', '<', '>',
+  ')_ctrl', '}_block',
+]);
+
+function canStartRegex(prevToken, prevWord) {
+  if (REGEX_PREFIX_TOKENS.has(prevToken)) return true;
   return REGEX_PREFIX_KEYWORDS.has(prevWord);
 }
 
@@ -159,6 +167,9 @@ function stripCommentsAndStrings(src) {
   let inBlock = false;
   let prevNonWs = '';
   let prevWord = '';
+  let prevWasDot = false;
+  const parenIsCtrlStack = [];
+  const braceIsExprStack = [];
   // Stack of brace depths for active template literal `${ ... }` interpolations.
   const templateBraceStack = [];
   const consumeTemplateLiteral = () => {
@@ -281,6 +292,58 @@ function stripCommentsAndStrings(src) {
       }
     }
     const ch = src[i];
+    if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
+      out.push(ch, ch);
+      prevNonWs = ch + ch; // '++' 또는 '--'는 REGEX_PREFIX_TOKENS에 없으므로 후속 '/'는 나눗셈
+      prevWord = '';
+      prevWasDot = false;
+      i += 2;
+      continue;
+    }
+    if (ch === '(') {
+      parenIsCtrlStack.push(CONTROL_PAREN_KEYWORDS.has(prevWord) && !prevWasDot);
+      out.push('(');
+      prevNonWs = '(';
+      prevWord = '';
+      prevWasDot = false;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      const isCtrl = parenIsCtrlStack.pop() === true;
+      out.push(')');
+      prevNonWs = isCtrl ? ')_ctrl' : ')';
+      prevWord = '';
+      prevWasDot = false;
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      const isExprObj =
+        (REGEX_PREFIX_TOKENS.has(prevNonWs) &&
+          prevNonWs !== '' &&
+          prevNonWs !== ';' &&
+          prevNonWs !== '{' &&
+          prevNonWs !== ')_ctrl' &&
+          prevNonWs !== '}_block') ||
+        (REGEX_PREFIX_KEYWORDS.has(prevWord) && prevWord !== 'else' && prevWord !== 'do');
+      braceIsExprStack.push(isExprObj);
+      out.push('{');
+      prevNonWs = '{';
+      prevWord = '';
+      prevWasDot = false;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      const isExprObj = braceIsExprStack.pop() === true;
+      out.push('}');
+      prevNonWs = isExprObj ? '}' : '}_block';
+      prevWord = '';
+      prevWasDot = false;
+      i++;
+      continue;
+    }
     if (/[a-zA-Z0-9_$]/.test(ch)) {
       let word = '';
       while (i < n && /[a-zA-Z0-9_$]/.test(src[i])) {
@@ -288,14 +351,16 @@ function stripCommentsAndStrings(src) {
         out.push(src[i]);
         i++;
       }
-      prevWord = word;
+      prevWord = prevWasDot ? '' : word;
       prevNonWs = word[word.length - 1];
+      prevWasDot = false;
       continue;
     }
     out.push(ch);
     if (!/\s/.test(ch)) {
       prevNonWs = ch;
       prevWord = '';
+      prevWasDot = ch === '.';
     }
     i++;
   }

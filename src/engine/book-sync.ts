@@ -894,7 +894,7 @@ const planMasters = (
     if (idx === undefined) {
       next.push(incoming);
       events.push({ category: "masters", kind: "added", key });
-    } else if (areStructuredValuesEqual(next[idx], incoming)) {
+    } else if (areStructuredValuesEqual(cleanMasterColorDefaults(clone(next[idx]!)), incoming)) {
       events.push({ category: "masters", kind: "unchanged", key });
     } else {
       next[idx] = incoming;
@@ -975,7 +975,7 @@ const planOptionsObject = <T extends object>(
   if (target === undefined) {
     return { events: [{ category, kind: "added", key }], next: incoming };
   }
-  if (areStructuredValuesEqual(target, incoming)) {
+  if (areStructuredValuesEqual(cleanNoteOptionsColorDefaults(clone(target)), incoming)) {
     return { events: [{ category, kind: "unchanged", key }], next: target };
   }
   return { events: [{ category, kind: "updated", key }], next: incoming };
@@ -990,15 +990,29 @@ const remapInkManagerByNfcMap = (
   }
   const cloned = clone(inkManager);
   const remappedInks: Record<string, SpotInkOverride> = Object.create(null);
-  for (const [k, v] of Object.entries(cloned.inks ?? {})) {
-    const mappedKey = nfcMap.get(k) ?? k;
-    if (FORBIDDEN_INK_KEYS.has(k) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
+  const nonSurviving: Array<[string, string, SpotInkOverride]> = [];
+  const remapEntry = (v: SpotInkOverride): SpotInkOverride => {
     const entry = clone(v);
     if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
       entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;
     }
-    if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey) || k === mappedKey) {
-      remappedInks[mappedKey] = entry;
+    return entry;
+  };
+  // Pass 1: 생존 키(k === mappedKey) 최우선 배치
+  for (const [k, v] of Object.entries(cloned.inks ?? {})) {
+    const mappedKey = nfcMap.get(k) ?? k;
+    if (FORBIDDEN_INK_KEYS.has(k) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
+    if (k === mappedKey) {
+      remappedInks[mappedKey] = remapEntry(v);
+    } else {
+      nonSurviving.push([k, mappedKey, v]);
+    }
+  }
+  // Pass 2: 비생존 충돌 키는 코드포인트 오름차순으로 결정론적 해소 (document-normalize.ts / color-references.ts SSOT 대칭)
+  nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (const [, mappedKey, v] of nonSurviving) {
+    if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
+      remappedInks[mappedKey] = remapEntry(v);
     }
   }
   cloned.inks = remappedInks;
@@ -1238,6 +1252,44 @@ export const synchronizeBook = (
   return { book, documents, changedDocumentIds, reports };
 };
 
+const remapColorDependentPlanTargets = (
+  target: DocumentData,
+  nfcRemapMap: ReadonlyMap<string, string> | undefined,
+  deletedMixedKeys: ReadonlySet<string> | undefined,
+): {
+  masters: DocumentData["masters"];
+  footnoteOptions: DocumentData["footnoteOptions"];
+  endnoteOptions: DocumentData["endnoteOptions"];
+} => {
+  const hasNfc = nfcRemapMap !== undefined && nfcRemapMap.size > 0;
+  const hasDeleted = deletedMixedKeys !== undefined && deletedMixedKeys.size > 0;
+  if (!hasNfc && !hasDeleted) {
+    return {
+      masters: target.masters,
+      footnoteOptions: target.footnoteOptions,
+      endnoteOptions: target.endnoteOptions,
+    };
+  }
+  const slice = {} as DocumentData;
+  if (target.masters !== undefined) slice.masters = clone(target.masters);
+  if (target.footnoteOptions !== undefined) slice.footnoteOptions = clone(target.footnoteOptions);
+  if (target.endnoteOptions !== undefined) slice.endnoteOptions = clone(target.endnoteOptions);
+  if (hasNfc) {
+    remapDocumentColorNamesInPlace(slice, (name) => nfcRemapMap.get(name) ?? name);
+  }
+  if (hasDeleted) {
+    remapDocumentColorNamesInPlace(
+      slice,
+      (name) => (deletedMixedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name),
+    );
+  }
+  return {
+    masters: slice.masters,
+    footnoteOptions: slice.footnoteOptions,
+    endnoteOptions: slice.endnoteOptions,
+  };
+};
+
 const planDocumentSyncEvents = (
   source: DocumentData,
   target: DocumentData,
@@ -1253,6 +1305,11 @@ const planDocumentSyncEvents = (
     target.inkManager,
     colorsOutcome.nfcRemapMap,
   );
+  const remappedTargets = remapColorDependentPlanTargets(
+    target,
+    colorsOutcome.nfcRemapMap,
+    colorsOutcome.deletedMixedKeys,
+  );
   return [
   ...planNamedStyles(source.styles, target.styles, options).events,
   ...colorsOutcome.events,
@@ -1266,7 +1323,7 @@ const planDocumentSyncEvents = (
     colorsOutcome.deletedMixedKeys,
     colorsOutcome.demotedSpotKeys,
   ).events,
-  ...planMasters(source.masters, target.masters, options).events,
+  ...planMasters(source.masters, remappedTargets.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(
     source.tocStyles,
     target.tocStyles,
@@ -1282,13 +1339,13 @@ const planDocumentSyncEvents = (
   ...planLists(source.lists, target.lists, options).events,
   ...planOptionsObject<FootnoteOptions>(
     source.footnoteOptions,
-    target.footnoteOptions,
+    remappedTargets.footnoteOptions,
     options.footnoteOptions === true,
     "footnoteOptions",
   ).events,
   ...planOptionsObject<EndnoteOptions>(
     source.endnoteOptions,
-    target.endnoteOptions,
+    remappedTargets.endnoteOptions,
     options.endnoteOptions === true,
     "endnoteOptions",
   ).events,

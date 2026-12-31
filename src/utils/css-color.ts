@@ -166,6 +166,9 @@ export const resolveTextFillCssColor = (
   tint?: number,
 ): string | undefined => {
   const lookup = typeof name === "string" ? normalizeLookupColorName(name) : "";
+  if (lookup === "default") {
+    return resolveCssColorName(SYSTEM_SWATCH_BLACK, tint);
+  }
   if (lookup !== "") {
     return resolveOptionalCssColor(lookup, tint);
   }

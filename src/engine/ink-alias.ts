@@ -86,8 +86,11 @@ export const isValidInkAliasTargetName = (name: string): boolean => {
 export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void => {
   if (!isPlainObjectRecord(inks)) return;
   const plateToKey = new Map<string, string>();
+  const validKeys: string[] = [];
   for (const key of Object.keys(inks)) {
-    if (FORBIDDEN_INK_KEYS.has(key)) continue;
+    if (FORBIDDEN_INK_KEYS.has(key) || !isValidInkManagerKey(key)) continue;
+    if (!isPlainObjectRecord(inks[key])) continue;
+    validKeys.push(key);
     const plate = normalizeSpotPlateKey(key);
     const prevKey = plateToKey.get(plate);
     if (prevKey !== undefined) {
@@ -98,8 +101,8 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     }
     plateToKey.set(plate, key);
   }
-  for (const startName of Object.keys(inks)) {
-    if (FORBIDDEN_INK_KEYS.has(startName)) continue;
+  // Pass 1: color-resolver.ts overrideByPlate와 1:1 동일한 정본 키 그래프에서만 순환 간선 제거
+  for (const startName of plateToKey.values()) {
     const visitedPlates = new Set<string>([normalizeSpotPlateKey(startName)]);
     let current = startName;
     while (true) {
@@ -114,12 +117,22 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
         delete entry.aliasTo;
         break;
       }
-      const resolvedNext = Object.prototype.hasOwnProperty.call(inks, next)
-        ? next
-        : plateToKey.get(nextPlate);
+      const resolvedNext = plateToKey.get(nextPlate);
       if (resolvedNext === undefined || FORBIDDEN_INK_KEYS.has(resolvedNext)) break;
       visitedPlates.add(nextPlate);
       current = resolvedNext;
+    }
+  }
+  // Pass 2: 섀도된 비정본 키(예: NFC 공존 시 NFD 키)는 정본 간선을 변이하지 않고
+  // 자신의 직접 자기참조(self-plate)만 정리한다.
+  for (const key of validKeys) {
+    const plate = normalizeSpotPlateKey(key);
+    if (plateToKey.get(plate) === key) continue;
+    const entry = inks[key];
+    if (!isPlainObjectRecord(entry)) continue;
+    const next = entry.aliasTo;
+    if (typeof next === "string" && next !== "" && normalizeSpotPlateKey(next) === plate) {
+      delete entry.aliasTo;
     }
   }
 };

@@ -3709,4 +3709,288 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       }
     });
   });
+
+  describe("Patch 61 — Public Contract Matrix (P61-M-A..H)", () => {
+    it("P61-M-A (T1-01): breakInkAliasCycles follows NFC canonical graph without letting shadowed key delete canonical edge", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const inks = {
+        SpotB: { aliasTo: nfd },
+        [nfd]: { aliasTo: "SpotB" },
+        [nfc]: { aliasTo: "DeadEnd" },
+      };
+      breakInkAliasCycles(inks);
+      expect(inks.SpotB.aliasTo).toBe(nfd);
+      expect(inks[nfc].aliasTo).toBe("DeadEnd");
+
+      // Shadowed self-plate alias is deleted while canonical entry stays intact
+      const inksSelf = {
+        [nfd]: { aliasTo: nfd },
+        [nfc]: { aliasTo: "DeadEnd" },
+      };
+      breakInkAliasCycles(inksSelf);
+      expect(inksSelf[nfd].aliasTo).toBeUndefined();
+      expect(inksSelf[nfc].aliasTo).toBe("DeadEnd");
+    });
+
+    it("P61-M-B (T1-02): breakInkAliasCycles ignores invalid padded keys and non-object entries", () => {
+      const inks = {
+        "SpotA ": { aliasTo: "SpotB" },
+        SpotA: { aliasTo: "DeadEnd" },
+        SpotB: { aliasTo: "SpotA" },
+        Bad: null as never,
+      };
+      expect(() => breakInkAliasCycles(inks)).not.toThrow();
+      expect(inks.SpotB.aliasTo).toBe("SpotA");
+    });
+
+    it("P61-M-C (T1-03): ColorResolver blocks poisoned 'default' key in init and _resolveEntry", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        default: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "PoisonedDefault",
+        },
+        TintD: { kind: "tint", parentName: "default", tint: 50 },
+      } as CMYKColorSet);
+      expect(resolver.isSpot("TintD")).toBe(false);
+      expect(resolver.getPrintColorSpec("TintD").kind).toBe("process");
+      expect(() => resolver.get("default")).toThrow();
+    });
+
+    it("P61-M-D (T1-05): devicen alias merge picks canonical alternate/solidity regardless of component order", () => {
+      const altA = { model: "cmyk" as const, cmyk: { c: 255, m: 0, y: 0, k: 0 } };
+      const altB = { model: "cmyk" as const, cmyk: { c: 0, m: 255, y: 0, k: 0 } };
+      const buildSpec = (components: Array<{ name: string; type: "spot"; tint: number }>) => {
+        const resolver = new ColorResolver();
+        resolver.init({
+          ...createDefaultSystemSwatches(),
+          SpotA: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 255, m: 0, y: 0, k: 0 },
+            spotName: "SpotA",
+            solidity: 0.3,
+          },
+          SpotB: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 0, k: 0 },
+            spotName: "SpotB",
+            solidity: 0.9,
+          },
+          SpotC: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 0, y: 255, k: 0 },
+            spotName: "SpotC",
+            solidity: 0.5,
+          },
+          Mix: { kind: "mixed-ink", components },
+        } as CMYKColorSet);
+        const spec = resolver.getPrintColorSpec("Mix", {
+          inkManager: { inks: { SpotA: { aliasTo: "SpotB" } } },
+          applyInkManagerOverrides: true,
+        });
+        expect(spec.kind).toBe("devicen");
+        if (spec.kind !== "devicen") throw new Error("expected devicen");
+        return spec.colorants.find((c) => c.name === "SpotB");
+      };
+      const forward = buildSpec([
+        { name: "SpotA", type: "spot", tint: 40 },
+        { name: "SpotB", type: "spot", tint: 60 },
+        { name: "SpotC", type: "spot", tint: 20 },
+      ]);
+      const reverse = buildSpec([
+        { name: "SpotB", type: "spot", tint: 60 },
+        { name: "SpotA", type: "spot", tint: 40 },
+        { name: "SpotC", type: "spot", tint: 20 },
+      ]);
+      expect(forward).toEqual(reverse);
+      expect(forward?.tint).toBe(76);
+      expect(forward?.solidity).toBe(0.9);
+      expect(forward?.alternate).toEqual(altB);
+      expect(forward?.alternate).not.toEqual(altA);
+    });
+
+    it("P61-M-E (T2-01): planMasters and planOptionsObject canonicalize both sides symmetrically", () => {
+      const makeDoc = (id: string) =>
+        makeMinimalDoc({
+          id,
+          masters: [
+            {
+              id: "m1",
+              prefix: "A",
+              name: "Master A",
+              textStyle: { color: "SpotA", colorTint: 150, colorOverprint: "bad" as unknown as boolean },
+              pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+            } as never,
+          ],
+          footnoteOptions: {
+            rule: { color: "SpotA", tint: 150, overprint: "yes" as unknown as boolean },
+          } as never,
+          endnoteOptions: {
+            rule: { color: "SpotA", tint: null as unknown as number },
+          } as never,
+        });
+      const source = makeDoc("src-p61e");
+      const target = makeDoc("tgt-p61e");
+      const targetSnapshot = structuredClone(target);
+      const opts = { colors: false, masters: true, footnoteOptions: true, endnoteOptions: true };
+      const { report } = synchronizeBookDocument(source, target, opts);
+      expect(report.counts.updated).toBe(0);
+      expect(report.counts.added).toBe(0);
+
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p61e",
+          name: "b-p61e",
+          styleSourceDocumentId: "src-p61e",
+          documents: [
+            { id: "src-p61e", name: "s", path: "s" },
+            { id: "tgt-p61e", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p61e", source],
+          ["tgt-p61e", target],
+        ]),
+        opts,
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+      expect(target).toEqual(targetSnapshot);
+    });
+
+    it("P61-M-F (T2-02): planDocumentSyncEvents remaps masters and note options identically to synchronizeBookDocument", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const makeDoc = (id: string, colorName: string) =>
+        makeMinimalDoc({
+          id,
+          colors: { ...createDefaultSystemSwatches(), [colorName]: makeSpot(colorName) },
+          masters: [
+            {
+              id: "m1",
+              prefix: "A",
+              name: "Master A",
+              textStyle: { color: colorName },
+              pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+            } as never,
+          ],
+          footnoteOptions: { rule: { color: colorName } } as never,
+          endnoteOptions: { rule: { color: colorName } } as never,
+        });
+      const source = makeDoc("src-p61f", nfc);
+      const target = makeDoc("tgt-p61f", nfd);
+      const opts = { colors: true, masters: true, footnoteOptions: true, endnoteOptions: true };
+      const { report } = synchronizeBookDocument(source, target, opts);
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p61f",
+          name: "b-p61f",
+          styleSourceDocumentId: "src-p61f",
+          documents: [
+            { id: "src-p61f", name: "s", path: "s" },
+            { id: "tgt-p61f", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p61f", source],
+          ["tgt-p61f", target],
+        ]),
+        opts,
+      );
+      const driftedCategories = new Set(
+        drift.documents.flatMap(({ items: docItems }) => docItems.map((it) => it.category)),
+      );
+      expect(report.updated.some((k) => k.startsWith("masters:"))).toBe(false);
+      expect(report.updated.some((k) => k.startsWith("footnoteOptions"))).toBe(false);
+      expect(report.updated.some((k) => k.startsWith("endnoteOptions"))).toBe(false);
+      expect(driftedCategories.has("masters")).toBe(false);
+      expect(driftedCategories.has("footnoteOptions")).toBe(false);
+      expect(driftedCategories.has("endnoteOptions")).toBe(false);
+    });
+
+    it("P61-M-G (T2-03): remapInkManagerByNfcMap resolves non-surviving key collisions deterministically", () => {
+      const nfc = "\u00e9\u0323"; // e-acute + dot below (canonical NFC is \u1ebf/combined or let's use exact NFD pair)
+      const base = "\u1ec7"; // NFC: LATIN SMALL LETTER E WITH CIRCUMFLEX AND DOT BELOW
+      const k1 = "e\u0302\u0323"; // NFD order 1
+      const k2 = "e\u0323\u0302"; // NFD order 2 (canonically equivalent, k2 > k1 -> k1 wins)
+      expect(k1.normalize("NFC")).toBe(base);
+      expect(k2.normalize("NFC")).toBe(base);
+      expect(k1 < k2).toBe(true);
+      void nfc;
+
+      const source = makeMinimalDoc({
+        id: "src-p61g",
+        colors: { ...createDefaultSystemSwatches(), [base]: makeSpot(base) },
+      });
+      const runSync = (inks: Record<string, { solidity: number }>) => {
+        const target = makeMinimalDoc({
+          id: "tgt-p61g",
+          colors: { ...createDefaultSystemSwatches(), [k1]: makeSpot(k1), [k2]: makeSpot(k2) },
+          inkManager: { inks },
+        });
+        const syncedResult = synchronizeBookDocument(source, target, { colors: true });
+        return syncedResult.document;
+      };
+      const a = runSync({ [k1]: { solidity: 0.2 }, [k2]: { solidity: 0.9 } });
+      const b = runSync({ [k2]: { solidity: 0.9 }, [k1]: { solidity: 0.2 } });
+      expect(a.inkManager?.inks?.[base]).toEqual({ solidity: 0.2 });
+      expect(b.inkManager?.inks?.[base]).toEqual({ solidity: 0.2 });
+    });
+
+    it("P61-M-H (T3-01): verify-engine-dom-free handles member dot, ++/--, else/do, and control paren/block regexes", async () => {
+      const { readFileSync } = await import("node:fs");
+      const scriptSource = readFileSync(
+        join(process.cwd(), "scripts", "verify-engine-dom-free.mjs"),
+        "utf8",
+      );
+      const runCheck = (code: string): { ok: boolean; output: string } => {
+        const tmp = mkdtempSync(join(tmpdir(), "dom-free-p61-"));
+        try {
+          const engDir = join(tmp, "src", "engine");
+          const scriptsDir = join(tmp, "scripts");
+          execFileSync("mkdir", ["-p", engDir, scriptsDir]);
+          const copiedScript = join(scriptsDir, "verify-engine-dom-free.mjs");
+          writeFileSync(copiedScript, scriptSource, "utf8");
+          writeFileSync(join(engDir, "probe.ts"), `${code}\n`, "utf8");
+          const out = execFileSync(process.execPath, [copiedScript], {
+            cwd: tmp,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          return { ok: true, output: out };
+        } catch (err) {
+          const e = err as { stdout?: string; stderr?: string };
+          return { ok: false, output: `${e.stdout ?? ""}${e.stderr ?? ""}` };
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      };
+
+      const badSnippets = [
+        "a.return / 2; document.body;",
+        "a.in / b; document.body;",
+        "a++ / b; document.body;",
+        "a-- / b; document.body;",
+        "if (a) /'/; document.body;",
+        "if (a) {} /'/; document.body;",
+        "if (a) x; else /'/; document.body;",
+        "do /'/; while (0); document.body;",
+      ];
+      for (const code of badSnippets) {
+        const res = runCheck(code);
+        expect(res.ok, `Expected violation for: ${code}`).toBe(false);
+      }
+      const okRes = runCheck("export const x = (a + b) / 2; export const y = (a++ / b) + obj.return / 2;");
+      expect(okRes.ok, okRes.output).toBe(true);
+    });
+  });
 });

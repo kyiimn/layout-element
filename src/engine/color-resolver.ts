@@ -241,6 +241,8 @@ function mergeDeviceNColorantEntry(
   list: MutableDeviceNColorant[],
   indexByKey: Map<string, number>,
   incoming: MutableDeviceNColorant,
+  canonicalKeys?: Set<string>,
+  incomingIsCanonical = false,
 ): void {
   const normalizedName = incoming.type === "spot" ? incoming.name.trim() : incoming.name;
   const key = incoming.type === "spot"
@@ -252,15 +254,25 @@ function mergeDeviceNColorantEntry(
     const prevTint = clampTintPercent(existing.tint);
     const incomingTint = clampTintPercent(incoming.tint);
     existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
-    if (prevTint === 0 && incomingTint > 0) {
+    const existingIsCanonical = canonicalKeys?.has(key) === true;
+    const shouldReplaceMetadata =
+      (prevTint === 0 && incomingTint > 0) ||
+      (!existingIsCanonical && incomingIsCanonical && incomingTint > 0);
+    if (shouldReplaceMetadata) {
       if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
       else delete existing.alternate;
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
       else delete existing.solidity;
+      if (incomingIsCanonical && incomingTint > 0) {
+        canonicalKeys?.add(key);
+      }
     }
     return;
   }
   indexByKey.set(key, list.length);
+  if (incomingIsCanonical && clampTintPercent(incoming.tint) > 0) {
+    canonicalKeys?.add(key);
+  }
   list.push({ ...incoming, name: normalizedName });
 }
 
@@ -1008,7 +1020,7 @@ export class ColorResolver {
     if (isPlainObjectRecord(colorSet)) {
       const snapshot: CMYKColorSet = Object.create(null);
       for (const [k, v] of Object.entries(colorSet)) {
-        if (FORBIDDEN_SWATCH_KEYS.has(k)) continue;
+        if (FORBIDDEN_SWATCH_KEYS.has(k) || k === "default") continue;
         snapshot[k] = cloneSwatchSnapshot(v) as ColorSwatchEntry;
       }
       this._colorSet = snapshot;
@@ -1100,7 +1112,7 @@ export class ColorResolver {
 
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
     const key = this._canonicalizeLookupName(name);
-    if (typeof key !== "string" || FORBIDDEN_SWATCH_KEYS.has(key)) {
+    if (typeof key !== "string" || FORBIDDEN_SWATCH_KEYS.has(key) || key === "default") {
       return undefined;
     }
     if (SYSTEM_SWATCH_NAMES.has(key)) {
@@ -1121,7 +1133,7 @@ export class ColorResolver {
         const normalized = tryNormalizeSwatchEntry(raw);
         if (!normalized) return undefined;
         const snapshot = this._snapshotNormalizedSwatch(normalized);
-        this._normalizedCache.set(name, snapshot);
+        this._normalizedCache.set(key, snapshot);
         return snapshot;
       }
     }
@@ -1587,8 +1599,9 @@ export class ColorResolver {
     // spec.kind === "devicen"
     const merged: MutableDeviceNColorant[] = [];
     const indexByKey = new Map<string, number>();
-    const pushColorant = (entry: MutableDeviceNColorant): void => {
-      mergeDeviceNColorantEntry(merged, indexByKey, entry);
+    const canonicalKeys = new Set<string>();
+    const pushColorant = (entry: MutableDeviceNColorant, isCanonical = false): void => {
+      mergeDeviceNColorantEntry(merged, indexByKey, entry, canonicalKeys, isCanonical);
     };
     const pushAlternateAsProcess = (alt: SpotAlternateSpec | undefined, tintPct: number): void => {
       const [c, m, y, k] = alternateToProcessPercents(alt, tintPct);
@@ -1614,11 +1627,16 @@ export class ColorResolver {
         pushAlternateAsProcess(col.alternate, col.tint);
       } else {
         const nextSolidity = action.solidityOverride ?? col.solidity;
-        pushColorant({
-          ...col,
-          name: action.canonicalSpotName,
-          ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
-        });
+        const isCanonical =
+          normalizeSpotPlateKey(col.name) === normalizeSpotPlateKey(action.canonicalSpotName);
+        pushColorant(
+          {
+            ...col,
+            name: action.canonicalSpotName,
+            ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
+          },
+          isCanonical,
+        );
       }
     }
     const foldAllToProcess = (): PrintColorSpec => {

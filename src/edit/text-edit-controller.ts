@@ -3392,16 +3392,18 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
+    const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
     const fillCss = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveTextFillCssColor(fillPaint.name, fillPaint.tint)
       : undefined;
     const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
-    const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
+    const outlineCss = outlineEm > 0 && fs > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
     const outlineOverprintActive =
       outlineEm > 0 &&
+      fs > 0 &&
       outlineCss !== undefined &&
       isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
@@ -3446,7 +3448,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           inlineStyle.colorTint !== undefined ||
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
-      const fs = inlineStyle.fontSize ?? model?.fontSize ?? 0;
       span.style.webkitTextStroke =
         outlineEm > 0 && fs > 0 && outlineCss !== undefined && outlineCss !== 'transparent'
           ? `${outlineEm * fs}mm ${outlineCss}`
