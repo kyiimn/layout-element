@@ -68,7 +68,8 @@ import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils";
+import { isNodeJs } from "./image-decoder";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -1008,7 +1009,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolver.isSpot("MixedMissingPlusProcess")).toBe(false);
       expect(resolver.getPrintColorSpec("MixedMissingPlusProcess")).toMatchObject({
         kind: "process",
-        cmyk: { c: 128, m: 0, y: 0, k: 0 },
+        cmyk: { c: 127.5, m: 0, y: 0, k: 0 },
       });
       expect(resolver.getCSSColor("MixedMissingPlusProcess")).not.toBe("transparent");
     });
@@ -1848,9 +1849,10 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       expect(folded.kind).toBe("process");
       if (folded.kind === "process") {
+        // WU-P58-07 (A-08): §6.2 floating-point precision preserved instead of Math.round
         const p = (127 / 255) * 0.5;
-        const expected = Math.round((1 - (1 - p) * (1 - p)) * 255);
-        expect(folded.cmyk.c).toBe(expected);
+        const expected = (1 - (1 - p) * (1 - p)) * 255;
+        expect(folded.cmyk.c).toBeCloseTo(expected, 6);
       }
     });
 
@@ -2071,7 +2073,10 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       expect(fbSpec.kind).toBe("process");
       if (fbSpec.kind === "process") {
-        expect(fbSpec.cmyk).toEqual({ c: 10, m: 120, y: 200, k: 0 });
+        expect(fbSpec.cmyk.c).toBeCloseTo(10, 6);
+        expect(fbSpec.cmyk.m).toBeCloseTo(120, 6);
+        expect(fbSpec.cmyk.y).toBeCloseTo(200, 6);
+        expect(fbSpec.cmyk.k).toBeCloseTo(0, 6);
       }
 
       // P2A-04: converting 2 spots inside a 16-spot DeviceN would produce >16 channels -> fold to process
@@ -2987,6 +2992,230 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       expect(syncedDiff.colors?.[nfdName]).toBeUndefined();
       expect(detectBookSyncDrift(book, new Map([["src", srcDiff], ["tgt", syncedDiff]]), { colors: true }).driftedDocumentIds).toEqual([]);
+    });
+  });
+
+  describe("Patch 58 — Public Contract Matrix (P58-M-A..F)", () => {
+    it("P58-M-A (B-02, B-01): normalizeDocumentData preserves frozen input purity and remaps masters + keeps master.paragraphStyle", () => {
+      const nfcKey = "Caf\u00e9";
+      const nfdKey = "Cafe\u0301";
+      const deepFreeze = <T>(obj: T): T => {
+        if (obj && typeof obj === "object") {
+          Object.freeze(obj);
+          for (const val of Object.values(obj as Record<string, unknown>)) {
+            deepFreeze(val);
+          }
+        }
+        return obj;
+      };
+      const raw = deepFreeze(
+        makeMinimalDoc({
+          colors: {
+            ...createDefaultSystemSwatches(),
+            [nfcKey]: makeSpot(nfcKey),
+            [nfdKey]: makeSpot(nfdKey),
+          },
+          textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: nfdKey },
+          masters: [
+            {
+              id: "m1",
+              prefix: "A",
+              name: "Master A",
+              textStyle: { fontSize: 10, color: nfdKey },
+              paragraphStyle: { listStyle: { markerStyle: { color: nfdKey } } } as never,
+              pages: [
+                {
+                  id: "mp1",
+                  width: 210,
+                  height: 297,
+                  columns: 1,
+                  gap: 5,
+                  textStyle: { color: nfdKey },
+                  children: [],
+                },
+              ],
+            } as never,
+          ],
+        }),
+      );
+      const norm = normalizeDocumentData(raw);
+      expect(raw.textStyle?.color).toBe(nfdKey);
+      expect(norm.textStyle?.color).toBe(nfcKey);
+      expect(norm.colors?.[nfdKey]).toBeUndefined();
+      expect(norm.colors?.[nfcKey]).toBeDefined();
+      const master = norm.masters?.[0] as {
+        textStyle?: { color?: string };
+        paragraphStyle?: { listStyle?: { markerStyle?: { color?: string } } };
+        pages?: Array<{ textStyle?: { color?: string } }>;
+      } | undefined;
+      expect(master?.textStyle?.color).toBe(nfcKey);
+      expect(master?.paragraphStyle?.listStyle?.markerStyle?.color).toBe(nfcKey);
+      expect(master?.pages?.[0]?.textStyle?.color).toBe(nfcKey);
+    });
+
+    it("P58-M-B (B-03, B-04): preserves master.textStyle colorTint=100 and visits legacy doc.children", () => {
+      const doc = makeMinimalDoc({
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "SpotA", colorTint: 100 },
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: "SpotA", colorTint: 100 },
+            pages: [{ id: "mp1", width: 210, height: 297, columns: 1, gap: 5, textStyle: {}, paragraphStyle: {}, children: [] }],
+          },
+        ],
+      });
+      const norm = normalizeDocumentData(doc);
+      expect(norm.textStyle?.colorTint).toBeUndefined();
+      expect(norm.masters?.[0]?.textStyle?.colorTint).toBe(100);
+
+      // Legacy document with children instead of pages
+      const legacyDoc = {
+        id: "leg-children",
+        name: "legacy",
+        pageWidth: 210,
+        pageHeight: 297,
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10 },
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA"), SpotB: makeSpot("SpotB") },
+        children: [
+          {
+            id: "f1",
+            type: "frame",
+            backgroundColor: "SpotA",
+            children: [],
+          },
+        ],
+      } as unknown as DocumentData;
+      expect(countSwatchReferences(legacyDoc, "SpotA")).toBe(1);
+      expect(findUnusedSwatches(legacyDoc)).not.toContain("SpotA");
+      const renamed = renameColorInDocumentData(legacyDoc, "SpotA", "SpotC");
+      expect((renamed as unknown as { children: Array<{ backgroundColor?: string }> }).children[0]?.backgroundColor).toBe("SpotC");
+      const replaced = replaceColorInDocumentData(legacyDoc, "SpotA", "SpotB");
+      expect((replaced as unknown as { children: Array<{ backgroundColor?: string }> }).children[0]?.backgroundColor).toBe("SpotB");
+    });
+
+    it("P58-M-C (A-01): padded system swatch names match across ColorResolver and css-color.ts while padded custom swatches stay unregistered", () => {
+      const resolver = new ColorResolver();
+      const set = { ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") };
+      resolver.init(set);
+      ColorRegistry.getInstance().init(set);
+
+      for (const [padded, canonical] of [
+        [" [None] ", SYSTEM_SWATCH_NONE],
+        [" [Paper] ", SYSTEM_SWATCH_PAPER],
+        [" [Black] ", SYSTEM_SWATCH_BLACK],
+        [" [Registration] ", SYSTEM_SWATCH_REGISTRATION],
+      ] as const) {
+        expect(resolver.get(padded)).toEqual(resolver.get(canonical));
+        expect(resolver.getCSSColor(padded)).toBe(resolver.getCSSColor(canonical));
+        expect(resolver.getPrintColorSpec(padded)).toEqual(resolver.getPrintColorSpec(canonical));
+        expect(resolver.isSpot(padded)).toBe(false);
+        expect(resolver.has(padded)).toBe(true);
+        expect(resolver.getSwatch(padded)).toEqual(resolver.getSwatch(canonical));
+        expect(resolver.rawEntry(padded)).toEqual(resolver.rawEntry(canonical));
+        expect(resolveCssColorName(padded)).toBe(resolver.getCSSColor(canonical));
+        expect(resolveOptionalCssColor(padded)).toBe(resolver.getCSSColor(canonical));
+        expect(resolveTextFillCssColor(padded)).toBe(resolver.getCSSColor(canonical));
+      }
+
+      expect(resolver.has(" SpotA ")).toBe(false);
+      expect(resolver.isSpot(" SpotA ")).toBe(false);
+      expect(resolver.getPrintColorSpec(" SpotA ").kind).toBe("process");
+      expect(resolveOptionalCssColor(" SpotA ")).toBe("#000000");
+    });
+
+    it("P58-M-D (A-05): suppresses vanishing white overprint on CMYK(0,0,0,0) and tint=0 across Print and DOM guards", () => {
+      const whiteProcess: ColorSwatchEntry = {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+      };
+      const set = {
+        ...createDefaultSystemSwatches(),
+        WhiteProc: whiteProcess,
+        CyanProc: makeProcess(255, 0, 0, 0),
+      };
+      const resolver = new ColorResolver();
+      resolver.init(set);
+      ColorRegistry.getInstance().init(set);
+
+      const whiteOp = resolver.getPrintColorSpec("WhiteProc", { overprint: true });
+      expect(whiteOp).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+      const whiteKo = resolver.getPrintColorSpec("WhiteProc", { overprint: false });
+      expect(whiteKo).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 }, overprint: false });
+
+      const cyanTint0 = resolver.getPrintColorSpec("CyanProc", { tint: 0, overprint: true });
+      expect(cyanTint0).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+
+      const black100 = resolver.getPrintColorSpec(SYSTEM_SWATCH_BLACK, { isTextOrLine: true });
+      expect(black100).toMatchObject({ kind: "process", overprint: true, overprintMode: 1 });
+
+      expect(isVisibleColorOverprint("WhiteProc", true)).toBe(false);
+      expect(isTextFillOverprintActive("WhiteProc", true)).toBe(false);
+      expect(isVisibleColorOverprint("CyanProc", true)).toBe(true);
+    });
+
+    it("P58-M-E (A-06, A-07, A-08, A-10): handles missing alt, 20-hop alias chain, fractional precision, and normalizeSwatchEntry cloning", () => {
+      const resolver = new ColorResolver();
+      const inks: Record<string, { aliasTo: string }> = {};
+      const swatches: CMYKColorSet = { ...createDefaultSystemSwatches() };
+      for (let i = 0; i <= 20; i += 1) {
+        swatches[`S${i}`] = makeSpot(`S${i}`);
+        if (i < 20) inks[`S${i}`] = { aliasTo: `S${i + 1}` };
+      }
+      swatches.Spot127 = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 127, m: 0, y: 0, k: 0 },
+        spotName: "Spot127",
+      };
+      swatches.MixProcOnly = {
+        kind: "mixed-ink",
+        components: [{ name: "Cyan", type: "process", tint: 50 }],
+      };
+      resolver.init(swatches);
+
+      // A-07: 20-hop non-cyclic alias chain resolves to S20
+      const hopSpec = resolver.getPrintColorSpec("S0", {
+        applyInkManagerOverrides: true,
+        inkManager: { inks },
+      });
+      expect(hopSpec.kind).toBe("spot");
+      if (hopSpec.kind === "spot") {
+        expect(hopSpec.spotName).toBe("S20");
+      }
+
+      // A-08: floating-point precision preserved (127 * 0.5 = 63.5)
+      const convSpec = resolver.getPrintColorSpec("Spot127", {
+        applyInkManagerOverrides: true,
+        tint: 50,
+        inkManager: { allSpotsToProcess: true },
+      });
+      expect(convSpec.kind).toBe("process");
+      if (convSpec.kind === "process") {
+        expect(convSpec.cmyk.c).toBeCloseTo(63.5, 6);
+      }
+
+      const mixProc = resolver.getPrintColorSpec("MixProcOnly");
+      expect(mixProc.kind).toBe("process");
+      if (mixProc.kind === "process") {
+        expect(mixProc.cmyk.c).toBeCloseTo(127.5, 6);
+      }
+
+      // A-10: normalizeSwatchEntry returns a clone for non-legacy entries
+      const orig = makeSpot("Orig");
+      const normalized = normalizeSwatchEntry(orig);
+      if ("cmyk" in normalized && normalized.cmyk) {
+        normalized.cmyk.c = 123;
+      }
+      expect((orig as { cmyk: { c: number } }).cmyk.c).toBe(0);
+    });
+
+    it("P58-M-F (C-01): isNodeJs() returns true in Node without referencing window", () => {
+      expect(isNodeJs()).toBe(true);
     });
   });
 });

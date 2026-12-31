@@ -1,22 +1,52 @@
 import { ColorRegistry } from "@/resource";
 import { clampTintPercent } from "@/engine/tint";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, SYSTEM_SWATCH_PAPER } from "@/types";
+import {
+  SYSTEM_SWATCH_BLACK,
+  SYSTEM_SWATCH_NONE,
+  SYSTEM_SWATCH_PAPER,
+  SYSTEM_SWATCH_REGISTRATION,
+} from "@/types";
+
+const normalizeLookupColorName = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  if (
+    trimmed === SYSTEM_SWATCH_NONE ||
+    trimmed === SYSTEM_SWATCH_PAPER ||
+    trimmed === SYSTEM_SWATCH_BLACK ||
+    trimmed === SYSTEM_SWATCH_REGISTRATION
+  ) {
+    return trimmed;
+  }
+  return raw;
+};
 
 /**
  * `[None]`/`[Paper]` 리터럴 및 `ColorRegistry`상 `none`/`paper`로 해석되는 스와치
  * (`Tint([Paper])`, 커스텀 `systemRole: 'paper' | 'none'`, `BrokenMixed` 등)는
  * 인쇄 스펙(`getPrintColorSpec`)에서 오버프린트가 제거되므로 DOM `data-overprint`도 차단한다.
  */
-const isNonOverprintableSwatch = (trimmedName: string): boolean => {
-  if (trimmedName === SYSTEM_SWATCH_NONE || trimmedName === SYSTEM_SWATCH_PAPER) {
+const isNonOverprintableSwatch = (lookupName: string): boolean => {
+  if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
     return true;
   }
-  if (trimmedName === "" || trimmedName === "default") {
+  if (lookupName === "" || lookupName === "default") {
     return false;
   }
   try {
-    const spec = ColorRegistry.getInstance().getPrintColorSpec(trimmedName);
-    return spec.kind === "none" || spec.kind === "paper";
+    const spec = ColorRegistry.getInstance().getPrintColorSpec(lookupName);
+    if (spec.kind === "none" || spec.kind === "paper") return true;
+    // WU-P58-05 (A-05): CMYK (0,0,0,0) 프로세스 흰색 스와치도 인쇄 스펙과 대칭되게 DOM data-overprint 차단
+    if (
+      spec.kind === "process" &&
+      spec.cmyk.c === 0 &&
+      spec.cmyk.m === 0 &&
+      spec.cmyk.y === 0 &&
+      spec.cmyk.k === 0
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     // ColorRegistry 미초기화 환경에서는 리터럴/CSS transparent 가드로 안전 폴백
     return false;
@@ -32,9 +62,9 @@ export const isVisibleColorOverprint = (
   resolvedCssColor?: string,
 ): boolean => {
   if (overprint !== true || typeof colorName !== "string") return false;
-  const trimmed = colorName.trim();
-  if (trimmed === "" || resolvedCssColor === "transparent") return false;
-  if (isNonOverprintableSwatch(trimmed)) return false;
+  const lookup = normalizeLookupColorName(colorName);
+  if (lookup === "" || resolvedCssColor === "transparent") return false;
+  if (isNonOverprintableSwatch(lookup)) return false;
   return true;
 };
 
@@ -47,8 +77,8 @@ export const isTextFillOverprintActive = (
   resolvedCssColor?: string,
 ): boolean => {
   if (overprint !== true || resolvedCssColor === "transparent") return false;
-  const trimmed = colorName?.trim() ?? "";
-  if (trimmed !== "" && isNonOverprintableSwatch(trimmed)) return false;
+  const lookup = typeof colorName === "string" ? normalizeLookupColorName(colorName) : "";
+  if (lookup !== "" && isNonOverprintableSwatch(lookup)) return false;
   return true;
 };
 
@@ -65,12 +95,12 @@ export const isTextFillOverprintActive = (
  * @returns CSS hex 문자열. 빈 입력은 초기화된 환경에서 `[Black]`+`tint`, 미초기화 시 `#000000`.
  */
 export const resolveCssColorName = (name: string, tint?: number): string => {
-  const trimmed = typeof name === "string" ? name.trim() : "";
-  const effectiveName = trimmed === "" ? SYSTEM_SWATCH_BLACK : trimmed;
+  const lookup = typeof name === "string" ? normalizeLookupColorName(name) : "";
+  const effectiveName = lookup === "" || lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
   try {
     return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
-    return trimmed === "" ? "#000000" : trimmed;
+    return lookup === "" || lookup === "default" ? "#000000" : lookup;
   }
 };
 
@@ -83,10 +113,10 @@ export const resolveOptionalCssColor = (
   tint?: number,
 ): string | undefined => {
   if (typeof name !== "string") return undefined;
-  const trimmed = name.trim();
-  if (trimmed === "") return undefined;
+  const lookup = normalizeLookupColorName(name);
+  if (lookup === "") return undefined;
   try {
-    return ColorRegistry.getInstance().getCSSColor(trimmed, tint);
+    return ColorRegistry.getInstance().getCSSColor(lookup, tint);
   } catch {
     return undefined;
   }
@@ -95,18 +125,20 @@ export const resolveOptionalCssColor = (
 /**
  * 텍스트 채움(빈 이름 = 암묵 `[Black]`)의 CSS 색상을 해석한다.
  * - 명시적 색상명이 있으면 `resolveOptionalCssColor(name, tint)` 사용.
- * - 색상명이 비어 있고 `tint`가 100이 아닌 유한 수이면 `[Black]` + `tint`로 해석(Print/Canvas 3-Way 패리티).
- * - 색상명이 비어 있고 `tint`가 미지정 또는 100이면 `undefined`를 반환해 부모 CSS `color` 상속 계약을 보존.
+ * - 색상명이 비어 있고 `tint`가 100이 아닌 경우 `clampTintPercent` SSOT로 클램핑해 `[Black]` + `tint`로 해석(Print/Canvas 3-Way 패리티).
+ * - 색상명이 비어 있고 `tint`가 미지정 또는 클램핑 후 100이면 `undefined`를 반환해 부모 CSS `color` 상속 계약을 보존.
  */
 export const resolveTextFillCssColor = (
   name: string | undefined,
   tint?: number,
 ): string | undefined => {
-  const trimmed = typeof name === "string" ? name.trim() : "";
-  if (trimmed !== "") {
-    return resolveOptionalCssColor(trimmed, tint);
+  const lookup = typeof name === "string" ? normalizeLookupColorName(name) : "";
+  if (lookup !== "") {
+    return resolveOptionalCssColor(lookup, tint);
   }
-  if (typeof tint === "number" && Number.isFinite(tint)) {
+  // WU-P58-06 (A-04): Number.isFinite 선우회를 제거하고 tint.ts SSOT(clampTintPercent)에 직접 위임한다.
+  // undefined → 부모 CSS color 상속(undefined), NaN/±Infinity → 0% fail-safe(#FFFFFF, Canvas/Print 3-Way 일치).
+  if (typeof tint === "number") {
     const clamped = clampTintPercent(tint);
     if (clamped !== 100) {
       return resolveCssColorName(SYSTEM_SWATCH_BLACK, clamped);

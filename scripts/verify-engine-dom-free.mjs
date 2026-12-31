@@ -81,6 +81,16 @@ const TOKENS = [
   // 옵셔널 체이닝 `?.items`(데이터 프로퍼티 접근)은 음수 룩비하인드로 제외한다.
   /(?<![.?])\.items\b/,
   /\bnew\s+Image\b/,
+  /\bself\s*(?:\?\.|\.)\s*(?:window|document)\b/,
+  /\bglobalThis\s*(?:\?\.|\.)\s*(?:window|document|navigator|location|screen|localStorage|sessionStorage)\b/,
+  /\)\s*(?:\?\.|\.)\s*(?:window|document)\b/,
+  /\bOffscreenCanvas\b/,
+  /\bCanvasRenderingContext2D\b/,
+  /\bDOMParser\b/,
+  /\bXMLSerializer\b/,
+  /\bMutationObserver\b/,
+  /\bIntersectionObserver\b/,
+  /\bResizeObserver\b/,
 ];
 
 /** 재귀적으로 `.ts` 파일을 수집한다. */

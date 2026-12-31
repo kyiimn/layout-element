@@ -1131,7 +1131,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
       );
       expect(engine.getPrintColorSpec(name)).toEqual({
         kind: "process",
-        cmyk: { c: 128, m: 0, y: 0, k: 0 },
+        cmyk: { c: 127.5, m: 0, y: 0, k: 0 },
       });
     }
   });
@@ -1256,7 +1256,7 @@ describe("ColorResolver missing mixed-ink spot component consistency (WU-12-13)"
       rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 255, b: 255 }, tintPct: 50 }])),
     );
     const processSpec = engine.getPrintColorSpec("MixedMissingPlusProcess");
-    expect(processSpec).toEqual({ kind: "process", cmyk: { c: 128, m: 0, y: 0, k: 0 } });
+    expect(processSpec).toEqual({ kind: "process", cmyk: { c: 127.5, m: 0, y: 0, k: 0 } });
     expect(engine.get("MixedMissingPlusValidSpot")).toEqual({ c: 0, m: 255, y: 0, k: 0 });
     expect(engine.getCSSColor("MixedMissingPlusValidSpot")).toBe(
       rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 255, g: 0, b: 255 }, tintPct: 100 }])),
@@ -1322,7 +1322,7 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     expect(engine.getCSSColor("MixedProto")).toMatch(/^#[0-9A-F]{6}$/i);
     expect(engine.getPrintColorSpec("MixedProto")).toEqual({
       kind: "process",
-      cmyk: { c: 128, m: 0, y: 0, k: 0 },
+      cmyk: { c: 127.5, m: 0, y: 0, k: 0 },
     });
     expect(engine.getPrintColorSpec("MixedOnlyProto")).toEqual({ kind: "none" });
   });

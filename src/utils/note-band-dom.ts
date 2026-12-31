@@ -93,20 +93,23 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       if (gArea.rule.weightMm > 0 && rulePaint.name !== SYSTEM_SWATCH_NONE) {
         const ruleColorKey = rulePaint.name === "" ? "[Black]" : rulePaint.name;
         const ruleCssColor = resolveCssColorName(rulePaint.name, rulePaint.tint);
-        const ruleEl = document.createElement("div");
-        ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
-          ? "rule"
-          : `rule-${gArea.colLeftMm}`;
-        ruleEl.style.position = "absolute";
-        ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
-        ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
-        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleCssColor}`;
-        if (isVisibleColorOverprint(ruleColorKey, rulePaint.overprint, ruleCssColor)) {
-          ruleEl.setAttribute("data-overprint", "true");
+        // WU-P58-09 (C-05): decoEl(line 145) 및 columnRule과 대칭 — transparent 해석 시 빈 DOM 노드 생략
+        if (ruleCssColor !== "transparent") {
+          const ruleEl = document.createElement("div");
+          ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
+            ? "rule"
+            : `rule-${gArea.colLeftMm}`;
+          ruleEl.style.position = "absolute";
+          ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
+          ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
+          ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+          ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleCssColor}`;
+          if (isVisibleColorOverprint(ruleColorKey, rulePaint.overprint, ruleCssColor)) {
+            ruleEl.setAttribute("data-overprint", "true");
+          }
+          ruleEl.style.pointerEvents = "none";
+          host.appendChild(ruleEl);
         }
-        ruleEl.style.pointerEvents = "none";
-        host.appendChild(ruleEl);
       }
     }
     for (const gBlock of gArea.blocks) {

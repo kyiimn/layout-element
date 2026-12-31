@@ -18,9 +18,13 @@ let _pngjs: PngJsModule | null = null;
 let _syncRequireTried = false;
 
 export function isNodeJs(): boolean {
+  const g = globalThis as {
+    process?: { versions?: { node?: unknown } };
+    Buffer?: unknown;
+  };
   return typeof globalThis !== 'undefined'
-    && typeof (globalThis as { window?: unknown }).window === 'undefined'
-    && typeof (globalThis as { Buffer?: unknown }).Buffer !== 'undefined';
+    && typeof g.process?.versions?.node === 'string'
+    && typeof g.Buffer !== 'undefined';
 }
 
 export function parseDataUri(url: string): { mime: string; base64: string } | null {

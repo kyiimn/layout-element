@@ -439,6 +439,12 @@ export const visitDocumentColorSlots = (
       if (!page || typeof page !== "object") continue;
       visitPage(page, mapper, onImage);
     }
+  } else if (Array.isArray(doc.children)) {
+    // WU-P58-03 (B-04): document-cleanup.ts와 대칭 — 비정규화 레거시 문서의 doc.children 순회
+    for (const frame of doc.children) {
+      if (!frame || typeof frame !== "object") continue;
+      visitFrame(frame, mapper, onImage);
+    }
   }
   if (Array.isArray(doc.masters)) {
     for (const master of doc.masters) {

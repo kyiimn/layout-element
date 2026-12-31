@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveTextFillCssColor } from "@/utils/css-color";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor } from "@/utils/css-color";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { TextEditController } from "@/edit/text-edit-controller";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
@@ -1628,14 +1628,15 @@ describe("spot color DOM component regressions", () => {
     expect(resolveTextFillCssColor("SpotA", 50)).toBe(ColorRegistry.getInstance().getCSSColor("SpotA", 50));
   });
 
-  it("P57.1-M-A (R57-01): resolveTextFillCssColor clamps via SSOT so >100 preserves CSS inheritance and <0 renders white", () => {
+  it("P57.1-M-A (R57-01, WU-P58-06 / A-04): resolveTextFillCssColor clamps via SSOT (>100 inherits, <0 and non-finite -> 0% white)", () => {
     ColorRegistry.getInstance().init(colorSet);
     const black0 = ColorRegistry.getInstance().getCSSColor("[Black]", 0);
     const black50 = ColorRegistry.getInstance().getCSSColor("[Black]", 50);
     for (const name of ["", "   "]) {
       expect(resolveTextFillCssColor(name, undefined)).toBeUndefined();
-      expect(resolveTextFillCssColor(name, Number.NaN)).toBeUndefined();
-      expect(resolveTextFillCssColor(name, Number.POSITIVE_INFINITY)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, Number.NaN)).toBe(black0);
+      expect(resolveTextFillCssColor(name, Number.POSITIVE_INFINITY)).toBe(black0);
+      expect(resolveTextFillCssColor(name, Number.NEGATIVE_INFINITY)).toBe(black0);
       expect(resolveTextFillCssColor(name, 100)).toBeUndefined();
       expect(resolveTextFillCssColor(name, 150)).toBeUndefined();
       expect(resolveTextFillCssColor(name, -10)).toBe(black0);
@@ -1683,5 +1684,64 @@ describe("spot color DOM component regressions", () => {
     const blackDeco = runDeco("[Black]");
     expect(blackDeco?.style.display).toBe("");
     expect(blackDeco?.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P58-M-G (A-04, A-11): resolveCssColorName('default') falls back to [Black] instead of leaking 'default'", () => {
+    ColorRegistry.getInstance().init(colorSet);
+    const black100 = ColorRegistry.getInstance().getCSSColor("[Black]", 100);
+    expect(resolveCssColorName("default")).toBe(black100);
+    expect(resolveCssColorName("default")).not.toBe("default");
+  });
+
+  it("P58-M-H (C-04, C-05): optimistic outline updates on fill color change without explicit outlineColor and omits transparent footnote rule DOM", () => {
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [] },
+    });
+    // C-04: outline > 0, no explicit outlineColor, inline color changes to SpotA
+    const span = document.createElement("span");
+    const fakeController = {
+      _textFrame: {
+        model: {
+          fontSize: 10,
+          effectiveTextStyle: { fontSize: 10, outline: 0.1, color: "[Black]" },
+          declaredTextStyle: { fontSize: 10, outline: 0.1, color: "[Black]" },
+          inheritStyle: {},
+        },
+      },
+    };
+    (TextEditController.prototype as unknown as {
+      _applyOptimisticInlineOverrides: (
+        this: typeof fakeController,
+        span: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        model: typeof fakeController._textFrame.model,
+      ) => void;
+    })._applyOptimisticInlineOverrides.call(fakeController, span, { color: "SpotA" }, fakeController._textFrame.model);
+    expect(span.style.webkitTextStroke).toContain(ColorRegistry.getInstance().getCSSColor("SpotA"));
+
+    // C-05: transparent (BrokenMixed) footnote rule emits no empty DOM div
+    const host = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host,
+      datasetAttr: "footnoteArea",
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: {
+            xMm: 0,
+            yMm: 0,
+            widthMm: 20,
+            weightMm: 0.5,
+            style: "solid",
+            colorName: "BrokenMixed",
+          },
+          blocks: [],
+        },
+      ] as never,
+      fnEffText: { fontSize: 10 },
+    });
+    expect(host.querySelector("[data-footnote-area='rule-0']")).toBeNull();
   });
 });

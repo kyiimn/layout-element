@@ -3426,11 +3426,21 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (hasColorOverride) {
       span.style.color = fillCss ?? "";
     }
+    const hasExplicitOutlineColor = Boolean(
+      inlineStyle.outlineColor?.trim() ||
+        declared?.outlineColor?.trim() ||
+        inherit?.outlineColor?.trim(),
+    );
     const hasOutlineOverride =
       inlineStyle.outline !== undefined ||
       inlineStyle.outlineColor !== undefined ||
       inlineStyle.outlineColorTint !== undefined ||
-      inlineStyle.outlineColorOverprint !== undefined;
+      inlineStyle.outlineColorOverprint !== undefined ||
+      (!hasExplicitOutlineColor &&
+        outlineEm > 0 &&
+        (inlineStyle.color !== undefined ||
+          inlineStyle.colorTint !== undefined ||
+          inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? model?.fontSize ?? 0;
       span.style.webkitTextStroke =

@@ -466,6 +466,7 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
       return normalizePageMasterFields(withBleed, new Set(), true);
     });
 
+    const candidateParagraphStyle = (candidate as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
     const masterCopy: MasterPageData = {
       id: candidate.id,
       prefix: candidate.prefix,
@@ -475,7 +476,8 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
       }),
       pages: normalizedPages,
       ...(candidate.textStyle !== undefined && { textStyle: candidate.textStyle }),
-    };
+      ...(candidateParagraphStyle !== undefined && { paragraphStyle: candidateParagraphStyle }),
+    } as MasterPageData;
 
     if (candidate.lockups !== undefined) {
       const { lockups, rewrittenFrames } = normalizeLockupRegistry(candidate.lockups, masterCopy.pages);
@@ -1088,9 +1090,9 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
     let changed = false;
     const nextMasters = base.masters.map((master) => {
       if (!master || typeof master !== "object") return master;
-      const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle, {
-        stripDefaultTint: true,
-      });
+      // WU-P58-02 (B-03): stripDefaultTint는 최상위 루트 DocumentData.textStyle 전용 (WU-SC02-P02).
+      // master.textStyle은 문서 루트 아래 레이어이므로 명시적 tint: 100 오버라이드를 보존한다.
+      const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle);
       const nextPages = Array.isArray(master.pages)
         ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
         : master.pages;
@@ -1497,8 +1499,13 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   if (normalizedLists !== undefined) base.lists = normalizedLists;
   else delete base.lists;
   if (dedupedSpotRemap.size > 0) {
-    // 중복 제거된 별색 키의 문서 내 모든 참조 슬롯(Tint parentName, MixedInk components, 스타일/프레임/표 등)을 리매핑
-    visitDocumentColorSlots(base, remapName);
+    // WU-P58-01 (B-02): visitDocumentColorSlots(readOnly=false)는 중첩 슬롯을 제자리 변이하므로
+    // 순수 함수 계약(Object.freeze 입력 포함)을 보존하기 위해 리맵이 필요한 경우에만 깊은 복사본에 적용한다.
+    // dedupedSpotRemap.size === 0인 일반 문서(I1 byte-identity 경로)에는 추가 복사를 발생시키지 않는다.
+    const clonedBase = structuredClone(base);
+    visitDocumentColorSlots(clonedBase, remapName);
+    Object.assign(base, clonedBase);
+    if (clonedBase.inkManager === undefined) delete base.inkManager;
   }
 
   for (const listKey of ["textAnchors", "crossReferenceFormats", "crossReferences", "tocStyles", "tocInstances", "indexTopics", "indexMarkers", "footnotes", "endnotes"] as const) {
@@ -1588,7 +1595,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   if (normalizedMode !== undefined) base.outputMode = normalizedMode;
   else delete base.outputMode;
 
-  const normalizedMasters = normalizeMasters(raw.masters);
+  // WU-P58-01 (B-01): dedupedSpotRemap이 적용된 base.masters를 기준으로 정규화한다.
+  const normalizedMasters = normalizeMasters(base.masters);
   if (normalizedMasters !== undefined) base.masters = normalizedMasters;
   else delete base.masters;
 

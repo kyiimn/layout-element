@@ -411,7 +411,7 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
     );
   }
   if (kindVal === "base" || kindVal === "tint" || kindVal === "mixed-ink") {
-    return entry as NormalizedColorSwatch;
+    return cloneSwatchSnapshot(entry) as NormalizedColorSwatch;
   }
   throw new RangeError(
     "Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind",
@@ -1084,24 +1084,39 @@ export class ColorResolver {
     return snap as unknown as NormalizedColorSwatch;
   }
 
+  /**
+   * WU-P58-04 (A-01): 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)에 한해
+   * 앞뒤 공백이 포함된 비정규 참조(`" [None] "`, `" [Paper] "`)를 정규 시스템 이름으로 통일한다.
+   * 커스텀 스와치 키는 정확 일치 계약을 유지한다.
+   */
+  private _canonicalizeLookupName(name: string): string {
+    if (typeof name !== "string") return name;
+    const trimmed = name.trim();
+    if (trimmed !== name && SYSTEM_SWATCH_NAMES.has(trimmed)) {
+      return trimmed;
+    }
+    return name;
+  }
+
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
-    if (typeof name !== "string" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+    const key = this._canonicalizeLookupName(name);
+    if (typeof key !== "string" || FORBIDDEN_SWATCH_KEYS.has(key)) {
       return undefined;
     }
-    if (SYSTEM_SWATCH_NAMES.has(name)) {
-      const cached = this._normalizedCache.get(name);
+    if (SYSTEM_SWATCH_NAMES.has(key)) {
+      const cached = this._normalizedCache.get(key);
       if (cached !== undefined) return cached;
       const defaults = createDefaultSystemSwatches();
-      const fallback = defaults[name];
+      const fallback = defaults[key];
       if (fallback !== undefined) {
-        this._normalizedCache.set(name, fallback);
+        this._normalizedCache.set(key, fallback);
         return fallback;
       }
     }
-    if (Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
-      const raw = this._colorSet[name];
+    if (Object.prototype.hasOwnProperty.call(this._colorSet, key)) {
+      const raw = this._colorSet[key];
       if (raw !== undefined) {
-        const cached = this._normalizedCache.get(name);
+        const cached = this._normalizedCache.get(key);
         if (cached !== undefined) return cached;
         const normalized = tryNormalizeSwatchEntry(raw);
         if (!normalized) return undefined;
@@ -1158,10 +1173,11 @@ export class ColorResolver {
    */
   get(name: string): CMYKColor {
     this._assertReadyName(name, "get");
-    if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
+    const key = this._canonicalizeLookupName(name);
+    if (key === SYSTEM_SWATCH_NONE || key === SYSTEM_SWATCH_PAPER) {
       return { c: 0, m: 0, y: 0, k: 0 };
     }
-    return this._resolveCmyk(name, 100, new Set());
+    return this._resolveCmyk(key, 100, new Set());
   }
 
   /**
@@ -1323,10 +1339,11 @@ export class ColorResolver {
    */
   getCSSColor(name: string, tint?: number): string {
     this._assertReadyName(name, "getCSSColor");
-    if (name === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
-    if (this._resolvesToNone(name)) return "transparent";
+    const key = this._canonicalizeLookupName(name);
+    if (key === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
+    if (this._resolvesToNone(key)) return "transparent";
 
-    return rgbToHex(this._resolveRgb(name, normalizeTint(tint), new Set()));
+    return rgbToHex(this._resolveRgb(key, normalizeTint(tint), new Set()));
   }
 
   /**
@@ -1438,8 +1455,11 @@ export class ColorResolver {
       let current = spotName;
       let convertToProcess = inkManager.allSpotsToProcess === true;
       let solidityOverride: number | undefined;
+      // WU-P58-07 (A-07): 순환은 visited Set으로 O(N) 확정 차단하고,
+      // 비순환 체인은 overrideByPlate.size + 1 상한으로 임의 길이(17+ hop 포함)까지 절단 없이 추적한다.
       const visited = new Set<string>([normalizeSpotPlateKey(current)]);
-      for (let hop = 0; hop < 16; hop += 1) {
+      const maxHops = overrideByPlate.size + 1;
+      for (let hop = 0; hop < maxHops; hop += 1) {
         const ov = overrideByPlate.get(normalizeSpotPlateKey(current));
         if (!ov) break;
         if (ov.convertToProcess === true) convertToProcess = true;
@@ -1488,11 +1508,14 @@ export class ColorResolver {
           (Math.max(0, Math.min(255, cmykSource.k)) / 255) * factor * 100,
         ];
       }
-      let rgb = { r: 0, g: 0, b: 0 };
-      if (alt?.model === "lab") {
-        const srgb = labD50ToSrgb(alt.lab);
-        rgb = { r: srgb.r, g: srgb.g, b: srgb.b };
+      // WU-P58-07 (A-06): alternate 자체가 없는 손상/미정의 별색은 K100으로 임의 폴백하지 않고 0(무잉크) 반환.
+      // alt.model === "lab"이면서 fallbackCmyk가 없는 경우는 applyInkManagerOverrides: true opt-in 전용 근사 경로이며,
+      // 정본 ICC 변환은 packages/pdf-renderer의 resolve-ink-plan이 담당한다(SC-D4).
+      if (alt?.model !== "lab") {
+        return [0, 0, 0, 0];
       }
+      const srgb = labD50ToSrgb(alt.lab);
+      const rgb = { r: srgb.r, g: srgb.g, b: srgb.b };
       const r = rgb.r / 255;
       const g = rgb.g / 255;
       const b = rgb.b / 255;
@@ -1510,10 +1533,10 @@ export class ColorResolver {
     const alternateToCmykBytes = (alt: SpotAlternateSpec | undefined, tintPct: number): CMYKColor => {
       const [c, m, y, k] = alternateToProcessPercents(alt, tintPct);
       return {
-        c: Math.min(255, Math.round((c / 100) * 255)),
-        m: Math.min(255, Math.round((m / 100) * 255)),
-        y: Math.min(255, Math.round((y / 100) * 255)),
-        k: Math.min(255, Math.round((k / 100) * 255)),
+        c: Math.max(0, Math.min(255, (c / 100) * 255)),
+        m: Math.max(0, Math.min(255, (m / 100) * 255)),
+        y: Math.max(0, Math.min(255, (y / 100) * 255)),
+        k: Math.max(0, Math.min(255, (k / 100) * 255)),
       };
     };
 
@@ -1620,10 +1643,10 @@ export class ColorResolver {
         Math.abs(proc[2]) < 1e-6 &&
         Math.abs(proc[3] - 100) < 1e-6;
       const foldedCmyk: CMYKColor = {
-        c: Math.min(255, Math.round((proc[0] / 100) * 255)),
-        m: Math.min(255, Math.round((proc[1] / 100) * 255)),
-        y: Math.min(255, Math.round((proc[2] / 100) * 255)),
-        k: Math.min(255, Math.round((proc[3] / 100) * 255)),
+        c: Math.max(0, Math.min(255, (proc[0] / 100) * 255)),
+        m: Math.max(0, Math.min(255, (proc[1] / 100) * 255)),
+        y: Math.max(0, Math.min(255, (proc[2] / 100) * 255)),
+        k: Math.max(0, Math.min(255, (proc[3] / 100) * 255)),
       };
       const effectiveOptions: PrintColorSpecOptions =
         options.overprint !== undefined || spec.overprint === undefined
@@ -1660,23 +1683,24 @@ export class ColorResolver {
     options: PrintColorSpecOptions,
     visited: Set<string>,
   ): PrintColorSpec {
-    if (name === SYSTEM_SWATCH_NONE) return { kind: "none" };
-    if (name === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
+    const key = this._canonicalizeLookupName(name);
+    if (key === SYSTEM_SWATCH_NONE) return { kind: "none" };
+    if (key === SYSTEM_SWATCH_PAPER) return { kind: "paper" };
 
-    const visitKey = `name:${name}`;
+    const visitKey = `name:${key}`;
     if (visited.has(visitKey)) {
       return this._resolveProcessSpec(this._defaultColor, normalizeTint(options.tint), options, true);
     }
     visited.add(visitKey);
 
-    const entry = this._resolveEntry(name);
+    const entry = this._resolveEntry(key);
     if (!entry) {
       const localTint = normalizeTint(options.tint);
       return this._resolveProcessSpec(this._defaultColor, localTint, options, true);
     }
 
     if (entry.kind === "base") {
-      return this._resolveBasePrintSpec(name, entry, normalizeTint(options.tint), options);
+      return this._resolveBasePrintSpec(key, entry, normalizeTint(options.tint), options);
     }
 
     // Note (W4-M2): Authoring/export validation (`validateTintSwatch`) allows only
@@ -1774,10 +1798,20 @@ export class ColorResolver {
     options: PrintColorSpecOptions,
     suppressAutoOverprint = false,
   ): PrintColorSpec {
+    const scaled = scaleCmyk(cmyk, effectiveTint);
+    const isZeroInkProcess =
+      scaled.c === 0 && scaled.m === 0 && scaled.y === 0 && scaled.k === 0;
+
     let overprint = options.overprint;
     let overprintMode: 0 | 1 | undefined;
 
-    if (overprint === undefined) {
+    if (isZeroInkProcess && overprint === true) {
+      // WU-P58-05 (A-05, ISO 32000-1 §8.6.7): CMYK (0,0,0,0) 또는 tint 0% 프로세스 흰색은
+      // OP=true + OPM=1 조합 시 하부 잉크를 모두 남겨 인쇄물이 소실되므로(vanishing white overprint)
+      // [Paper]와 동일하게 overprint/overprintMode를 제거한다. (명시적 overprint: false knockout은 보존)
+      overprint = undefined;
+      overprintMode = undefined;
+    } else if (overprint === undefined) {
       const autoOverprint =
         !suppressAutoOverprint &&
         options.inkManager?.overprintBlack100 !== false &&
@@ -1794,7 +1828,7 @@ export class ColorResolver {
 
     return {
       kind: "process",
-      cmyk: scaleCmyk(cmyk, effectiveTint),
+      cmyk: scaled,
       ...(overprint !== undefined ? { overprint } : {}),
       ...(overprintMode !== undefined ? { overprintMode } : {}),
     };
@@ -1881,7 +1915,7 @@ export class ColorResolver {
     if (!colorants.some((c) => c.type === "spot")) {
       const cmyk: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
       for (const col of colorants) {
-        const v = Math.min(255, Math.round((col.tint / 100) * 255));
+        const v = Math.max(0, Math.min(255, (col.tint / 100) * 255));
         if (col.name === "Cyan") cmyk.c = v;
         else if (col.name === "Magenta") cmyk.m = v;
         else if (col.name === "Yellow") cmyk.y = v;
@@ -2041,7 +2075,8 @@ export class ColorResolver {
    */
   getSwatch(name: string): NormalizedColorSwatch | undefined {
     this._assertReadyName(name, "getSwatch");
-    const entry = this._resolveEntry(name);
+    const key = this._canonicalizeLookupName(name);
+    const entry = this._resolveEntry(key);
     if (entry === undefined) return undefined;
     return this._snapshotNormalizedSwatch(entry);
   }
@@ -2054,10 +2089,11 @@ export class ColorResolver {
    * @throws 없음
    */
   has(name: string): boolean {
-    if (typeof name !== "string" || name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+    const key = this._canonicalizeLookupName(name);
+    if (typeof key !== "string" || key === "default" || FORBIDDEN_SWATCH_KEYS.has(key)) {
       return false;
     }
-    return Object.prototype.hasOwnProperty.call(this._colorSet, name) || SYSTEM_SWATCH_NAMES.has(name);
+    return Object.prototype.hasOwnProperty.call(this._colorSet, key) || SYSTEM_SWATCH_NAMES.has(key);
   }
 
   /**
@@ -2080,17 +2116,18 @@ export class ColorResolver {
    * @throws 없음
    */
   rawEntry(name: string): ColorSwatchEntry | undefined {
-    if (typeof name !== "string" || name === "default" || FORBIDDEN_SWATCH_KEYS.has(name)) {
+    const key = this._canonicalizeLookupName(name);
+    if (typeof key !== "string" || key === "default" || FORBIDDEN_SWATCH_KEYS.has(key)) {
       return undefined;
     }
-    if (SYSTEM_SWATCH_NAMES.has(name)) {
-      const resolved = this._resolveEntry(name);
+    if (SYSTEM_SWATCH_NAMES.has(key)) {
+      const resolved = this._resolveEntry(key);
       return resolved !== undefined ? this._snapshotNormalizedSwatch(resolved) : undefined;
     }
-    if (!Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
+    if (!Object.prototype.hasOwnProperty.call(this._colorSet, key)) {
       return undefined;
     }
-    return cloneSwatchSnapshot(this._colorSet[name]) as ColorSwatchEntry | undefined;
+    return cloneSwatchSnapshot(this._colorSet[key]) as ColorSwatchEntry | undefined;
   }
 
   /**
