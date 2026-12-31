@@ -250,6 +250,36 @@ export function safeReadAliasTo(entry: unknown): unknown {
   }
 }
 
+/**
+ * plain object의 enumerable own 프로퍼티를 getter 예외 없이 얕게 복제한다 (`@throws 없음`).
+ * - plain object가 아니면 `undefined`를 반환한다.
+ * - 프로토타입 오염 키(`FORBIDDEN_SWATCH_KEYS`)는 건너뛴다.
+ * - 특정 키 getter가 예외를 던지면 `onThrow === "abort"`일 때 `undefined`를 반환하고,
+ *   `onThrow === "skip"`일 때는 해당 키만 건너뛴 사본을 반환한다.
+ */
+export function safeShallowClonePlainRecord(
+  raw: unknown,
+  onThrow: "abort" | "skip" = "abort",
+): Record<string, unknown> | undefined {
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return undefined;
+  }
+  for (const k of keys) {
+    if (FORBIDDEN_SWATCH_KEYS.has(k)) continue;
+    try {
+      out[k] = raw[k];
+    } catch {
+      if (onThrow === "abort") return undefined;
+    }
+  }
+  return out;
+}
+
 export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
   overrideByPlate: Map<string, T>,
   onDeleteAlias?: (plate: string, entry: T) => void,

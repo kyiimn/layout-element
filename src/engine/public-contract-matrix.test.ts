@@ -5705,5 +5705,146 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const arrow = computeArrowheadGeometry("triangle", Number.NaN, Number.NaN, 10, 5, 1);
       expect(arrow).not.toBeNull();
     });
+
+    it("P70.1 (WU-P70.1-01/02/04): safeShallowClonePlainRecord guards alternate/solidity/frozen/fallback throwing getters and P70-M-F footnoteRule parity", async () => {
+      const { normalizePlacedSpotInks, arePlacedSpotInksEqual } = await import("./document-normalize");
+      const { breakInkAliasCycles, remapInkOverridesMap } = await import("./ink-alias");
+      const { buildFootnotePrintParts } = await import("./paragraph-print");
+      const { buildTextFrameDrawList } = await import("./paragraph-canvas");
+
+      // P70-R1a: throwing getter inside alternate
+      const throwingAlt: Record<string, unknown> = { model: "cmyk" };
+      Object.defineProperty(throwingAlt, "cmyk", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:alt-cmyk");
+        },
+      });
+      const normAlt = normalizePlacedSpotInks([{ spotName: "SpotA", alternate: throwingAlt }]);
+      expect(normAlt).toEqual([{ spotName: "SpotA" }]);
+
+      // P70-R1b: throwing getter on solidity in normalizeDocumentData + arePlacedSpotInksEqual
+      const throwingInk: Record<string, unknown> = { spotName: "SpotA" };
+      Object.defineProperty(throwingInk, "solidity", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:solidity");
+        },
+      });
+      expect(arePlacedSpotInksEqual([throwingInk], [{ spotName: "SpotA" } as never])).toBe(false);
+      expect(arePlacedSpotInksEqual(undefined, undefined)).toBe(true);
+      expect(() =>
+        normalizeDocumentData(
+          makeMinimalDoc({
+            id: "p701-throwing-ink",
+            pages: [
+              {
+                width: 210,
+                height: 297,
+                columns: 1,
+                gap: 0,
+                children: [
+                  {
+                    type: "frame",
+                    id: "f1",
+                    children: { type: "image", id: "i1", url: "a.pdf", width: 10, height: 10, placedSpotInks: [throwingInk] },
+                  },
+                ],
+              } as never,
+            ],
+          }),
+        ),
+      ).not.toThrow();
+
+      // P70-R1c: frozen 2-cycle entry with separate enumerable throwing getter
+      const frozenThrowingA: Record<string, unknown> = { aliasTo: "SpotB" };
+      Object.defineProperty(frozenThrowingA, "solidity", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:frozen-solidity");
+        },
+      });
+      const frozenThrowingB: Record<string, unknown> = { aliasTo: "SpotA" };
+      Object.defineProperty(frozenThrowingB, "solidity", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:frozen-solidity-b");
+        },
+      });
+      const inks: Record<string, { aliasTo?: string }> = {
+        SpotA: Object.freeze(frozenThrowingA) as { aliasTo?: string },
+        SpotB: Object.freeze(frozenThrowingB) as { aliasTo?: string },
+      };
+      expect(() => breakInkAliasCycles(inks)).not.toThrow();
+      expect(inks.SpotB?.aliasTo).toBeUndefined();
+
+      // P70-R1d: remapInkOverridesMap preserveInvalidSurvivingFallback with throwing getter
+      const throwingOverride: Record<string, unknown> = {};
+      Object.defineProperty(throwingOverride, "aliasTo", {
+        enumerable: true,
+        get() {
+          throw new Error("boom:override-aliasTo");
+        },
+      });
+      expect(() =>
+        remapInkOverridesMap({ SpotA: throwingOverride }, (k) => k, {
+          isEntryValid: () => false,
+          preserveInvalidSurvivingFallback: true,
+        }),
+      ).not.toThrow();
+
+      // P70-M-F: Print vs Canvas footnoteRule skip parity for [None], padded [None], default
+      const resolver = new ColorResolver();
+      resolver.init({ SpotRed: makeSpot("SpotRed") });
+      const makeRuleArea = (colorName: string) => ({
+        columnIndex: 0,
+        rule: { xMm: 0, yMm: 0, widthMm: 10, weightMm: 0.5, style: "solid" as const, colorName, tint: 100 },
+        blocks: [],
+      });
+      for (const skipColor of ["[None]", " [None] ", "default"]) {
+        const printParts = buildFootnotePrintParts({
+          glyphAreas: [makeRuleArea(skipColor)] as never,
+          absLeftMm: 0,
+          absTopMm: 0,
+          absTransform: undefined,
+          colorRegistry: resolver as never,
+          fontLoader: { getFontFamily: () => "sans-serif" },
+          fnEffText: {},
+          frameEffectiveText: {},
+          widthRatio: 1,
+          spaceRatio: 0.5,
+        });
+        expect(printParts.rules, `print skip ${JSON.stringify(skipColor)}`).toHaveLength(0);
+      }
+      for (const keepColor of ["", "SpotRed"]) {
+        const printParts = buildFootnotePrintParts({
+          glyphAreas: [makeRuleArea(keepColor)] as never,
+          absLeftMm: 0,
+          absTopMm: 0,
+          absTransform: undefined,
+          colorRegistry: resolver as never,
+          fontLoader: { getFontFamily: () => "sans-serif" },
+          fnEffText: {},
+          frameEffectiveText: {},
+          widthRatio: 1,
+          spaceRatio: 0.5,
+        });
+        expect(printParts.rules, `print keep ${JSON.stringify(keepColor)}`).toHaveLength(1);
+      }
+      const fakeDrawEngine = {
+        columnContents: [],
+        columnWidths: [],
+        gaps: [],
+        inheritStyle: {},
+        declaredTextStyle: {},
+        effectiveTextStyle: {},
+        baseLineHeight: 4,
+        footnoteAreaResults: [],
+        data: { footnoteContext: undefined },
+        resolveFootnoteEffectiveStyles: () => ({ textStyle: {}, paragraphStyle: {} }),
+      };
+      const drawList = buildTextFrameDrawList(fakeDrawEngine as never);
+      expect(drawList.footnoteRules ?? []).toHaveLength(0);
+    });
   });
 });

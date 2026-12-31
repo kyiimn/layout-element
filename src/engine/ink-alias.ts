@@ -21,6 +21,7 @@ import {
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
   safeReadAliasTo,
+  safeShallowClonePlainRecord,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
@@ -100,10 +101,12 @@ const clearAliasToSafe = (
   if (!Object.isFrozen(inks)) {
     const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
     if (!keyDesc || keyDesc.writable) {
-      const copy: SpotInkOverride = { ...entry };
-      delete copy.aliasTo;
-      inks[key] = copy;
-      return copy;
+      const copy = safeShallowClonePlainRecord(entry, "skip") as SpotInkOverride | undefined;
+      if (copy !== undefined) {
+        delete copy.aliasTo;
+        inks[key] = copy;
+        return copy;
+      }
     }
   }
   return entry;
@@ -200,13 +203,8 @@ export const remapInkOverridesMap = (
     mappedKey: string,
     rawValue: unknown,
   ): Record<string, unknown> | undefined => {
-    if (!isPlainObjectRecord(rawValue)) return undefined;
-    let entry: Record<string, unknown>;
-    try {
-      entry = { ...rawValue };
-    } catch {
-      return undefined;
-    }
+    const entry = safeShallowClonePlainRecord(rawValue, "abort");
+    if (entry === undefined) return undefined;
     if (typeof entry.aliasTo === "string") {
       if (entry.aliasTo.trim() === "") {
         delete entry.aliasTo;
@@ -239,10 +237,12 @@ export const remapInkOverridesMap = (
       if (transformed !== undefined && options.isEntryValid(mappedKey, transformed)) {
         result[mappedKey] = transformed as SpotInkOverride;
       } else if (options.preserveInvalidSurvivingFallback) {
-        invalidSurvivingFallback.push([
-          mappedKey,
-          (transformed ?? (isPlainObjectRecord(rawVal) ? { ...rawVal } : rawVal)) as Record<string, unknown>,
-        ]);
+        const fallbackVal = transformed ?? safeShallowClonePlainRecord(rawVal, "skip");
+        if (fallbackVal !== undefined) {
+          invalidSurvivingFallback.push([mappedKey, fallbackVal]);
+        } else if (!isPlainObjectRecord(rawVal)) {
+          invalidSurvivingFallback.push([mappedKey, rawVal as Record<string, unknown>]);
+        }
       }
     } else {
       if (options.isRemappedTargetAllowed && !options.isRemappedTargetAllowed(mappedKey)) continue;

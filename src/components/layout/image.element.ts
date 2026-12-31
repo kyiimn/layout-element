@@ -3,7 +3,7 @@ import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
-import { normalizePlacedSpotInks } from "@/engine/document-normalize";
+import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
 
 /**
  * URL 로더 함수 타입.
@@ -989,7 +989,7 @@ export class LayoutImageElement extends HTMLElement {
   get placedSpotInks(): PlacedSpotInkInfo[] | undefined { return this._placedSpotInks; }
   set placedSpotInks(value: PlacedSpotInkInfo[] | undefined) {
     const next = normalizePlacedSpotInks(value);
-    if (this._placedSpotInks === next) return;
+    if (arePlacedSpotInksEqual(this._placedSpotInks, next)) return;
     this._placedSpotInks = next;
     this._updateEngine();
   }

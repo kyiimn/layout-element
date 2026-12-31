@@ -2859,6 +2859,27 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     }).not.toThrow();
     expect(img.placedSpotInks).toBeUndefined();
 
+    // P70-R2: reassigning structurally equal placedSpotInks short-circuits _updateEngine()
+    const updateSpy = vi.spyOn(img as unknown as { _updateEngine: () => void }, "_updateEngine");
+    const validPlaced = [
+      {
+        spotName: "SpotP69",
+        alternate: { model: "cmyk" as const, cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        sourceFormat: "pdf" as const,
+      },
+    ];
+    img.placedSpotInks = validPlaced;
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    img.placedSpotInks = [
+      {
+        spotName: "SpotP69",
+        alternate: { model: "cmyk" as const, cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        sourceFormat: "pdf" as const,
+      },
+    ];
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    updateSpy.mockRestore();
+
     const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
     frame.borderTopWidth = -5;
     frame.borderBottomWidth = Number.NaN;

@@ -56,6 +56,7 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeShallowClonePlainRecord,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import { visitDocumentColorSlots } from "./color-references";
@@ -805,8 +806,9 @@ export const normalizePlacedSpotInks = (
     }
     const cleaned: Record<string, unknown> = { spotName };
     const alternate = safeReadOwnProp(item, "alternate");
-    if (isPlainObjectRecord(alternate)) {
-      cleaned.alternate = { ...alternate };
+    const safeAlt = safeShallowClonePlainRecord(alternate, "abort");
+    if (safeAlt !== undefined) {
+      cleaned.alternate = safeAlt;
     }
     const solidity = safeReadOwnProp(item, "solidity");
     if (typeof solidity === "number" && Number.isFinite(solidity)) {
@@ -847,10 +849,36 @@ export const collectPlacedSpotPlateKeys = (
   }
 };
 
-const arePlacedSpotInksEqual = (
+const areSafeAltValuesEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (!isPlainObjectRecord(a) || !isPlainObjectRecord(b)) return false;
+  let aKeys: string[];
+  let bKeys: string[];
+  try {
+    aKeys = Object.keys(a);
+    bKeys = Object.keys(b);
+  } catch {
+    return false;
+  }
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of bKeys) {
+    let av: unknown;
+    try {
+      av = a[k];
+    } catch {
+      return false;
+    }
+    if (!Object.prototype.hasOwnProperty.call(a, k)) return false;
+    if (!areSafeAltValuesEqual(av, b[k])) return false;
+  }
+  return true;
+};
+
+export const arePlacedSpotInksEqual = (
   raw: unknown,
-  normalized: readonly PlacedSpotInkInfo[],
+  normalized: readonly PlacedSpotInkInfo[] | undefined,
 ): boolean => {
+  if (normalized === undefined) return raw === undefined;
   if (!Array.isArray(raw) || raw.length !== normalized.length) return false;
   for (let i = 0; i < normalized.length; i += 1) {
     if (!(i in raw)) return false;
@@ -862,20 +890,17 @@ const arePlacedSpotInksEqual = (
     }
     const b = normalized[i]!;
     if (!isPlainObjectRecord(a)) return false;
-    if (a.spotName !== b.spotName) return false;
-    if (a.sourceFormat !== b.sourceFormat) return false;
-    if (a.solidity !== b.solidity) return false;
-    if (b.alternate !== undefined) {
-      if (!isPlainObjectRecord(a.alternate)) return false;
-      const aKeys = Object.keys(a.alternate);
-      const bKeys = Object.keys(b.alternate);
-      if (aKeys.length !== bKeys.length) return false;
-      for (const k of bKeys) {
-        if ((a.alternate as Record<string, unknown>)[k] !== (b.alternate as unknown as Record<string, unknown>)[k]) {
-          return false;
-        }
+    try {
+      if (a.spotName !== b.spotName) return false;
+      if (a.sourceFormat !== b.sourceFormat) return false;
+      if (a.solidity !== b.solidity) return false;
+      const aAlt = a.alternate;
+      if (b.alternate !== undefined) {
+        if (!areSafeAltValuesEqual(aAlt, b.alternate)) return false;
+      } else if (aAlt !== undefined || "alternate" in a) {
+        return false;
       }
-    } else if ("alternate" in a && a.alternate !== undefined) {
+    } catch {
       return false;
     }
   }
