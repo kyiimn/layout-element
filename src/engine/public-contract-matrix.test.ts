@@ -4800,7 +4800,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
   });
 
   describe("Patch 65 — Public Contract Matrix (P65-M-A, C, D, E)", () => {
-    it("P65-M-A: container round-trip invariant across init/keys/has/rawEntry/normalizeDocumentData/collectSwatchInternalReferences", () => {
+    it("P65-M-A: container round-trip invariant across init/keys/has/rawEntry/normalizeDocumentData/collectSwatchInternalReferences", async () => {
       const hostile: Record<string, unknown> = {
         default: { c: 0, m: 255, y: 0, k: 0 },
         " default ": { c: 0, m: 255, y: 0, k: 0 },
@@ -4825,7 +4825,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const reg = ColorRegistry.getInstance();
       const prevReady = reg.ready;
       try {
-        expect(() => reg.init(hostile as CMYKColorSet)).not.toThrow();
+        await expect(reg.init(hostile as CMYKColorSet)).resolves.toBeDefined();
         for (const k of resolver.keys()) {
           expect(isForbiddenSwatchKey(k)).toBe(false);
           expect(resolver.has(k)).toBe(true);
@@ -4843,7 +4843,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         }
       } finally {
         if (!prevReady) {
-          (reg as unknown as { _ready: boolean })._ready = false;
+          (reg as unknown as { _resolver: { _ready: boolean } })._resolver._ready = false;
         }
       }
 
