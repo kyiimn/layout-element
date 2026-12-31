@@ -3530,14 +3530,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const trimmedColorName = typeof colorName === 'string' ? colorName.trim() : '';
       const resolvedCss = resolveOptionalCssColor(trimmedColorName, colorTint);
       const cssColor = trimmedColorName === '' ? 'currentColor' : (resolvedCss ?? '');
-      const effectiveOverprintColorName =
+      const effectiveDecoColorName =
         trimmedColorName !== '' ? trimmedColorName : fillPaint.name;
-      const effectiveOverprintCss =
+      const effectiveDecoCss =
         trimmedColorName !== ''
           ? resolvedCss
-          : resolveTextFillCssColor(effectiveOverprintColorName, fillPaint.tint);
+          : resolveTextFillCssColor(effectiveDecoColorName, fillPaint.tint);
       const isHiddenDeco =
-        trimmedColorName === SYSTEM_SWATCH_NONE || resolvedCss === 'transparent';
+        effectiveDecoColorName.trim() === SYSTEM_SWATCH_NONE || effectiveDecoCss === 'transparent';
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');
@@ -3550,7 +3550,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (!isHiddenDeco && isTextFillOverprintActive(effectiveOverprintColorName, colorOverprint, effectiveOverprintCss)) {
+      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss)) {
         decoEl.setAttribute('data-overprint', 'true');
       } else {
         decoEl.removeAttribute('data-overprint');

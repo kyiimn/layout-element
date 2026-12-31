@@ -1627,4 +1627,61 @@ describe("spot color DOM component regressions", () => {
     expect(resolveTextFillCssColor("", undefined)).toBeUndefined();
     expect(resolveTextFillCssColor("SpotA", 50)).toBe(ColorRegistry.getInstance().getCSSColor("SpotA", 50));
   });
+
+  it("P57.1-M-A (R57-01): resolveTextFillCssColor clamps via SSOT so >100 preserves CSS inheritance and <0 renders white", () => {
+    ColorRegistry.getInstance().init(colorSet);
+    const black0 = ColorRegistry.getInstance().getCSSColor("[Black]", 0);
+    const black50 = ColorRegistry.getInstance().getCSSColor("[Black]", 50);
+    for (const name of ["", "   "]) {
+      expect(resolveTextFillCssColor(name, undefined)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, Number.NaN)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, Number.POSITIVE_INFINITY)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, 100)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, 150)).toBeUndefined();
+      expect(resolveTextFillCssColor(name, -10)).toBe(black0);
+      expect(resolveTextFillCssColor(name, 0)).toBe(black0);
+      expect(resolveTextFillCssColor(name, 50)).toBe(black50);
+    }
+  });
+
+  it("P57.1-M-D (R57-04): optimistic decoration hides and suppresses overprint when inheriting [None] or transparent parent", () => {
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [] },
+    });
+    const runDeco = (parentColor: string): HTMLDivElement | null => {
+      const span = document.createElement("span");
+      const fakeController = {
+        _textFrame: {
+          model: {
+            effectiveTextStyle: { fontSize: 10, underline: true, underlineColor: "", color: parentColor, colorOverprint: true },
+            declaredTextStyle: { fontSize: 10, underline: true, underlineColor: "", color: parentColor, colorOverprint: true },
+            inheritStyle: {},
+          },
+        },
+      };
+      (TextEditController.prototype as unknown as {
+        _applyOptimisticDecorations: (
+          this: typeof fakeController,
+          span: HTMLSpanElement,
+          inlineStyle: TextInlineStyle | undefined,
+          lineMaxFontSize: number,
+          forceUnderline?: boolean,
+        ) => void;
+      })._applyOptimisticDecorations.call(fakeController, span, undefined, 10, true);
+      return span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+    };
+
+    const noneDeco = runDeco("[None]");
+    expect(noneDeco?.style.display).toBe("none");
+    expect(noneDeco?.hasAttribute("data-overprint")).toBe(false);
+
+    const brokenDeco = runDeco("BrokenMixed");
+    expect(brokenDeco?.style.display).toBe("none");
+    expect(brokenDeco?.hasAttribute("data-overprint")).toBe(false);
+
+    const blackDeco = runDeco("[Black]");
+    expect(blackDeco?.style.display).toBe("");
+    expect(blackDeco?.getAttribute("data-overprint")).toBe("true");
+  });
 });

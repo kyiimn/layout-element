@@ -1,4 +1,5 @@
 import { ColorRegistry } from "@/resource";
+import { clampTintPercent } from "@/engine/tint";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, SYSTEM_SWATCH_PAPER } from "@/types";
 
 /**
@@ -105,8 +106,11 @@ export const resolveTextFillCssColor = (
   if (trimmed !== "") {
     return resolveOptionalCssColor(trimmed, tint);
   }
-  if (typeof tint === "number" && Number.isFinite(tint) && tint !== 100) {
-    return resolveCssColorName(SYSTEM_SWATCH_BLACK, tint);
+  if (typeof tint === "number" && Number.isFinite(tint)) {
+    const clamped = clampTintPercent(tint);
+    if (clamped !== 100) {
+      return resolveCssColorName(SYSTEM_SWATCH_BLACK, clamped);
+    }
   }
   return undefined;
 };

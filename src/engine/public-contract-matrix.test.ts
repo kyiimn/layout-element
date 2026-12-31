@@ -2865,4 +2865,128 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(tf.getCommonStyleInRange(0, 2).colorTint).toBe(100);
     });
   });
+
+  describe("Patch 57.1 — Public Contract Matrix (P57.1-M-B, P57.1-M-C)", () => {
+    it("P57.1-M-B (R57-02): case-only NFC collision reports updated (not added) in both drift and sync", () => {
+      const makeCasePair = (srcM: number, tgtM: number) => ({
+        src: makeMinimalDoc({
+          id: "src",
+          colors: {
+            ...createDefaultSystemSwatches(),
+            "PANTONE 485 C": {
+              kind: "base",
+              colorType: "spot",
+              colorModel: "cmyk",
+              cmyk: { c: 0, m: srcM, y: 200, k: 0 },
+              spotName: "PANTONE 485 C",
+            },
+          },
+        }),
+        tgt: makeMinimalDoc({
+          id: "tgt",
+          colors: {
+            ...createDefaultSystemSwatches(),
+            "pantone 485 c": {
+              kind: "base",
+              colorType: "spot",
+              colorModel: "cmyk",
+              cmyk: { c: 0, m: tgtM, y: 200, k: 0 },
+              spotName: "pantone 485 c",
+            },
+          },
+          textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "pantone 485 c" },
+        }),
+      });
+
+      const book = {
+        id: "b-571",
+        name: "b-571",
+        styleSourceDocumentId: "src",
+        documents: [{ id: "src", name: "s", path: "s" }, { id: "tgt", name: "t", path: "t" }],
+      } as never;
+
+      for (const [srcM, tgtM] of [[255, 255], [100, 255]] as const) {
+        const { src, tgt } = makeCasePair(srcM, tgtM);
+        const beforeDrift = detectBookSyncDrift(book, new Map([["src", src], ["tgt", tgt]]), { colors: true });
+        expect(beforeDrift.documents[0]?.counts.updated).toBeGreaterThanOrEqual(1);
+        expect(beforeDrift.documents[0]?.counts.added).toBe(0);
+
+        const { document: synced, report } = synchronizeBookDocument(src, tgt, { colors: true });
+        expect(report.counts.updated).toBeGreaterThanOrEqual(1);
+        expect(report.counts.added).toBe(0);
+        expect(synced.colors?.["PANTONE 485 C"]).toBeDefined();
+        expect(synced.colors?.["pantone 485 c"]).toBeUndefined();
+        expect(synced.textStyle?.color).toBe("PANTONE 485 C");
+
+        const afterDrift = detectBookSyncDrift(book, new Map([["src", src], ["tgt", synced]]), { colors: true });
+        expect(afterDrift.driftedDocumentIds).toEqual([]);
+      }
+    });
+
+    it("P57.1-M-C (R57-03): NFD source -> preserved NFC target normalizes spotName to NFC and avoids spurious drift", () => {
+      const nfcName = "caf\u00e9";
+      const nfdName = "cafe\u0301";
+      const book = {
+        id: "b-571c",
+        name: "b-571c",
+        styleSourceDocumentId: "src",
+        documents: [{ id: "src", name: "s", path: "s" }, { id: "tgt", name: "t", path: "t" }],
+      } as never;
+
+      // Same CMYK: unchanged, 0 drift, NFC spotName preserved
+      const srcSame = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfdName]: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 10, m: 20, y: 30, k: 0 },
+            spotName: nfdName,
+          },
+        },
+      });
+      const tgtSame = makeMinimalDoc({
+        id: "tgt",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfcName]: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 10, m: 20, y: 30, k: 0 },
+            spotName: nfcName,
+          },
+        },
+      });
+      const { document: syncedSame, report: reportSame } = synchronizeBookDocument(srcSame, tgtSame, { colors: true });
+      expect(reportSame.counts.updated).toBe(0);
+      expect(syncedSame.colors?.[nfcName]).toMatchObject({ spotName: nfcName });
+      expect(detectBookSyncDrift(book, new Map([["src", srcSame], ["tgt", syncedSame]]), { colors: true }).driftedDocumentIds).toEqual([]);
+
+      // Different CMYK: 1 updated, NFC spotName + new CMYK, 0 drift after
+      const srcDiff = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfdName]: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 55, m: 66, y: 77, k: 0 },
+            spotName: nfdName,
+          },
+        },
+      });
+      const { document: syncedDiff, report: reportDiff } = synchronizeBookDocument(srcDiff, tgtSame, { colors: true });
+      expect(reportDiff.counts.updated).toBe(1);
+      expect(syncedDiff.colors?.[nfcName]).toMatchObject({
+        cmyk: { c: 55, m: 66, y: 77, k: 0 },
+        spotName: nfcName,
+      });
+      expect(syncedDiff.colors?.[nfdName]).toBeUndefined();
+      expect(detectBookSyncDrift(book, new Map([["src", srcDiff], ["tgt", syncedDiff]]), { colors: true }).driftedDocumentIds).toEqual([]);
+    });
+  });
 });

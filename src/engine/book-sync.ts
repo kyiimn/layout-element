@@ -14,6 +14,7 @@ import type {
   BookData,
   BookSyncOptions,
   CMYKColorSet,
+  ColorSwatchEntry,
   CrossReferenceFormatData,
   DocumentData,
   EndnoteOptions,
@@ -342,6 +343,31 @@ const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
   for (const name of Object.keys(colors)) visit(name);
 };
 
+/**
+ * 타깃의 NFC 별색 키를 보존하면서 NFD 소스 스와치를 반영할 때,
+ * 소스 `spotName`이 동일 별색판의 NFD 문자열이면 NFC로 정규화해
+ * 키(NFC)와 내부 `spotName`(NFC)의 일관성 및 `sync ↔ drift` 멱등성을 보장한다.
+ */
+const normalizeIncomingForPreservedNfcKey = (
+  incoming: ColorSwatchEntry,
+  preservedNfcKey: string,
+): ColorSwatchEntry => {
+  if (
+    incoming !== null &&
+    typeof incoming === "object" &&
+    "kind" in incoming &&
+    incoming.kind === "base" &&
+    incoming.colorType === "spot" &&
+    incoming.systemRole === undefined &&
+    typeof incoming.spotName === "string" &&
+    incoming.spotName !== incoming.spotName.normalize("NFC") &&
+    normalizeSpotPlateKey(incoming.spotName) === normalizeSpotPlateKey(preservedNfcKey)
+  ) {
+    return { ...incoming, spotName: incoming.spotName.normalize("NFC") };
+  }
+  return incoming;
+};
+
 const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
@@ -371,6 +397,7 @@ const planColors = (
     if (sourceColor === undefined) continue;
     const incoming = canonicalizeSyncSwatch(sourceColor);
     const incomingNorm = tryNormalizeSwatchEntry(incoming);
+    let replacedExistingPlateKey = false;
     if (
       incomingNorm?.kind === "base" &&
       incomingNorm.colorType === "spot" &&
@@ -394,12 +421,14 @@ const planColors = (
             // 소스 키를 정식 키로 승격하고 타깃 기존 키를 리매핑 맵에 등록한다.
             delete next[existingKey];
             nfcRemapMap.set(existingKey, name);
+            replacedExistingPlateKey = true;
           } else {
-            // 타깃 NFC 키 보존 + 소스 NFD 값 변경은 반영 (sync ↔ drift 멱등성 보장)
-            if (areStructuredValuesEqual(canonicalizeSyncSwatch(next[existingKey]), incoming)) {
+            // 타깃 NFC 키 보존 + NFD spotName 정규화 후 값 변경 반영 (sync ↔ drift 멱등성 보장)
+            const normalizedIncoming = normalizeIncomingForPreservedNfcKey(incoming, existingKey);
+            if (areStructuredValuesEqual(canonicalizeSyncSwatch(next[existingKey]), normalizedIncoming)) {
               events.push({ category: "colors", kind: "unchanged", key: existingKey });
             } else {
-              next[existingKey] = incoming;
+              next[existingKey] = normalizedIncoming;
               events.push({ category: "colors", kind: "updated", key: existingKey });
             }
             break;
@@ -423,7 +452,11 @@ const planColors = (
     const existing = Object.prototype.hasOwnProperty.call(next, name) ? next[name] : undefined;
     if (existing === undefined) {
       next[name] = incoming;
-      events.push({ category: "colors", kind: "added", key: name });
+      events.push({
+        category: "colors",
+        kind: replacedExistingPlateKey ? "updated" : "added",
+        key: name,
+      });
     } else if (areStructuredValuesEqual(canonicalizeSyncSwatch(existing), incoming)) {
       events.push({ category: "colors", kind: "unchanged", key: name });
     } else {
