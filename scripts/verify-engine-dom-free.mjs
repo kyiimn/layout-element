@@ -453,6 +453,51 @@ for (const file of files) {
     }
   };
 
+  const recordFnReturningGlobal = (name, skipTopScope = false) => {
+    const startIdx = skipTopScope ? scopeStack.length - 2 : scopeStack.length - 1;
+    for (let i = startIdx; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].fnReturningGlobal.add(name);
+        return;
+      }
+    }
+    if (startIdx >= 0) {
+      scopeStack[startIdx].fnReturningGlobal.add(name);
+    }
+  };
+
+  const isFnReturningGlobal = (name) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.fnReturningGlobal.has(name)) return true;
+      if (scope.bindings.has(name)) return false;
+    }
+    return false;
+  };
+
+  const recordObjectLiteralBinding = (name, objNode) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].objectLiteralBindings.set(name, objNode);
+        return;
+      }
+    }
+    if (scopeStack.length > 0) {
+      scopeStack[scopeStack.length - 1].objectLiteralBindings.set(name, objNode);
+    }
+  };
+
+  const lookupObjectLiteralBinding = (name) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.objectLiteralBindings.has(name)) {
+        return scope.objectLiteralBindings.get(name);
+      }
+      if (scope.bindings.has(name)) return undefined;
+    }
+    return undefined;
+  };
+
   const isForbiddenGlobalObjectBase = (expr) => {
     if (!expr) return false;
     const u = unwrapExpression(expr);
@@ -639,34 +684,79 @@ for (const file of files) {
         const k = extractStaticPropertyName(prop.name, scopeStack);
         const returns = extractReturnExprsFromBody(prop.body);
         if (k !== undefined && returns.length > 0) {
-          propMap.set(k, returns[0]);
+          const tainted = returns.find((r) => containsForbiddenGlobalExpr(r));
+          propMap.set(k, tainted ?? returns[0]);
         }
       }
     }
     return propMap;
   };
 
-  const isPropertyDescriptorTaintingGlobal = (descExpr) => {
+  const isExprReturningGlobalFn = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isIdentifier(u) && isFnReturningGlobal(u.text)) return true;
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) {
+      return extractReturnExprsFromBody(u.body).some((r) => containsForbiddenGlobalExpr(r));
+    }
+    return false;
+  };
+
+  const isPropertyDescriptorTaintingGlobal = (descExpr, visited = new Set()) => {
     if (!descExpr) return false;
     const desc = unwrapExpression(descExpr);
-    if (!ts.isObjectLiteralExpression(desc)) return false;
+    if (ts.isIdentifier(desc)) {
+      if (visited.has(desc.text)) return false;
+      visited.add(desc.text);
+      const bound = lookupObjectLiteralBinding(desc.text);
+      if (bound) return isPropertyDescriptorTaintingGlobal(bound, visited);
+      return containsForbiddenGlobalExpr(desc);
+    }
+    if (!ts.isObjectLiteralExpression(desc)) {
+      return containsForbiddenGlobalExpr(desc);
+    }
     for (const prop of desc.properties) {
-      const k = extractStaticPropertyName(prop.name, scopeStack);
+      if (ts.isSpreadAssignment(prop)) {
+        if (isPropertyDescriptorTaintingGlobal(prop.expression, visited)) return true;
+        continue;
+      }
+      const k = ts.isShorthandPropertyAssignment(prop)
+        ? prop.name.text
+        : extractStaticPropertyName(prop.name, scopeStack);
       if (k !== 'value' && k !== 'get') continue;
+      if (k === 'get') {
+        if (ts.isShorthandPropertyAssignment(prop) && isExprReturningGlobalFn(prop.name)) return true;
+        if (ts.isPropertyAssignment(prop) && isExprReturningGlobalFn(prop.initializer)) return true;
+      }
       for (const expr of extractGetterReturnExprs(prop)) {
-        if (containsForbiddenGlobalExpr(expr)) return true;
+        if (containsForbiddenGlobalExpr(expr) || (k === 'get' && isExprReturningGlobalFn(expr))) {
+          return true;
+        }
       }
     }
     return false;
   };
 
-  const isPropertyDescriptorMapTaintingGlobal = (propsMapExpr) => {
+  const isPropertyDescriptorMapTaintingGlobal = (propsMapExpr, visited = new Set()) => {
     if (!propsMapExpr) return false;
     const obj = unwrapExpression(propsMapExpr);
-    if (!ts.isObjectLiteralExpression(obj)) return false;
+    if (ts.isIdentifier(obj)) {
+      if (visited.has(obj.text)) return false;
+      visited.add(obj.text);
+      const bound = lookupObjectLiteralBinding(obj.text);
+      if (bound) return isPropertyDescriptorMapTaintingGlobal(bound, visited);
+      return containsForbiddenGlobalExpr(obj);
+    }
+    if (!ts.isObjectLiteralExpression(obj)) {
+      return containsForbiddenGlobalExpr(obj);
+    }
     for (const prop of obj.properties) {
-      if (ts.isPropertyAssignment(prop)) {
-        if (isPropertyDescriptorTaintingGlobal(prop.initializer)) return true;
+      if (ts.isSpreadAssignment(prop)) {
+        if (isPropertyDescriptorMapTaintingGlobal(prop.expression, visited)) return true;
+      } else if (ts.isPropertyAssignment(prop)) {
+        if (isPropertyDescriptorTaintingGlobal(prop.initializer, new Set(visited))) return true;
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        if (isPropertyDescriptorTaintingGlobal(prop.name, new Set(visited))) return true;
       }
     }
     return false;
@@ -764,7 +854,15 @@ for (const file of files) {
         globalAliases: new Set(),
         stringConsts: new Map(),
         builtinAliases: new Map(),
+        fnReturningGlobal: new Set(),
+        objectLiteralBindings: new Map(),
       });
+    }
+
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      if (extractReturnExprsFromBody(node.body).some((r) => containsForbiddenGlobalExpr(r))) {
+        recordFnReturningGlobal(node.name.text, true);
+      }
     }
 
     if (ts.isVariableDeclaration(node) && node.initializer) {
@@ -772,11 +870,23 @@ for (const file of files) {
         node.parent &&
         ts.isVariableDeclarationList(node.parent) &&
         (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      if (isConst && ts.isIdentifier(node.name)) {
-        const strVal = extractStaticString(node.initializer, scopeStack);
-        if (strVal !== undefined) recordStringConst(node.name.text, strVal);
-        const builtinTarget = resolveBuiltinName(node.initializer, scopeStack);
-        if (builtinTarget !== null) recordBuiltinAlias(node.name.text, builtinTarget);
+      if (ts.isIdentifier(node.name)) {
+        const init = unwrapExpression(node.initializer);
+        if (isConst) {
+          const strVal = extractStaticString(node.initializer, scopeStack);
+          if (strVal !== undefined) recordStringConst(node.name.text, strVal);
+          const builtinTarget = resolveBuiltinName(node.initializer, scopeStack);
+          if (builtinTarget !== null) recordBuiltinAlias(node.name.text, builtinTarget);
+        }
+        if (ts.isObjectLiteralExpression(init)) {
+          recordObjectLiteralBinding(node.name.text, init);
+        }
+        if (
+          (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) &&
+          extractReturnExprsFromBody(init.body).some((r) => containsForbiddenGlobalExpr(r))
+        ) {
+          recordFnReturningGlobal(node.name.text);
+        }
       }
       trackGlobalAliasesFromBinding(node.name, node.initializer);
     } else if (ts.isParameter(node) && node.initializer) {

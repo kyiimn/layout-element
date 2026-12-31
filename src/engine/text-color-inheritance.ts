@@ -1,7 +1,7 @@
 import type { InheritStyle, TextInlineStyle, TextStyle } from "@/types";
 import { clampTintPercent } from "./tint";
 import { firstDefinedBoolean } from "./paragraph-text-utils";
-import { isForbiddenSwatchKey, normalizeReservedLookupName } from "./color-resolver";
+import { isPrototypePollutionKey, normalizeReservedLookupName } from "./color-resolver";
 
 const normalizeInheritedColorName = (raw: string | undefined): string => {
   if (typeof raw !== "string" || raw.trim() === "") return "";
@@ -53,7 +53,7 @@ export const mergeCoupledTextColorLayer = <
   const isBlankColor = (v: unknown): boolean => typeof v === "string" && v.trim() === "";
   const colorKeySet = new Set<string>(COUPLED_TEXT_COLOR_CHANNELS.map(([ck]) => ck));
   for (const [k, v] of Object.entries(override)) {
-    if (isForbiddenSwatchKey(k) || v === undefined) continue;
+    if (isPrototypePollutionKey(k) || v === undefined) continue;
     if (colorKeySet.has(k) && isBlankColor(v)) continue;
     merged[k] = v;
   }

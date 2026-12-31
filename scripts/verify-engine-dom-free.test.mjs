@@ -126,6 +126,18 @@ const mustFail = [
   "const o = Object.create(null, { g: { value: globalThis } }); export const d = o.document;",
   "const o = Object.create(null, { g: { get() { return globalThis; } } }); export const d = o.document;",
   "const o: Record<string, unknown> = {}; Reflect.defineProperty(o, 'g', { get() { return globalThis; } }); export const d = o.document;",
+  // P69.2-M-D (WU-P69.2-02): +11 blocked variable/spread/shorthand/fn-ref/multi-return cases
+  "const desc = { value: globalThis }; const o: any = {}; Object.defineProperty(o, 'g', desc); export const d = o.document;",
+  "const desc = { get() { return globalThis; } }; const o: any = {}; Object.defineProperty(o, 'g', desc); export const d = o.document;",
+  "const desc = { value: globalThis }; const o: any = {}; Reflect.defineProperty(o, 'g', desc); export const d = o.document;",
+  "const props = { g: { value: globalThis } }; const o: any = {}; Object.defineProperties(o, props); export const d = o.document;",
+  "const props = { g: { value: globalThis } }; const o: any = Object.create(null, props); export const d = o.document;",
+  "const inner = { value: globalThis }; const o: any = {}; Object.defineProperty(o, 'g', { ...inner }); export const d = o.document;",
+  "const inner = { g: { value: globalThis } }; const o: any = {}; Object.defineProperties(o, { ...inner }); export const d = o.document;",
+  "const g = { value: globalThis }; const o: any = {}; Object.defineProperties(o, { g }); export const d = o.document;",
+  "const get = () => globalThis; const o: any = {}; Object.defineProperty(o, 'g', { get }); export const d = o.document;",
+  "function getter() { return globalThis; } const o: any = {}; Object.defineProperty(o, 'g', { get: getter }); export const d = o.document;",
+  "const cond = false; const { g } = { get g() { if (cond) return 1; return globalThis; } }; export const d = g.document;",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -174,6 +186,11 @@ const mustPass = [
   "const o = Object.create(null, { x: { value: 42 } }); export const n = o.x;",
   "const o: Record<string, unknown> = {}; Object.defineProperties(o, { x: { get() { return 123; } } }); export const n = o.x;",
   "const o: Record<string, unknown> = {}; Reflect.defineProperty(o, 'x', { get() { return 'safe'; } }); export const s = o.x;",
+  // P69.2-M-D (WU-P69.2-02): +4 allowed safe descriptor/fn-ref cases
+  "const desc = { value: 42 }; const o: any = {}; Object.defineProperty(o, 'x', desc); export const n = o.x;",
+  "const props = { x: { get() { return 'safe'; } } }; const o: any = Object.create(null, props); export const s = o.x;",
+  "const get = () => 123; const o: any = {}; Object.defineProperty(o, 'x', { get }); export const n = o.x;",
+  "const inner = { x: { value: true } }; const o: any = {}; Object.defineProperties(o, { ...inner }); export const b = o.x;",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

@@ -5416,4 +5416,109 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       }
     });
   });
+
+  describe("Patch 69.2 — Public Contract Matrix (P69.2-M-A..E)", () => {
+    it("P69.2-M-A (R1): sparse hole+valid mixed arrays densify across normalizeDocumentData, lockup-data, book-sync, and color-references", async () => {
+      const { rewritePages } = await import("@/types/layout/lockup-data");
+      const { replaceColorInDocumentData } = await import("./color-references");
+
+      // 1) normalizeDocumentData: hole + valid page + nested sparse table borders/children
+      const validPage = { width: 210, height: 297, columns: 1, gap: 0, children: [] };
+      const sparseMixedPages = new Array<typeof validPage>(2);
+      sparseMixedPages[1] = validPage;
+      const sparseRow = new Array<unknown>(2);
+      const sparseH = new Array<unknown>(2);
+      sparseH[1] = sparseRow;
+      const norm = normalizeDocumentData({
+        id: "p692-sparse-nested",
+        pages: sparseMixedPages,
+        tableStories: [
+          {
+            id: "ts1",
+            frameIds: ["f1"],
+            table: {
+              type: "table",
+              borders: { h: sparseH, v: [] },
+              children: [],
+            },
+          },
+        ],
+      } as never);
+      expect(norm.pages).not.toBe(sparseMixedPages);
+      expect(norm.pages.length).toBe(1);
+      expect(0 in norm.pages).toBe(true);
+      const hOut = (norm.tableStories?.[0] as unknown as { table: { borders: { h: unknown[] } } })?.table?.borders?.h;
+      expect(hOut).not.toBe(sparseH);
+      expect(0 in hOut && 1 in hOut).toBe(true);
+      expect(0 in (hOut[1] as unknown[]) && 1 in (hOut[1] as unknown[])).toBe(true);
+
+      // 2) lockup-data: rewritePages densifies sparse pages and children
+      const rwInput = new Array<typeof validPage>(2);
+      rwInput[1] = validPage;
+      const rwOut = rewritePages(rwInput as never, new Map([["f1", { type: "frame", id: "f1" } as never]]));
+      expect(rwOut).not.toBe(rwInput);
+      expect(0 in rwOut && 1 in rwOut).toBe(true);
+
+      // 3) color-references: replaceColorInDocumentData with sparse mixed-ink components
+      const sparseComps = new Array<{ type: "spot"; name: string; tint: number }>(2);
+      sparseComps[1] = { type: "spot", name: "SpotA", tint: 50 };
+      const docForReplace = makeMinimalDoc({
+        id: "p692-color-ref",
+        colors: {
+          SpotA: makeSpot("SpotA"),
+          SpotB: makeSpot("SpotB"),
+          Mix1: { kind: "mixed-ink", components: sparseComps } as never,
+        },
+      });
+      expect(() => replaceColorInDocumentData(docForReplace, "SpotA", "SpotB")).not.toThrow();
+    });
+
+    it("P69.2-M-B (R2): isPrototypePollutionKey blocks pollution keys while preserving non-swatch 'default' IDs and keys", async () => {
+      const { isPrototypePollutionKey, isForbiddenSwatchKey } = await import("./color-resolver");
+      const { applyTextReplacements } = await import("./layout-document");
+      const { resolveNamedStyle } = await import("./style-resolver");
+      const { mergeCoupledTextColorLayer } = await import("./text-color-inheritance");
+
+      expect(isPrototypePollutionKey("__proto__")).toBe(true);
+      expect(isPrototypePollutionKey("constructor")).toBe(true);
+      expect(isPrototypePollutionKey("prototype")).toBe(true);
+      expect(isPrototypePollutionKey("default")).toBe(false);
+      expect(isForbiddenSwatchKey("default")).toBe(true);
+      expect(isForbiddenSwatchKey(" default ")).toBe(true);
+
+      // layout-document applyTextReplacements
+      const poisonedFrame = JSON.parse('{"type":"frame","id":"default","__proto__":{"polluted692":true},"constructor":"x","content":"hi"}');
+      applyTextReplacements([poisonedFrame], { hi: "bye" });
+      expect(({} as { polluted692?: boolean }).polluted692).toBeUndefined();
+      expect(poisonedFrame.id).toBe("default");
+
+      // style-resolver resolveNamedStyle
+      const poisonedStyle = JSON.parse('{"name":"s1","type":"character","textStyle":{"default":1,"__proto__":{"pollutedStyle692":true},"fontSize":12}}');
+      const resolved = resolveNamedStyle("s1", [poisonedStyle], "character");
+      expect(({} as { pollutedStyle692?: boolean }).pollutedStyle692).toBeUndefined();
+      expect((resolved?.textStyle as Record<string, unknown>)?.default).toBe(1);
+      expect(resolved?.textStyle?.fontSize).toBe(12);
+
+      // text-color-inheritance mergeCoupledTextColorLayer preserves non-swatch 'default'
+      const poisonedLayer = JSON.parse('{"__proto__":{"pollutedLayer692":true},"default":99,"color":"SpotA"}');
+      const merged = mergeCoupledTextColorLayer({}, poisonedLayer);
+      expect(({} as { pollutedLayer692?: boolean }).pollutedLayer692).toBeUndefined();
+      expect((merged as Record<string, unknown>).default).toBe(99);
+    });
+
+    it("P69.2-M-E (throws-free): pruneOrphanedLongDocEntries executes real body on malformed non-early-return inputs", async () => {
+      const { pruneOrphanedLongDocEntries } = await import("./document-cleanup");
+      const malformedDoc = {
+        id: "p692-cleanup",
+        pages: [null, { children: [null, { content: [null] }] }],
+        footnotes: [null, { id: "fn1" }],
+        endnotes: [123],
+        indexMarkers: ["bad"],
+        crossReferences: [null],
+      };
+      expect(() => pruneOrphanedLongDocEntries(malformedDoc as never)).not.toThrow();
+      const out = pruneOrphanedLongDocEntries(malformedDoc as never) as Record<string, unknown>;
+      expect(out).toBeDefined();
+    });
+  });
 });

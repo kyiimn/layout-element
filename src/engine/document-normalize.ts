@@ -49,6 +49,7 @@ import {
   compareSpotPlateKeys,
   isForbiddenSwatchKey,
   isPlainObjectRecord,
+  isPrototypePollutionKey,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
   normalizeSpotColorantName,
@@ -1672,7 +1673,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
             const next: Record<string, unknown> = {};
             for (const k of Object.keys(topic)) {
-              if (k === "levels" || k === "sortBy" || isForbiddenSwatchKey(k)) continue;
+              if (k === "levels" || k === "sortBy" || isPrototypePollutionKey(k)) continue;
               const v = safeReadOwnProp(topic, k);
               if (v !== undefined) next[k] = v;
             }
@@ -1810,7 +1811,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
           const rawFrameIds = safeReadOwnProp(s, "frameIds") as unknown[];
           const out: Record<string, unknown> = {};
           for (const k of Object.keys(s)) {
-            if (k === "frameIds" || isForbiddenSwatchKey(k)) continue;
+            if (k === "frameIds" || isPrototypePollutionKey(k)) continue;
             const v = safeReadOwnProp(s, k);
             if (v !== undefined) out[k] = v;
           }

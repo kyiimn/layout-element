@@ -13,7 +13,7 @@ import type { DocumentData, FrameData, PageData } from "@/types";
 import type { ZIndexOrder, ZOrderChangeGroup } from "@/types/edit";
 import { isFrameData, readFrameId } from "@/types/layout/lockup-data";
 import { resolvePageEffectiveNumbers } from "./page-order";
-import { isForbiddenSwatchKey } from "./color-resolver";
+import { isPrototypePollutionKey } from "./color-resolver";
 
 /** 테이블 데이터 최소 구조 (셀 내부 프레임 순회용). */
 type TableRowLike = { children?: TableCellLike[] };
@@ -572,7 +572,7 @@ export const buildZOrderDocument = (
     const zBefore: Record<string, number> = Object.create(null);
     const zAfter: Record<string, number> = Object.create(null);
     for (const frameId of group.idOrder) {
-      if (isForbiddenSwatchKey(frameId)) continue;
+      if (isPrototypePollutionKey(frameId)) continue;
       const before = originalZ.get(frameId);
       const entry = entries.get(frameId);
       if (before === undefined || !entry) continue;
@@ -1103,7 +1103,7 @@ export const buildRepositionDocument = (
   const zAfter: Record<string, number> = Object.create(null);
   for (const frame of affectedFrames) {
     const id = readFrameId(frame);
-    if (id === undefined || isForbiddenSwatchKey(id)) continue;
+    if (id === undefined || isPrototypePollutionKey(id)) continue;
     const before = beforeMap.get(frame);
     if (before === undefined) continue;
     const after = declaredZ(frame);
@@ -1300,7 +1300,7 @@ export const buildNormalizeZOrderDocument = (
     const zAfter: Record<string, number> = Object.create(null);
     const memberIds: string[] = [];
     for (const change of frameChanges) {
-      if (isForbiddenSwatchKey(change.frameId)) continue;
+      if (isPrototypePollutionKey(change.frameId)) continue;
       memberIds.push(change.frameId);
       zBefore[change.frameId] = change.before;
       zAfter[change.frameId] = change.after;

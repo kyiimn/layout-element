@@ -8,7 +8,7 @@ import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "../constants/defaults";
 import { resolveLineGap } from "./line-height";
 import { normalizeListLevel } from "./list-numbering";
 import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
-import { isForbiddenSwatchKey } from "./color-resolver";
+import { isPrototypePollutionKey } from "./color-resolver";
 import { createLogger } from "../utils/logger";
 
 const namedStyleLogger = createLogger("named-style");
@@ -39,7 +39,7 @@ const definedFields = <T extends object>(source: T | undefined): Partial<T> => {
   if (!source) return {};
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (isForbiddenSwatchKey(key)) continue;
+    if (isPrototypePollutionKey(key)) continue;
     if (value !== undefined) result[key] = value;
   }
   return result as Partial<T>;

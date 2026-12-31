@@ -2237,6 +2237,17 @@ export function normalizeReservedLookupName(name: string): string {
 }
 
 /**
+ * 일반 객체 동적 키 대입(`out[k] = v`) 시 프로토타입 체인을 오염시킬 수 있는
+ * 3대 금지 키(`__proto__`, `constructor`, `prototype`) 또는 비문자열인지 판별한다.
+ * 스와치 전용 예약어(`"default"`)는 포함하지 않으므로 프레임 ID·스타일 키·토픽 키 등
+ * 일반 객체 복사 방어의 단일 SSOT로 사용한다.
+ */
+export function isPrototypePollutionKey(key: unknown): boolean {
+  if (typeof key !== "string") return true;
+  return FORBIDDEN_SWATCH_KEYS.has(key);
+}
+
+/**
  * 스와치 맵 키·참조 이름으로 절대 허용되지 않는 금지 키인지 판별하는 단일 SSOT.
  *
  * - 비문자열, 프로토타입 오염 키(`__proto__`, `constructor`, `prototype`),
@@ -2246,8 +2257,8 @@ export function normalizeReservedLookupName(name: string): string {
  *   이 단일 함수를 공유하여 적재·열거·조회 간 비대칭 회귀를 구조적으로 방지한다.
  */
 export function isForbiddenSwatchKey(key: unknown): boolean {
-  if (typeof key !== "string") return true;
-  return FORBIDDEN_SWATCH_KEYS.has(key) || normalizeReservedLookupName(key) === "default";
+  if (isPrototypePollutionKey(key)) return true;
+  return normalizeReservedLookupName(key as string) === "default";
 }
 
 /**

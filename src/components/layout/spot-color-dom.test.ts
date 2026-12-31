@@ -2596,6 +2596,10 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
         cmyk: { c: 0, m: 255, y: 0, k: 0 },
         spotName: "SpotP69",
       },
+      BrokenMixed: {
+        kind: "mixed-ink",
+        components: [{ name: "MissingSpot", type: "spot", tint: 50 }],
+      },
     });
   });
 
@@ -2730,6 +2734,27 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
         0,
       );
       expect(decoNoneCtx.fillRect).toHaveBeenCalledTimes(0);
+
+      // P69.2-M-F: BrokenMixed must be skipped without falling back to [Black]
+      const ruleBrokenCtx = makeCtx();
+      proto._paintFootnoteRule(
+        ruleBrokenCtx,
+        { kind: "footnoteRule", xMm: 0, yMm: 0, widthMm: 10, weightMm: 1, style: "solid", colorName: "BrokenMixed", tint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(ruleBrokenCtx.stroke).toHaveBeenCalledTimes(0);
+
+      const decoBrokenCtx = makeCtx();
+      proto._paintDeco(
+        decoBrokenCtx,
+        { kind: "deco", xMm: 0, yMm: 0, widthMm: 10, heightMm: 1, colorName: "BrokenMixed", colorTint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(decoBrokenCtx.fillRect).toHaveBeenCalledTimes(0);
     } finally {
       getCssSpy.mockRestore();
     }
@@ -2788,6 +2813,42 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
       true,
     );
     const decoNone = spanNone.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
-    expect(decoNone === null || decoNone.hasAttribute("data-overprint") === false).toBe(true);
+    expect(decoNone).not.toBeNull();
+    expect(decoNone?.style.display).toBe("none");
+    expect(decoNone?.hasAttribute("data-overprint")).toBe(false);
+  });
+
+  it("P69-M-B (WU-P69.2-03): genCharStyle and genCharStyleFlat match across implicit [Black] tint, [None], BrokenMixed, and padded spot", async () => {
+    const { TextFrameEngine } = await import("@/engine/text-frame-engine");
+    const reg = ColorRegistry.getInstance();
+    const fakeEngine = {
+      declaredTextStyle: {},
+      inheritStyle: {},
+      effectiveTextStyle: { fontSize: 10, letterSpacing: 0 },
+      widthRatio: 1,
+      spaceRatio: 0.5,
+      _resources: { colorRegistry: reg },
+      _charFontName: () => "Pretendard",
+      _resolveOutlineEm: (s?: TextInlineStyle) => s?.outline ?? 0,
+      _resolveCharOutlineStrokeCss: (TextFrameEngine.prototype as unknown as {
+        _resolveCharOutlineStrokeCss: (s: TextInlineStyle | undefined, ol: number, fs: number) => string | undefined;
+      })._resolveCharOutlineStrokeCss,
+      _computeCharBox: () => ({}),
+      _charBaseTop: () => 0,
+      _charBaseLeft: () => 0,
+    };
+    const strokeOf = (style?: TextInlineStyle) =>
+      (fakeEngine as unknown as {
+        _resolveCharOutlineStrokeCss: (s: TextInlineStyle | undefined, ol: number, fs: number) => string | undefined;
+      })._resolveCharOutlineStrokeCss(style, style?.outline ?? 0, 10);
+
+    // B-1: implicit [Black] + outlineColorTint: 30
+    expect(strokeOf({ outline: 0.1, outlineColorTint: 30 })).toBe("1mm #B3B3B3");
+    // B-2: [None] skipped
+    expect(strokeOf({ outline: 0.1, outlineColor: "[None]" })).toBeUndefined();
+    // B-3: BrokenMixed skipped (no [Black] fallback)
+    expect(strokeOf({ outline: 0.1, outlineColor: "BrokenMixed" })).toBeUndefined();
+    // B-4: padded custom spot exact-match
+    expect(strokeOf({ outline: 0.1, outlineColor: " SpotP69 " })).toBe("1mm #FF00FF");
   });
 });
