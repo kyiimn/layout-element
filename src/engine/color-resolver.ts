@@ -259,6 +259,7 @@ function mergeDeviceNColorantEntry(
       (prevTint === 0 && incomingTint > 0) ||
       (!existingIsCanonical && incomingIsCanonical && incomingTint > 0);
     if (shouldReplaceMetadata) {
+      existing.name = normalizedName;
       if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
       else delete existing.alternate;
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;

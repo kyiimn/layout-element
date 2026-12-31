@@ -112,6 +112,7 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
       if (!isPlainObjectRecord(entry)) break;
       const next = entry.aliasTo;
       if (typeof next !== "string" || next === "" || FORBIDDEN_INK_KEYS.has(next)) break;
+      if (normalizeSpotColorantName(next) === null) break;
       const nextPlate = normalizeSpotPlateKey(next);
       if (visitedPlates.has(nextPlate)) {
         delete entry.aliasTo;

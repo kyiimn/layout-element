@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor } from "@/utils/css-color";
+import {
+  isTextFillOverprintActive,
+  isVisibleColorOverprint,
+  resolveCssColorName,
+  resolveOptionalCssColor,
+  resolveTextFillCssColor,
+} from "@/utils/css-color";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { TextEditController } from "@/edit/text-edit-controller";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
@@ -2095,5 +2101,239 @@ describe("Patch 61 — DOM & Edit Overprint Parity (P61-M-I..L)", () => {
     );
     expect(tecEl.style.webkitTextStroke).toBe("");
     expect(tecEl.hasAttribute("data-overprint")).toBe(false);
+  });
+});
+
+describe("Patch 62 — DOM & Edit Overprint Parity (P62-M-H..L)", () => {
+  beforeEach(() => {
+    ensureDomShims();
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "SpotRed",
+      },
+    });
+  });
+
+  it("P62-M-H (T1-02, T1-05): resolveOptionalCssColor normalizes 'default' and resolveCssColorName fallback respects tint", () => {
+    expect(resolveOptionalCssColor("default")).toBe(resolveCssColorName("default"));
+    expect(resolveOptionalCssColor("default", 0)).toBe("#FFFFFF");
+    expect(isVisibleColorOverprint("default", true, "#FFFFFF", 0)).toBe(false);
+
+    const cssSpy = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor").mockImplementation(() => {
+      throw new Error("color map is not ready");
+    });
+    try {
+      expect(resolveCssColorName("", 0)).toBe("#FFFFFF");
+      expect(resolveCssColorName("default", Number.NaN)).toBe("#FFFFFF");
+      expect(resolveCssColorName("", 100)).toBe("#000000");
+    } finally {
+      cssSpy.mockRestore();
+    }
+  });
+
+  it("P62-M-I (T3-01): disconnected LayoutFrameElement syncs data-overprint on set data and setters", () => {
+    const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
+    expect(frame.isConnected).toBe(false);
+    frame.data = {
+      id: "f-p62i",
+      type: "frame",
+      x: 0,
+      y: 0,
+      width: 50,
+      height: 50,
+      backgroundColor: "SpotRed",
+      backgroundOverprint: true,
+      children: [],
+    } as never;
+    expect(frame.getAttribute("data-overprint")).toBe("true");
+    frame.backgroundOverprint = false;
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+    frame.borderColor = "SpotRed";
+    frame.borderTopWidth = 1;
+    frame.borderStyle = "solid";
+    frame.borderOverprint = true;
+    expect(frame.getAttribute("data-overprint")).toBe("true");
+    frame.borderTopWidth = 0;
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+    frame.borderTopWidth = 1;
+    expect(frame.getAttribute("data-overprint")).toBe("true");
+    frame.borderStyle = "none" as never;
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+  });
+
+  it("P62-M-J (T3-02): disconnected LayoutImageElement syncs data-overprint on set data", () => {
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    expect(img.isConnected).toBe(false);
+    img.data = {
+      type: "image",
+      id: "img-p62j",
+      dpi: 300,
+      url: "a.png",
+      colorizeColor: "SpotRed",
+      colorizeOverprint: true,
+    };
+    expect(img.getAttribute("data-overprint")).toBe("true");
+    img.data = {
+      type: "image",
+      id: "img-p62j",
+      dpi: 300,
+      url: "a.png",
+      colorizeColor: "SpotRed",
+      colorizeOverprint: false,
+    };
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+  });
+
+  it("P62-M-K (T3-03): renderFootnoteAreasToDom skips outline stroke and overprint when fontSize <= 0", () => {
+    const renderAtSize = (fontSize: number) => {
+      const host = document.createElement("div");
+      renderFootnoteAreasToDom({
+        host,
+        datasetAttr: "footnoteArea",
+        areas: [
+          {
+            colLeftMm: 0,
+            colWidthMm: 50,
+            rule: null,
+            blocks: [
+              {
+                footnoteId: "fn-p62k",
+                yMm: 0,
+                heightMm: 10,
+                decos: [],
+                glyphs: [
+                  {
+                    char: "A",
+                    xMm: 0,
+                    yMm: 0,
+                    widthMm: 5,
+                    fontSizeMm: fontSize,
+                    lineMaxFontSizeMm: fontSize,
+                    inlineStyle: { outline: 0.1, outlineColor: "SpotRed", outlineColorOverprint: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ] as never,
+        fnEffText: { fontSize },
+      });
+      return host.querySelector<HTMLSpanElement>("span")!;
+    };
+    const zeroSpan = renderAtSize(0);
+    expect(zeroSpan.style.webkitTextStroke).toBe("");
+    expect(zeroSpan.hasAttribute("data-overprint")).toBe(false);
+
+    const posSpan = renderAtSize(3);
+    expect(posSpan.style.webkitTextStroke).not.toBe("");
+    expect(posSpan.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P62-M-L (T3-05): TextEditController avoids pre-trim bypass for padded custom swatches", () => {
+    // 1. _renderCompositionOverlay
+    const overlayHost = document.createElement("div");
+    const fakeOverlay = Object.create(TextEditController.prototype) as {
+      _compositionOverlayEl: HTMLElement | null;
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _getMapperPpm: () => number;
+      _ensureCompositionOverlayEl: () => void;
+      _textFrame: {
+        engine: {
+          data: { parentAbsRect: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: () => Array<{
+            kind: string;
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+            color: string;
+            colorName?: string;
+            colorTint?: number;
+            colorOverprint?: boolean;
+          }>;
+        };
+        model: { isThreadtextFrame: boolean; effectiveTextStyle: { color: string; colorTint: number } };
+      };
+      _renderCompositionOverlay: () => void;
+    };
+    fakeOverlay._compositionOverlayEl = overlayHost;
+    fakeOverlay._textInput = { compositionStartOffset: 0, compositionData: "a" };
+    fakeOverlay._getMapperPpm = () => 1;
+    fakeOverlay._ensureCompositionOverlayEl = () => {};
+    fakeOverlay._textFrame = {
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [
+          { kind: "underline", x: 0, y: 0, width: 10, height: 0.2, color: "", colorOverprint: true },
+        ],
+      },
+      model: { isThreadtextFrame: false, effectiveTextStyle: { color: " SpotRed ", colorTint: 100 } },
+    };
+    const seenOverlayNames: string[] = [];
+    const origGetCSS = ColorRegistry.getInstance().getCSSColor.bind(ColorRegistry.getInstance());
+    const spy = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor").mockImplementation((name, tint) => {
+      seenOverlayNames.push(name);
+      if (name === " SpotRed ") return "transparent";
+      return origGetCSS(name, tint);
+    });
+    try {
+      fakeOverlay._renderCompositionOverlay();
+      const deco = overlayHost.querySelector<HTMLDivElement>('[data-composition-deco="underline"]');
+      expect(seenOverlayNames).toContain(" SpotRed ");
+      expect(deco).not.toBeNull();
+      expect(deco?.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 2. _applyOptimisticDecorations
+    const span = document.createElement("span");
+    const fakeDeco = Object.create(TextEditController.prototype) as {
+      _textFrame: {
+        model: {
+          fontSize: number;
+          effectiveTextStyle: Record<string, unknown>;
+          declaredTextStyle: Record<string, unknown>;
+          inheritStyle: Record<string, unknown>;
+        };
+      };
+      _applyOptimisticDecorations: (
+        el: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        lineMaxFontSize: number,
+        forceUnderline?: boolean,
+      ) => void;
+    };
+    fakeDeco._textFrame = {
+      model: {
+        fontSize: 10,
+        effectiveTextStyle: { color: "[Black]", colorTint: 100, fontSize: 10 },
+        declaredTextStyle: {},
+        inheritStyle: {},
+      },
+    };
+    const origGetCSS2 = ColorRegistry.getInstance().getCSSColor.bind(ColorRegistry.getInstance());
+    const spy2 = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor").mockImplementation((name, tint) => {
+      if (name === " SpotRed ") return "transparent";
+      return origGetCSS2(name, tint);
+    });
+    try {
+      fakeDeco._applyOptimisticDecorations(
+        span,
+        { underline: true, underlineColor: " SpotRed ", underlineColorOverprint: true },
+        10,
+        true,
+      );
+      const optDeco = span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+      expect(optDeco).not.toBeNull();
+      expect(optDeco?.hasAttribute("data-overprint")).toBe(false);
+    } finally {
+      spy2.mockRestore();
+    }
   });
 });

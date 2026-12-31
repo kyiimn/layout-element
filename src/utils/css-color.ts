@@ -127,13 +127,20 @@ export const isTextFillOverprintActive = (
  * @param tint - 로컬 Tint 농도 (0–100, 기본 100)
  * @returns CSS hex 문자열. 빈 입력은 초기화된 환경에서 `[Black]`+`tint`, 미초기화 시 `#000000`.
  */
+const formatBlackFallbackTintHex = (tint?: number): string => {
+  const clamped = tint !== undefined ? clampTintPercent(tint) : 100;
+  const channel = Math.round(255 * (1 - clamped / 100));
+  const hex = channel.toString(16).padStart(2, "0").toUpperCase();
+  return `#${hex}${hex}${hex}`;
+};
+
 export const resolveCssColorName = (name: string, tint?: number): string => {
   const lookup = typeof name === "string" ? normalizeLookupColorName(name) : "";
   const effectiveName = lookup === "" || lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
   try {
     return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
-    return lookup === "" || lookup === "default" ? "#000000" : lookup;
+    return lookup === "" || lookup === "default" ? formatBlackFallbackTintHex(tint) : lookup;
   }
 };
 
@@ -148,8 +155,9 @@ export const resolveOptionalCssColor = (
   if (typeof name !== "string") return undefined;
   const lookup = normalizeLookupColorName(name);
   if (lookup === "") return undefined;
+  const effectiveName = lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
   try {
-    return ColorRegistry.getInstance().getCSSColor(lookup, tint);
+    return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
     return undefined;
   }

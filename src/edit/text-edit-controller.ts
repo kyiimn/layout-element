@@ -2976,9 +2976,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       if (rect.color === '') {
         const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number } } } | null)
           ?.model?.effectiveTextStyle;
-        const parentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color.trim() : '';
-        const parentColorCss = resolveOptionalCssColor(parentColorName, tfStyle?.colorTint);
-        if (isTextFillOverprintActive(parentColorName, rect.colorOverprint, parentColorCss, tfStyle?.colorTint)) {
+        const rawParentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color : '';
+        const parentColorCss = resolveOptionalCssColor(rawParentColorName, tfStyle?.colorTint);
+        if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, tfStyle?.colorTint)) {
           deco.setAttribute('data-overprint', 'true');
         }
       } else if (isTextFillOverprintActive(rect.colorName ?? rect.color, rect.colorOverprint, rect.color, rect.colorTint)) {
@@ -3542,15 +3542,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (existing) existing.remove();
         continue;
       }
-      const trimmedColorName = typeof colorName === 'string' ? colorName.trim() : '';
-      const resolvedCss = resolveOptionalCssColor(trimmedColorName, colorTint);
-      const cssColor = trimmedColorName === '' ? 'currentColor' : (resolvedCss ?? '');
-      const effectiveDecoColorName =
-        trimmedColorName !== '' ? trimmedColorName : fillPaint.name;
-      const effectiveDecoCss =
-        trimmedColorName !== ''
-          ? resolvedCss
-          : resolveTextFillCssColor(effectiveDecoColorName, fillPaint.tint);
+      const rawColorName = typeof colorName === 'string' ? colorName : '';
+      const hasExplicitColorName = rawColorName.trim() !== '';
+      const resolvedCss = hasExplicitColorName ? resolveOptionalCssColor(rawColorName, colorTint) : undefined;
+      const cssColor = !hasExplicitColorName ? 'currentColor' : (resolvedCss ?? '');
+      const effectiveDecoColorName = hasExplicitColorName ? rawColorName : fillPaint.name;
+      const effectiveDecoCss = hasExplicitColorName
+        ? resolvedCss
+        : resolveTextFillCssColor(effectiveDecoColorName, fillPaint.tint);
       const isHiddenDeco =
         effectiveDecoColorName.trim() === SYSTEM_SWATCH_NONE || effectiveDecoCss === 'transparent';
       let decoEl = existing;
@@ -3565,7 +3564,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, trimmedColorName !== '' ? colorTint : fillPaint.tint)) {
+      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, hasExplicitColorName ? colorTint : fillPaint.tint)) {
         decoEl.setAttribute('data-overprint', 'true');
       } else {
         decoEl.removeAttribute('data-overprint');

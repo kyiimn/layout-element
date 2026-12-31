@@ -743,33 +743,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
       hostRule.style.removeProperty('background-color');
     }
-    const hasVisibleBorder =
-      (this._borderStyle as string) !== 'none' &&
-      ((this._borderTopWidth ?? 0) > 0 ||
-        (this._borderBottomWidth ?? 0) > 0 ||
-        (this._borderLeftWidth ?? 0) > 0 ||
-        (this._borderRightWidth ?? 0) > 0);
-    const resolvedLineForOp = this._shape === 'line'
-      ? resolveLineStyle(this._lineStyle)
-      : undefined;
-    const trimmedLineStrokeForOp = resolvedLineForOp?.strokeColor?.trim() ?? '';
-    const resolvedLineCssForOp = trimmedLineStrokeForOp !== '' && trimmedLineStrokeForOp !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedLineStrokeForOp, resolvedLineForOp?.strokeTint) ?? 'transparent')
-      : 'transparent';
-    const trimmedBorderForOp = this._borderColor?.trim() ?? '';
-    const resolvedBorderCssForOp = trimmedBorderForOp !== '' && trimmedBorderForOp !== SYSTEM_SWATCH_NONE
-      ? (resolveOptionalCssColor(trimmedBorderForOp, this._borderTint) ?? 'transparent')
-      : 'transparent';
-    const hasActiveHostOverprint =
-      this._shape === 'line'
-        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))
-        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss, this._backgroundTint))
-          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp, this._borderTint));
-    if (hasActiveHostOverprint) {
-      this.setAttribute('data-overprint', 'true');
-    } else {
-      this.removeAttribute('data-overprint');
-    }
+    this._syncHostOverprintAttribute();
     if (this._opacity !== undefined && this._opacity < 0.25) {
       this.setAttribute('data-low-opacity', '');
     } else {
@@ -2020,6 +1994,7 @@ export class LayoutFrameElement extends HTMLElement {
         }
       }
 
+      this._syncHostOverprintAttribute();
       if (!wasRebuilding) {
         this.layout();
         if (visibilityChanged) {
@@ -2189,9 +2164,51 @@ export class LayoutFrameElement extends HTMLElement {
     });
   }
 
+  private _syncHostOverprintAttribute(): void {
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE && trimmedBg !== 'default'
+      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
+      : 'transparent';
+    const backgroundNone = resolvedBgCss === 'transparent';
+    const hasVisibleBorder =
+      (this._borderStyle as string) !== 'none' &&
+      ((this._borderTopWidth ?? 0) > 0 ||
+        (this._borderBottomWidth ?? 0) > 0 ||
+        (this._borderLeftWidth ?? 0) > 0 ||
+        (this._borderRightWidth ?? 0) > 0);
+    const resolvedLineForOp = this._shape === 'line'
+      ? resolveLineStyle(this._lineStyle)
+      : undefined;
+    const trimmedLineStrokeForOp = resolvedLineForOp?.strokeColor?.trim() ?? '';
+    const resolvedLineCssForOp =
+      trimmedLineStrokeForOp !== '' &&
+      trimmedLineStrokeForOp !== SYSTEM_SWATCH_NONE &&
+      trimmedLineStrokeForOp !== 'default'
+        ? (resolveOptionalCssColor(trimmedLineStrokeForOp, resolvedLineForOp?.strokeTint) ?? 'transparent')
+        : 'transparent';
+    const trimmedBorderForOp = this._borderColor?.trim() ?? '';
+    const resolvedBorderCssForOp =
+      trimmedBorderForOp !== '' &&
+      trimmedBorderForOp !== SYSTEM_SWATCH_NONE &&
+      trimmedBorderForOp !== 'default'
+        ? (resolveOptionalCssColor(trimmedBorderForOp, this._borderTint) ?? 'transparent')
+        : 'transparent';
+    const hasActiveHostOverprint =
+      this._shape === 'line'
+        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))
+        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss, this._backgroundTint))
+          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp, this._borderTint));
+    if (hasActiveHostOverprint) {
+      this.setAttribute('data-overprint', 'true');
+    } else {
+      this.removeAttribute('data-overprint');
+    }
+  }
+
   set backgroundColor(value: string | undefined) {
     if (this._backgroundColor === value) return;
     this._backgroundColor = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
@@ -2206,6 +2223,7 @@ export class LayoutFrameElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._backgroundTint === next) return;
     this._backgroundTint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -2214,6 +2232,7 @@ export class LayoutFrameElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._backgroundOverprint === next) return;
     this._backgroundOverprint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -2222,6 +2241,7 @@ export class LayoutFrameElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._borderTint === next) return;
     this._borderTint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -2230,6 +2250,7 @@ export class LayoutFrameElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._borderOverprint === next) return;
     this._borderOverprint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -2247,36 +2268,42 @@ export class LayoutFrameElement extends HTMLElement {
   set borderTopWidth(value: number) {
     if (this._borderTopWidth === value) return;
     this._borderTopWidth = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
   set borderBottomWidth(value: number) {
     if (this._borderBottomWidth === value) return;
     this._borderBottomWidth = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
   set borderLeftWidth(value: number) {
     if (this._borderLeftWidth === value) return;
     this._borderLeftWidth = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
   set borderRightWidth(value: number) {
     if (this._borderRightWidth === value) return;
     this._borderRightWidth = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
   set borderStyle(value: FrameBorderStyle) {
     if (this._borderStyle === value) return;
     this._borderStyle = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
   set borderColor(value: string | undefined) {
     if (this._borderColor === value) return;
     this._borderColor = value;
+    this._syncHostOverprintAttribute();
     this.layout();
   }
 
@@ -2364,6 +2391,7 @@ export class LayoutFrameElement extends HTMLElement {
     }
     this._ensureResizeHandles();
     this._syncEngineFrameData();
+    this._syncHostOverprintAttribute();
     this.layout();
     for (const item of this.items) {
       if (item instanceof LayoutImageElement) {
@@ -2402,6 +2430,7 @@ export class LayoutFrameElement extends HTMLElement {
       }
     }
     this._syncEngineFrameData();
+    this._syncHostOverprintAttribute();
     this.layout();
     this.editManager?._dispatchFramePropertyChange({
       frame: this,

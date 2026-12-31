@@ -193,7 +193,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           fallbackInheritStyle?.outline ??
           0;
         let outlineOverprint = false;
-        if (ol > 0) {
+        if (ol > 0 && fs > 0) {
           const outlinePaint = resolveTextRunPaint(
             ist,
             fnEffText,

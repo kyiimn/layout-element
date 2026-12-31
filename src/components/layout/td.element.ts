@@ -689,11 +689,11 @@ export class LayoutTableCellElement extends HTMLElement {
 
   private _syncHostOverprintAttribute(): void {
     const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const bgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
+    const bgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE && trimmedBg !== 'default'
       ? (resolveOptionalCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent')
       : 'transparent';
     const trimmedDiag = this._diagonalColor?.trim() ?? '';
-    const diagCss = trimmedDiag !== '' && trimmedDiag !== SYSTEM_SWATCH_NONE
+    const diagCss = trimmedDiag !== '' && trimmedDiag !== SYSTEM_SWATCH_NONE && trimmedDiag !== 'default'
       ? (resolveOptionalCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent')
       : 'transparent';
     const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;

@@ -1027,7 +1027,8 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         throw new Error("not initialized");
       };
       try {
-        expect(resolveCssColorName("", 80)).toBe("#000000");
+        // WU-P62-06 (T1-05): uninitialized fallback computes grayscale from clampTintPercent(80) -> #333333
+        expect(resolveCssColorName("", 80)).toBe("#333333");
       } finally {
         reg.getCSSColor = origGetCSSColor;
       }
@@ -3991,6 +3992,321 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       }
       const okRes = runCheck("export const x = (a + b) / 2; export const y = (a++ / b) + obj.return / 2;");
       expect(okRes.ok, okRes.output).toBe(true);
+    });
+  });
+
+  describe("Patch 62 — Public Contract Matrix (P62-M-A..G)", () => {
+    it("P62-M-A (T2-01): source NFD spot + dependent tint/mixed/group/styles/masters/inkManager remap to target NFC with 0 drift", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const source = makeMinimalDoc({
+        id: "src-p62a",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfd]: makeSpot(nfd),
+          TintFromNfd: { kind: "tint", parentName: nfd, tint: 50 },
+          MixedFromNfd: { kind: "mixed-ink", components: [{ name: nfd, type: "spot", tint: 40 }] },
+        } as CMYKColorSet,
+        mixedInkGroups: [
+          {
+            id: "g1",
+            name: "G1",
+            inks: [{ name: nfd, type: "spot", initialPct: 10, repeat: 2, incrementPct: 10 }],
+          },
+        ] as never,
+        styles: [{ id: "s1", name: "Body", type: "paragraph", textStyle: { color: nfd } }] as never,
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: nfd },
+            pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+          } as never,
+        ],
+        inkManager: { inks: { [nfd]: { solidity: 0.7 } } },
+      });
+      const sourceSnapshot = structuredClone(source);
+      const target = makeMinimalDoc({
+        id: "tgt-p62a",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+      });
+      const opts = { colors: true, paragraphStyles: true, masters: true };
+      const syncedResult = synchronizeBookDocument(source, target, opts);
+      const synced = syncedResult.document;
+      expect(source).toEqual(sourceSnapshot);
+      expect(Object.prototype.hasOwnProperty.call(synced.colors ?? {}, nfc)).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(synced.colors ?? {}, nfd)).toBe(false);
+      expect((synced.colors?.TintFromNfd as { parentName?: string })?.parentName).toBe(nfc);
+      expect(
+        (synced.colors?.MixedFromNfd as { components?: Array<{ name: string }> })?.components?.[0]?.name,
+      ).toBe(nfc);
+      expect(synced.mixedInkGroups?.[0]?.inks?.[0]?.name).toBe(nfc);
+      expect(synced.styles?.[0]?.textStyle?.color).toBe(nfc);
+      expect(synced.masters?.[0]?.textStyle?.color).toBe(nfc);
+      expect(synced.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.7 });
+
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p62a",
+          name: "b-p62a",
+          styleSourceDocumentId: "src-p62a",
+          documents: [
+            { id: "src-p62a", name: "s", path: "s" },
+            { id: "tgt-p62a", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p62a", source],
+          ["tgt-p62a", synced],
+        ]),
+        opts,
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P62-M-B (T2-01): symmetric source NFC -> target NFD promotes NFC key and reaches 0 drift", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const source = makeMinimalDoc({
+        id: "src-p62b",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+        styles: [{ id: "s1", name: "Body", type: "paragraph", textStyle: { color: nfc } }] as never,
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: nfc },
+            pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+          } as never,
+        ],
+      });
+      const target = makeMinimalDoc({
+        id: "tgt-p62b",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfd]: makeSpot(nfd),
+          TintTarget: { kind: "tint", parentName: nfd, tint: 50 },
+        } as CMYKColorSet,
+        styles: [{ id: "s1", name: "Body", type: "paragraph", textStyle: { color: nfd } }] as never,
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: nfd },
+            pages: [{ width: 210, height: 297, columns: 1, gap: 0, side: "right", children: [] }],
+          } as never,
+        ],
+      });
+      const opts = { colors: true, paragraphStyles: true, masters: true };
+      const syncedResult = synchronizeBookDocument(source, target, opts);
+      const synced = syncedResult.document;
+      expect(Object.prototype.hasOwnProperty.call(synced.colors ?? {}, nfc)).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(synced.colors ?? {}, nfd)).toBe(false);
+      expect((synced.colors?.TintTarget as { parentName?: string })?.parentName).toBe(nfc);
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p62b",
+          name: "b-p62b",
+          styleSourceDocumentId: "src-p62b",
+          documents: [
+            { id: "src-p62b", name: "s", path: "s" },
+            { id: "tgt-p62b", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p62b", source],
+          ["tgt-p62b", synced],
+        ]),
+        opts,
+      );
+      expect(drift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P62-M-C (T2-02): source.styles referencing deletedMixedKeys reaches 0 drift after synchronizeBookDocument", () => {
+      const source = makeMinimalDoc({
+        id: "src-p62c",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeProcess(255, 0, 0, 0),
+        },
+        styles: [{ id: "s1", name: "Body", type: "paragraph", textStyle: { color: "MixA" } }] as never,
+      });
+      const target = makeMinimalDoc({
+        id: "tgt-p62c",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          MixA: { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 50 }] },
+        } as CMYKColorSet,
+        styles: [{ id: "s1", name: "Body", type: "paragraph", textStyle: { color: "MixA" } }] as never,
+      });
+      const opts = { colors: true, paragraphStyles: true };
+      const syncedResult = synchronizeBookDocument(source, target, opts);
+      const synced = syncedResult.document;
+      expect(synced.styles?.[0]?.textStyle?.color).toBe("[Black]");
+      // First-call drift parity: detectBookSyncDrift(source, target) matches synchronizeBookDocument
+      // by remapping source.styles' MixA -> [Black] via deletedMixedKeys.
+      const drift = detectBookSyncDrift(
+        {
+          id: "b-p62c",
+          name: "b-p62c",
+          styleSourceDocumentId: "src-p62c",
+          documents: [
+            { id: "src-p62c", name: "s", path: "s" },
+            { id: "tgt-p62c", name: "t", path: "t" },
+          ],
+        } as never,
+        new Map([
+          ["src-p62c", source],
+          ["tgt-p62c", target],
+        ]),
+        opts,
+      );
+      const driftedCats = new Set(drift.documents.flatMap(({ items: docItems }) => docItems.map((it) => it.category)));
+      expect(driftedCats.has("paragraphStyles")).toBe(false);
+    });
+
+    it("P62-M-D (T2-03): remapInkManagerByNfcMap promotes valid NFD override over invalid surviving NFC entry", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const source = makeMinimalDoc({
+        id: "src-p62d",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+      });
+      const targetWithBoth = makeMinimalDoc({
+        id: "tgt-p62d-both",
+        colors: { ...createDefaultSystemSwatches(), [nfd]: makeSpot(nfd) },
+        inkManager: {
+          inks: {
+            [nfc]: {} as never,
+            [nfd]: { convertToProcess: true },
+          },
+        },
+      });
+      const { document: docBoth } = synchronizeBookDocument(source, targetWithBoth, { colors: true });
+      expect(docBoth.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
+
+      const targetOnlyInvalid = makeMinimalDoc({
+        id: "tgt-p62d-inv",
+        colors: { ...createDefaultSystemSwatches(), [nfd]: makeSpot(nfd) },
+        inkManager: {
+          inks: { [nfc]: {} as never },
+        },
+      });
+      const { document: docInv, report: reportInv } = synchronizeBookDocument(source, targetOnlyInvalid, {
+        colors: true,
+      });
+      expect(docInv.inkManager).toBeUndefined();
+      expect(reportInv.updated).toContain("color:inkManager");
+    });
+
+    it("P62-M-E (T1-03): mergeDeviceNColorantEntry updates existing.name when canonical metadata replaces alias", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        AliasSpot: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+          spotName: "AliasSpot",
+          solidity: 0.2,
+        },
+        SpotB: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "SpotB",
+          solidity: 0.9,
+        },
+        SpotC: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 0, y: 255, k: 0 },
+          spotName: "SpotC",
+          solidity: 0.5,
+        },
+        MixZeroFirst: {
+          kind: "mixed-ink",
+          components: [
+            { name: "AliasSpot", type: "spot", tint: 0 },
+            { name: "SpotB", type: "spot", tint: 50 },
+            { name: "SpotC", type: "spot", tint: 20 },
+          ],
+        },
+      } as CMYKColorSet);
+      const spec = resolver.getPrintColorSpec("MixZeroFirst", {
+        inkManager: { inks: { AliasSpot: { aliasTo: "SpotB" } } },
+        applyInkManagerOverrides: true,
+      });
+      expect(spec.kind).toBe("devicen");
+      if (spec.kind !== "devicen") throw new Error("expected devicen");
+      const colB = spec.colorants.find((c) => c.name === "SpotB");
+      expect(colB?.name).toBe("SpotB");
+      expect(colB?.solidity).toBe(0.9);
+      expect(colB?.tint).toBe(50);
+    });
+
+    it("P62-M-F (T1-04): breakInkAliasCycles stops on invalid aliasTo target and still breaks real cycles", () => {
+      const paddedInks = {
+        SpotA: { aliasTo: " SpotB " },
+        SpotB: { aliasTo: "SpotA" },
+      };
+      breakInkAliasCycles(paddedInks);
+      expect(paddedInks.SpotB.aliasTo).toBe("SpotA");
+
+      const realCycle = {
+        SpotA: { aliasTo: "SpotB" },
+        SpotB: { aliasTo: "SpotA" },
+      };
+      breakInkAliasCycles(realCycle);
+      expect(realCycle.SpotB.aliasTo).toBeUndefined();
+    });
+
+    it("P62-M-G (T2-04): FrameEngine.printPostData omits colorSpec and backgroundColorSpec for [None]", () => {
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") });
+      const fontEng = FontLoaderEngineImpl.create();
+      const pageData = {
+        id: "p-p62g",
+        pageNumber: 1,
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            id: "f-none",
+            type: "frame",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: 50,
+            height: 50,
+            borderTopWidth: 1,
+            borderStyle: "solid",
+            borderColor: "[None]",
+            backgroundColor: "[None]",
+            children: [],
+          },
+        ],
+      };
+      const docEng = DocumentEngine.create(makeMinimalDoc({ pages: [pageData as never] }), fontEng, colorEng);
+      const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+      pe.layout(pageData.children as never);
+      docEng.adoptPageEngines([pe]);
+      docEng.layout();
+      const framePost = pe.printPostData.find((item) => item.data.id === "f-none");
+      expect(framePost).toBeDefined();
+      expect(framePost?.colorSpec).toBeUndefined();
+      expect(framePost?.backgroundColorSpec).toBeUndefined();
     });
   });
 });

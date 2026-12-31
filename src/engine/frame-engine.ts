@@ -13,7 +13,7 @@
 
 import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
-import type { PrintPostData } from "@/types";
+import { SYSTEM_SWATCH_NONE, type PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -1821,22 +1821,24 @@ export class FrameEngine {
           (this._data.borderRightWidth ?? 0) > 0 ||
           (this._data.borderBottomWidth ?? 0) > 0 ||
           (this._data.borderLeftWidth ?? 0) > 0);
-    const borderColorSpec = hasVisibleBorder && trimmedBorder !== "" && canEmitSpec
-      ? colorRegistry!.getPrintColorSpec(trimmedBorder, {
-          ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
-          ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        })
-      : undefined;
-    const backgroundSpec = trimmedBg !== "" && canEmitSpec
-      ? colorRegistry!.getPrintColorSpec(trimmedBg, {
-          ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
-          ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
-          isTextOrLine: false,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        })
-      : undefined;
+    const borderColorSpec =
+      hasVisibleBorder && trimmedBorder !== "" && trimmedBorder !== SYSTEM_SWATCH_NONE && canEmitSpec
+        ? colorRegistry!.getPrintColorSpec(trimmedBorder, {
+            ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
+            ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          })
+        : undefined;
+    const backgroundSpec =
+      trimmedBg !== "" && trimmedBg !== SYSTEM_SWATCH_NONE && canEmitSpec
+        ? colorRegistry!.getPrintColorSpec(trimmedBg, {
+            ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
+            ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
+            isTextOrLine: false,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          })
+        : undefined;
     data.push({
       color: trimmedBorder !== "" && colorRegistry
         ? colorRegistry.get(trimmedBorder)

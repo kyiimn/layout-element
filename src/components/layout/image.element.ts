@@ -687,6 +687,7 @@ export class LayoutImageElement extends HTMLElement {
     }
 
     this._updateEngine();
+    this._syncHostOverprintAttribute();
 
     this.layout();
     this.render();
