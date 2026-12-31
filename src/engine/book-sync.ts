@@ -861,6 +861,7 @@ const planInkManager = (
       mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
     }
   }
+  const sourceByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(source?.inks) ? source.inks : {},
   )) {
@@ -868,6 +869,18 @@ const planInkManager = (
     const cleaned = sanitizeSpotInkOverride(rawValue);
     if (cleaned === undefined) continue;
     const plateKey = normalizeSpotPlateKey(inkName);
+    const existing = sourceByPlate.get(plateKey);
+    if (existing !== undefined) {
+      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
+        sourceByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
+      } else {
+        sourceByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
+      }
+    } else {
+      sourceByPlate.set(plateKey, { key: inkName, entry: cleaned });
+    }
+  }
+  for (const [plateKey, { key: inkName, entry: cleaned }] of sourceByPlate.entries()) {
     const existing = mergedByPlate.get(plateKey);
     if (existing !== undefined) {
       const winnerKey = compareSpotPlateKeys(inkName, existing.key) < 0 ? inkName : existing.key;

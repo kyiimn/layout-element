@@ -935,5 +935,26 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
       { colors: true },
     );
     expect(driftAfter.driftedDocumentIds).toEqual([]);
+
+    // Unnormalized source.inks with NFC followed by NFD: NFC values must win regardless of insertion order
+    const srcDup: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source-dup",
+      colors: {},
+      inkManager: {
+        inks: {
+          [nfc]: { solidity: 0.9 },
+          [nfd]: { solidity: 0.2, convertToProcess: true },
+        },
+      },
+    };
+    const tgtEmpty: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target-empty",
+      colors: {},
+    };
+    const { document: syncedDup } = synchronizeBookDocument(srcDup, tgtEmpty, { colors: true });
+    expect(syncedDup.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9, convertToProcess: true });
+    expect(Object.prototype.hasOwnProperty.call(syncedDup.inkManager?.inks ?? {}, nfd)).toBe(false);
   });
 });

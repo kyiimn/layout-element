@@ -2531,5 +2531,53 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
     const optDeco = span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
     expect(optDeco).not.toBeNull();
     expect(optDeco?.hasAttribute("data-overprint")).toBe(false);
+
+    // Direct _renderCompositionOverlay assertions for rect.colorTint: 0 and colorName: undefined
+    const overlay = document.createElement("div");
+    const fakeComp = Object.create(TextEditController.prototype) as {
+      _textFrame: {
+        model: { isThreadtextFrame: boolean; contentFrom: number; effectiveTextStyle: { color: string; colorTint: number } };
+        engine: {
+          data?: { parentAbsRect?: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: (s: number, l: number) => Array<{ kind: string; x: number; y: number; width: number; height: number; color: string; colorName?: string; colorTint?: number; colorOverprint?: boolean }>;
+        };
+      };
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _ensureCompositionOverlayEl: () => void;
+      _compositionOverlayEl: HTMLDivElement | null;
+      _compositionUnderlineApplied: boolean;
+      _getMapperPpm: () => number;
+      _renderCompositionOverlay: () => void;
+    };
+    fakeComp._textFrame = {
+      model: {
+        isThreadtextFrame: false,
+        contentFrom: 0,
+        effectiveTextStyle: { color: "ProcessRed", colorTint: 50 },
+      },
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [
+          { kind: "underline", x: 0, y: 0, width: 10, height: 1, color: "", colorTint: 0, colorOverprint: true },
+          { kind: "underline", x: 10, y: 0, width: 10, height: 1, color: "#FFFFFF", colorName: undefined, colorTint: 100, colorOverprint: true },
+        ],
+      },
+    };
+    fakeComp._textInput = { compositionStartOffset: 0, compositionData: "ab" };
+    fakeComp._ensureCompositionOverlayEl = () => {};
+    fakeComp._compositionOverlayEl = overlay;
+    fakeComp._compositionUnderlineApplied = false;
+    fakeComp._getMapperPpm = () => 1;
+    const getCssSpy = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor");
+    try {
+      fakeComp._renderCompositionOverlay();
+      const decos = overlay.querySelectorAll<HTMLDivElement>("div[data-composition-deco]");
+      expect(decos.length).toBe(2);
+      expect(decos[0]?.hasAttribute("data-overprint")).toBe(false);
+      // Hex string "#FFFFFF" must never be passed as a swatch name to ColorRegistry.getCSSColor
+      expect(getCssSpy).not.toHaveBeenCalledWith("#FFFFFF", expect.anything());
+    } finally {
+      getCssSpy.mockRestore();
+    }
   });
 });

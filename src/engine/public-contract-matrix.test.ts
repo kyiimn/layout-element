@@ -5079,6 +5079,107 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
   });
 
   describe("Patch 68 — Public Contract Matrix (P68-M-A..E)", () => {
+    it("P68-M-A (table-engine print): skips [None], padded [None], default, and padded default borderEdges while keeping '' as [Black]", () => {
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+      });
+      const fontEng = FontLoaderEngineImpl.create();
+      const pageData = {
+        id: "p68-table-page",
+        width: 210,
+        height: 297,
+        paddingTop: 10,
+        paddingBottom: 10,
+        paddingLeft: 10,
+        paddingRight: 10,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            type: "frame",
+            id: "f-p68a",
+            position: "absolute",
+            left: 10,
+            top: 10,
+            width: 60,
+            height: 20,
+            children: {
+              type: "table",
+              id: "tbl-p68a",
+              colWidths: [60],
+              borders: {
+                h: [
+                  [{ width: 0.5, style: "solid", color: "[None]" }],
+                  [{ width: 0.5, style: "solid", color: "default" }],
+                ],
+                v: [[
+                  { width: 0.5, style: "solid", color: " [None] " },
+                  { width: 0.5, style: "solid", color: " default " },
+                ]],
+              },
+              children: [
+                {
+                  type: "tr",
+                  id: "r1",
+                  height: 20,
+                  heightMode: "exact",
+                  children: [{ type: "td", id: "c1", children: [] }],
+                },
+              ],
+            },
+          },
+          {
+            type: "frame",
+            id: "f-p68a-valid",
+            position: "absolute",
+            left: 10,
+            top: 40,
+            width: 60,
+            height: 20,
+            children: {
+              type: "table",
+              id: "tbl-p68a-valid",
+              colWidths: [60],
+              borders: {
+                h: [
+                  [{ width: 0.5, style: "solid", color: "" }],
+                  [{ width: 0.5, style: "solid", color: "SpotA" }],
+                ],
+                v: [[
+                  { width: 0, style: "solid", color: "[None]" },
+                  { width: 0, style: "solid", color: "[None]" },
+                ]],
+              },
+              children: [
+                {
+                  type: "tr",
+                  id: "r2",
+                  height: 20,
+                  heightMode: "exact",
+                  children: [{ type: "td", id: "c2", children: [] }],
+                },
+              ],
+            },
+          },
+        ],
+      };
+      const docEng = DocumentEngine.create(makeMinimalDoc({ pages: [pageData as never] }), fontEng, colorEng);
+      const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+      pe.layout(pageData.children as never);
+      docEng.adoptPageEngines([pe]);
+      docEng.layout();
+
+      const skippedTable = pe.printPostData.find((it) => it.data.id === "tbl-p68a");
+      expect(skippedTable?.borderEdges?.length ?? 0).toBe(0);
+
+      const validTable = pe.printPostData.find((it) => it.data.id === "tbl-p68a-valid");
+      expect(validTable?.borderEdges?.length).toBe(2);
+    });
+
     it("P68-M-B: resolveTextPrintCmyk and resolveTextPrintColorSpec converge even with non-Black fallback", () => {
       const resolver = new ColorResolver();
       resolver.init({
