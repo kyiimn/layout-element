@@ -51,7 +51,6 @@ import {
 import {
   breakInkAliasCycles,
   remapInkOverridesMap,
-  FORBIDDEN_INK_KEYS,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
@@ -598,7 +597,7 @@ const renameColorSetKey = (
   from: string,
   to: string,
 ): CMYKColorSet | undefined => {
-  if (FORBIDDEN_INK_KEYS.has(to)) {
+  if (isForbiddenSwatchKey(to)) {
     throw new Error(`Invalid target swatch name "${to}"`);
   }
   if (!colors || !Object.prototype.hasOwnProperty.call(colors, from) || from === to) return colors;
@@ -608,7 +607,7 @@ const renameColorSetKey = (
   const next: CMYKColorSet = {};
   const sourceEntry = colors[from];
   for (const [key, value] of Object.entries(colors)) {
-    if (FORBIDDEN_INK_KEYS.has(key)) continue;
+    if (isForbiddenSwatchKey(key)) continue;
     if (key === from) {
       next[to] = sourceEntry as ColorSwatchEntry;
       continue;
@@ -633,7 +632,7 @@ const removeColorSetKeys = (
   if (!colors) return colors;
   const next: CMYKColorSet = {};
   for (const [key, value] of Object.entries(colors)) {
-    if (FORBIDDEN_INK_KEYS.has(key)) continue;
+    if (isForbiddenSwatchKey(key)) continue;
     if (!removeNames.has(key)) next[key] = value;
   }
   return next;
@@ -898,7 +897,7 @@ const collectAffectedMixedInkKeys = (
   while (changed) {
     changed = false;
     for (const [key, entry] of Object.entries(doc.colors)) {
-      if (FORBIDDEN_INK_KEYS.has(key)) continue;
+      if (isForbiddenSwatchKey(key)) continue;
       if (entry === undefined || affected.has(key)) continue;
       const normalized = tryNormalizeSwatchEntry(entry);
       if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
@@ -1025,7 +1024,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
   do {
     passDegenerateKeys = new Set<string>();
     for (const [tintKey, rawEntry] of Object.entries(colors)) {
-      if (FORBIDDEN_INK_KEYS.has(tintKey) || tintKey === targetName) continue;
+      if (isForbiddenSwatchKey(tintKey) || tintKey === targetName) continue;
       const normalized = tryNormalizeSwatchEntry(rawEntry);
       if (normalized === undefined || normalized.kind !== "tint") continue;
       if (normalized.parentName !== targetName) continue;
@@ -1095,7 +1094,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
  */
 const stripForbiddenColorKeys = (doc: DocumentData): void => {
   if (!doc.colors) return;
-  const hasForbidden = Object.keys(doc.colors).some((key) => FORBIDDEN_INK_KEYS.has(key));
+  const hasForbidden = Object.keys(doc.colors).some((key) => isForbiddenSwatchKey(key));
   if (hasForbidden) {
     doc.colors = removeColorSetKeys(doc.colors, new Set());
   }
@@ -1115,7 +1114,7 @@ const expandTintDependents = (
   while (changed) {
     changed = false;
     for (const [key, entry] of Object.entries(colors)) {
-      if (FORBIDDEN_INK_KEYS.has(key) || expanded.has(key) || entry === undefined) continue;
+      if (isForbiddenSwatchKey(key) || expanded.has(key) || entry === undefined) continue;
       const norm = tryNormalizeSwatchEntry(entry);
       if (norm?.kind === "tint" && expanded.has(norm.parentName)) {
         expanded.add(key);
@@ -1245,7 +1244,7 @@ export const renameColorInDocumentData = (
       const targetEffectiveSpotName = fromNorm.spotName ?? (canPreserveFromAsSpotName ? from : to);
       const targetPlateKey = normalizeSpotPlateKey(targetEffectiveSpotName);
       for (const [existingKey, existingRaw] of Object.entries(doc.colors)) {
-        if (existingKey === from || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
+        if (existingKey === from || isForbiddenSwatchKey(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(existingRaw);
         if (
           existingNorm?.kind === "base" &&
@@ -1364,7 +1363,7 @@ export const mergeColorsInDocumentData = (
     assertValidMutationSourceName(entry, "source");
   }
   const sourceSet = new Set(
-    sourceNames.filter((name) => name !== targetName && !FORBIDDEN_INK_KEYS.has(name)),
+    sourceNames.filter((name) => name !== targetName && !isForbiddenSwatchKey(name)),
   );
   for (const name of sourceSet) {
     if (isProtectedSwatchName(name)) {
@@ -1423,7 +1422,7 @@ export const mergeColorsInDocumentData = (
     }
     const next: CMYKColorSet = {};
     for (const [key, value] of Object.entries(original)) {
-      if (FORBIDDEN_INK_KEYS.has(key)) continue;
+      if (isForbiddenSwatchKey(key)) continue;
       if (key === targetName) {
         next[key] = value;
         targetInserted = true;
@@ -1458,7 +1457,7 @@ export const mergeColorsInDocumentData = (
  * @throws 없음
  */
 export const countSwatchReferences = (doc: DocumentData, name: string): number => {
-  if (typeof name !== "string" || name === "" || FORBIDDEN_INK_KEYS.has(name)) {
+  if (name === "" || isForbiddenSwatchKey(name)) {
     return 0;
   }
   let count = 0;
@@ -1608,7 +1607,7 @@ export const normalizeColorSetEntries = (
   const result: Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> = {};
   if (!set) return result;
   for (const [key, entry] of Object.entries(set)) {
-    if (FORBIDDEN_INK_KEYS.has(key)) continue;
+    if (isForbiddenSwatchKey(key)) continue;
     if (entry === undefined) continue;
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined) continue;

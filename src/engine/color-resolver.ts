@@ -2015,7 +2015,7 @@ export class ColorResolver {
     if (
       name.trim().length === 0 ||
       name !== name.trim() ||
-      FORBIDDEN_SWATCH_KEYS.has(name) ||
+      isForbiddenSwatchKey(name) ||
       SYSTEM_SWATCH_NAMES.has(name)
     ) {
       return false;
@@ -2054,6 +2054,7 @@ export class ColorResolver {
     if (!Array.isArray(components)) return false;
     const componentCount = components.length;
     if (componentCount < 1 || componentCount > MAX_DEVICEN_CHANNELS) return false;
+    const seenProcessNames = new Set<string>();
     const seenSpotKeys = new Set<string>();
     for (let i = 0; i < componentCount; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(components, i)) return false;
@@ -2061,7 +2062,10 @@ export class ColorResolver {
       if (!isPlainObjectRecord(comp)) continue;
       const compType = readOwnEnumerableProp(comp, "type");
       const compName = readOwnEnumerableProp(comp, "name");
-      if (compType === "spot" && typeof compName === "string") {
+      if (compType === "process" && typeof compName === "string") {
+        if (seenProcessNames.has(compName)) return false;
+        seenProcessNames.add(compName);
+      } else if (compType === "spot" && typeof compName === "string") {
         const keyPlate = normalizeSpotPlateKey(compName);
         if (seenSpotKeys.has(keyPlate)) return false;
         seenSpotKeys.add(keyPlate);

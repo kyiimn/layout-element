@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { breakInkAliasCycles, INVALID_ALIAS_TARGETS } from "./ink-alias";
+import { breakInkAliasCycles, INVALID_ALIAS_TARGETS, remapInkOverridesMap } from "./ink-alias";
 
 describe("INVALID_ALIAS_TARGETS", () => {
   it("contains all system swatches and PDF reserved spot names", () => {
@@ -45,5 +45,26 @@ describe("P65-M-C: breakInkAliasCycles frozen input safety", () => {
     };
     expect(() => breakInkAliasCycles(inks)).not.toThrow();
     expect(inks[nfd]?.aliasTo).toBeUndefined();
+  });
+});
+
+describe("P66-M-C (T1-02): remapInkOverridesMap blocks default variants without caller options", () => {
+  it("drops forbidden default keys and strips default/padded aliasTo targets", () => {
+    const res = remapInkOverridesMap(
+      {
+        default: { solidity: 0.5 },
+        " default ": { solidity: 0.4 },
+        "\tdefault\n": { solidity: 0.3 },
+        SpotA: { aliasTo: " default ", solidity: 0.7 },
+        SpotB: { aliasTo: "default", solidity: 0.8 },
+      },
+      (k) => k,
+      { isEntryValid: (_k, e) => Object.keys(e).length > 0 },
+    );
+    expect(Object.prototype.hasOwnProperty.call(res, "default")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(res, " default ")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(res, "\tdefault\n")).toBe(false);
+    expect(res.SpotA).toEqual({ solidity: 0.7 });
+    expect(res.SpotB).toEqual({ solidity: 0.8 });
   });
 });

@@ -4909,4 +4909,40 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       }
     });
   });
+
+  describe("Patch 66 — Public Contract Matrix (P66-M-C, D)", () => {
+    it("P66-M-D (T1-01): duplicate process components in mixed-ink fail consistently across 4 APIs while keeping WU-P18-01 null skip", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        DupProcMix: {
+          kind: "mixed-ink",
+          components: [
+            { name: "Cyan", type: "process", tint: 50 },
+            { name: "Cyan", type: "process", tint: 50 },
+            { name: "SpotA", type: "spot", tint: 100 },
+          ],
+        },
+        NullSkipMix: {
+          kind: "mixed-ink",
+          components: [
+            null as unknown as { name: string; type: "spot"; tint: number },
+            { name: "SpotA", type: "spot", tint: 100 },
+          ],
+        },
+      });
+
+      // Duplicate process component -> _hasValidMixedInkStructure returns false,
+      // matching duplicate spot component semantics (_resolvesToNone -> transparent / kind: "none" / isSpot: false)
+      expect(resolver.isSpot("DupProcMix")).toBe(false);
+      expect(resolver.getCSSColor("DupProcMix")).toBe("transparent");
+      const dupSpec = resolver.getPrintColorSpec("DupProcMix");
+      expect(dupSpec.kind).toBe("none");
+
+      // WU-P18-01 compatibility: non-plain null element is still skipped safely without crashing
+      expect(resolver.isSpot("NullSkipMix")).toBe(false);
+      expect(() => resolver.getPrintColorSpec("NullSkipMix")).not.toThrow();
+      expect(() => resolver.getCSSColor("NullSkipMix")).not.toThrow();
+    });
+  });
 });

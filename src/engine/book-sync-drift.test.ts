@@ -782,4 +782,65 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     );
     expect(driftAfter.driftedDocumentIds).toEqual([]);
   });
+
+  it("P66-M-A (T2-01): planColors filters default and whitespace-padded default across drift and sync", () => {
+    const validSpot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: "SpotP66",
+    };
+    const badEntries = {
+      default: { c: 0, m: 255, y: 0, k: 0 },
+      " default ": { c: 0, m: 0, y: 255, k: 0 },
+      "\tdefault\n": { c: 255, m: 0, y: 0, k: 0 },
+    };
+    const src: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source",
+      colors: { ...badEntries, SpotP66: validSpot },
+    };
+    const tgt: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target",
+      colors: { ...badEntries },
+    };
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+
+    const drift1 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", tgt],
+      ]),
+      { colors: true },
+    );
+    const driftKeys = drift1.documents.flatMap(({ items: docItems }) => docItems.map((it) => it.key));
+    for (const bad of ["default", " default ", "\tdefault\n"]) {
+      expect(driftKeys).not.toContain(bad);
+    }
+
+    const { document: synced } = synchronizeBookDocument(src, tgt, { colors: true });
+    for (const bad of ["default", " default ", "\tdefault\n"]) {
+      expect(Object.prototype.hasOwnProperty.call(synced.colors ?? {}, bad)).toBe(false);
+    }
+    expect(synced.colors?.SpotP66).toBeDefined();
+
+    const drift2 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", synced],
+      ]),
+      { colors: true },
+    );
+    expect(drift2.driftedDocumentIds).toEqual([]);
+  });
 });

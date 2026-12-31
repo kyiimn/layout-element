@@ -112,7 +112,7 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   const plateToKey = new Map<string, string>();
   const validKeys: string[] = [];
   for (const key of Object.keys(inks)) {
-    if (FORBIDDEN_INK_KEYS.has(key) || !isValidInkManagerKey(key)) continue;
+    if (isForbiddenSwatchKey(key) || !isValidInkManagerKey(key)) continue;
     if (!isPlainObjectRecord(inks[key])) continue;
     validKeys.push(key);
     const plate = normalizeSpotPlateKey(key);
@@ -168,7 +168,7 @@ export const compareSpotPlateKeys = (a: string, b: string): number => {
 export interface RemapInkOverridesOptions {
   /**
    * 키 자체의 유효성 추가 검사 (예: `color-references.ts`의 `isValidInkManagerKey(nextKey)`).
-   * 생략 시 `FORBIDDEN_INK_KEYS` 차단만 수행한다.
+   * 생략 시 `isForbiddenSwatchKey` 차단만 수행한다.
    */
   isKeyAllowed?: (origKey: string, mappedKey: string) => boolean;
   /**
@@ -221,6 +221,7 @@ export const remapInkOverridesMap = (
         const nextAlias = remapKey(entry.aliasTo);
         if (
           nextAlias.trim() === "" ||
+          isForbiddenSwatchKey(nextAlias) ||
           options.isAliasTargetInvalid?.(nextAlias) ||
           isSameInkPlate(mappedKey, nextAlias)
         ) {
@@ -237,7 +238,7 @@ export const remapInkOverridesMap = (
 
   for (const [origKey, rawVal] of Object.entries(inks)) {
     const mappedKey = origKey !== "" ? remapKey(origKey) : origKey;
-    if (FORBIDDEN_INK_KEYS.has(origKey) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
+    if (isForbiddenSwatchKey(origKey) || isForbiddenSwatchKey(mappedKey)) continue;
     if (options.isKeyAllowed && !options.isKeyAllowed(origKey, mappedKey)) continue;
 
     const transformed = transformEntry(mappedKey, rawVal);

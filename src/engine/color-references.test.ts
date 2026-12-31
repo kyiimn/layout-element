@@ -1013,6 +1013,32 @@ describe("color-references — 15-path atomic rewriting", () => {
     expect(collectSwatchInternalReferences([] as unknown as CMYKColorSet).size).toBe(0);
   });
 
+  it("P66-M-B (T2-02, T2-03): strips default and whitespace-padded default across all color-references public APIs", () => {
+    const badKeys = ["default", " default ", "\tdefault\n"];
+    const doc = makeDoc();
+    doc.colors = {
+      ...makeColorSet(),
+      default: { c: 0, m: 255, y: 0, k: 0 },
+      " default ": { c: 0, m: 0, y: 255, k: 0 },
+      "\tdefault\n": { c: 255, m: 0, y: 0, k: 0 },
+    };
+
+    const renamed = renameColorInDocumentData(doc, "SpotA", "SpotRenamed");
+    const replaced = replaceColorInDocumentData(doc, "SpotA", "ProcessRed");
+    const merged = mergeColorsInDocumentData(doc, ["SpotA"], "ProcessRed");
+    const normalized = normalizeColorSetEntries(doc.colors);
+    const unused = findUnusedSwatches(doc);
+
+    for (const bad of badKeys) {
+      expect(Object.prototype.hasOwnProperty.call(renamed.colors ?? {}, bad)).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(replaced.colors ?? {}, bad)).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(merged.colors ?? {}, bad)).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(normalized, bad)).toBe(false);
+      expect(countSwatchReferences(doc, bad)).toBe(0);
+      expect(unused).not.toContain(bad);
+    }
+  });
+
   it("protects PDF reserved spot names and never migrates ink overrides onto them", () => {
     for (const reserved of ["All", "None"]) {
       const doc = makeDoc();

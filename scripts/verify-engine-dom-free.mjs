@@ -372,6 +372,11 @@ for (const file of files) {
     if (ts.isConditionalExpression(u)) {
       return isForbiddenGlobalObjectBase(u.whenTrue) || isForbiddenGlobalObjectBase(u.whenFalse);
     }
+    if (ts.isObjectLiteralExpression(u)) {
+      return u.properties.some(
+        (p) => ts.isSpreadAssignment(p) && isForbiddenGlobalObjectBase(p.expression),
+      );
+    }
     return false;
   };
 
@@ -401,6 +406,82 @@ for (const file of files) {
     }
   };
 
+  const buildObjectLiteralPropMap = (obj) => {
+    const propMap = new Map();
+    for (const prop of obj.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        const k = extractStaticPropertyName(prop.name);
+        if (k !== undefined) propMap.set(k, prop.initializer);
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        propMap.set(prop.name.text, prop.name);
+      }
+    }
+    return propMap;
+  };
+
+  const trackGlobalAliasesFromBinding = (pattern, initExpr) => {
+    if (!pattern || !initExpr) return;
+    const p = unwrapExpression(pattern);
+    if (ts.isIdentifier(p)) {
+      if (isForbiddenGlobalObjectBase(initExpr)) recordGlobalAlias(p.text);
+      return;
+    }
+    const init = unwrapExpression(initExpr);
+    if (ts.isObjectBindingPattern(p)) {
+      if (isForbiddenGlobalObjectBase(init)) {
+        checkGlobalObjectDestructure(p, init);
+      }
+      if (ts.isObjectLiteralExpression(init)) {
+        const propMap = buildObjectLiteralPropMap(init);
+        for (const el of p.elements) {
+          const k = extractStaticPropertyName(el.propertyName ?? el.name);
+          if (k !== undefined && propMap.has(k)) {
+            trackGlobalAliasesFromBinding(el.name, propMap.get(k));
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isObjectLiteralExpression(p)) {
+      if (isForbiddenGlobalObjectBase(init)) {
+        checkGlobalObjectDestructure(p, init);
+      }
+      if (ts.isObjectLiteralExpression(init)) {
+        const propMap = buildObjectLiteralPropMap(init);
+        for (const prop of p.properties) {
+          if (ts.isPropertyAssignment(prop)) {
+            const k = extractStaticPropertyName(prop.name);
+            if (k !== undefined && propMap.has(k)) {
+              trackGlobalAliasesFromBinding(prop.initializer, propMap.get(k));
+            }
+          } else if (ts.isShorthandPropertyAssignment(prop)) {
+            const k = prop.name.text;
+            if (propMap.has(k)) {
+              trackGlobalAliasesFromBinding(prop.name, propMap.get(k));
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isArrayBindingPattern(p) && ts.isArrayLiteralExpression(init)) {
+      for (let i = 0; i < p.elements.length; i++) {
+        const el = p.elements[i];
+        if (ts.isBindingElement(el) && i < init.elements.length) {
+          trackGlobalAliasesFromBinding(el.name, init.elements[i]);
+        }
+      }
+      return;
+    }
+    if (ts.isArrayLiteralExpression(p) && ts.isArrayLiteralExpression(init)) {
+      for (let i = 0; i < p.elements.length; i++) {
+        if (i < init.elements.length) {
+          trackGlobalAliasesFromBinding(p.elements[i], init.elements[i]);
+        }
+      }
+    }
+  };
+
   const visit = (node) => {
     const pushedScope = isScopeNode(node);
     if (pushedScope) {
@@ -410,44 +491,7 @@ for (const file of files) {
     }
 
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      if (ts.isIdentifier(node.name) && isForbiddenGlobalObjectBase(node.initializer)) {
-        recordGlobalAlias(node.name.text);
-      } else if (ts.isObjectBindingPattern(node.name)) {
-        const init = unwrapExpression(node.initializer);
-        if (ts.isObjectLiteralExpression(init)) {
-          const propMap = new Map();
-          for (const prop of init.properties) {
-            if (ts.isPropertyAssignment(prop)) {
-              const k = extractStaticPropertyName(prop.name);
-              if (k !== undefined) propMap.set(k, prop.initializer);
-            } else if (ts.isShorthandPropertyAssignment(prop)) {
-              propMap.set(prop.name.text, prop.name);
-            }
-          }
-          for (const el of node.name.elements) {
-            if (!ts.isIdentifier(el.name)) continue;
-            const k = extractStaticPropertyName(el.propertyName ?? el.name);
-            if (k !== undefined && propMap.has(k) && isForbiddenGlobalObjectBase(propMap.get(k))) {
-              recordGlobalAlias(el.name.text);
-            }
-          }
-        }
-      } else if (ts.isArrayBindingPattern(node.name)) {
-        const init = unwrapExpression(node.initializer);
-        if (ts.isArrayLiteralExpression(init)) {
-          for (let i = 0; i < node.name.elements.length; i++) {
-            const el = node.name.elements[i];
-            if (
-              ts.isBindingElement(el) &&
-              ts.isIdentifier(el.name) &&
-              i < init.elements.length &&
-              isForbiddenGlobalObjectBase(init.elements[i])
-            ) {
-              recordGlobalAlias(el.name.text);
-            }
-          }
-        }
-      }
+      trackGlobalAliasesFromBinding(node.name, node.initializer);
     }
 
     if (ts.isPropertyAccessExpression(node)) {
@@ -488,40 +532,33 @@ for (const file of files) {
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
-      const left = unwrapExpression(node.left);
-      if (ts.isIdentifier(left) && isForbiddenGlobalObjectBase(node.right)) {
-        recordGlobalAlias(left.text);
-      } else if (ts.isObjectLiteralExpression(left)) {
-        checkGlobalObjectDestructure(left, node.right);
-      }
+      trackGlobalAliasesFromBinding(unwrapExpression(node.left), node.right);
     } else if (ts.isForOfStatement(node)) {
       const iter = unwrapExpression(node.expression);
-      const globalElem = ts.isArrayLiteralExpression(iter)
-        ? iter.elements.find((el) => isForbiddenGlobalObjectBase(el))
-        : undefined;
-      if (globalElem) {
-        if (ts.isVariableDeclarationList(node.initializer)) {
-          for (const decl of node.initializer.declarations) {
-            if (ts.isObjectBindingPattern(decl.name)) {
-              checkGlobalObjectDestructure(decl.name, globalElem);
-            } else if (ts.isIdentifier(decl.name)) {
-              recordGlobalAlias(decl.name.text);
+      if (ts.isArrayLiteralExpression(iter)) {
+        for (const el of iter.elements) {
+          if (ts.isVariableDeclarationList(node.initializer)) {
+            for (const decl of node.initializer.declarations) {
+              trackGlobalAliasesFromBinding(decl.name, el);
             }
-          }
-        } else {
-          const lhs = unwrapExpression(node.initializer);
-          if (ts.isObjectLiteralExpression(lhs)) {
-            checkGlobalObjectDestructure(lhs, globalElem);
+          } else {
+            trackGlobalAliasesFromBinding(unwrapExpression(node.initializer), el);
           }
         }
       }
     } else if (ts.isCallExpression(node)) {
       const callee = unwrapExpression(node.expression);
+      const isReflectGet =
+        (ts.isPropertyAccessExpression(callee) &&
+          ts.isIdentifier(unwrapExpression(callee.expression)) &&
+          unwrapExpression(callee.expression).text === 'Reflect' &&
+          callee.name.text === 'get') ||
+        (ts.isElementAccessExpression(callee) &&
+          ts.isIdentifier(unwrapExpression(callee.expression)) &&
+          unwrapExpression(callee.expression).text === 'Reflect' &&
+          extractStaticString(callee.argumentExpression) === 'get');
       if (
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'Reflect' &&
-        callee.name.text === 'get' &&
+        isReflectGet &&
         node.arguments.length >= 2 &&
         isForbiddenGlobalObjectBase(node.arguments[0])
       ) {

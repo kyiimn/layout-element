@@ -103,12 +103,12 @@ export type BookSyncDriftResult = {
 
 import { areStructuredValuesEqual } from "./style-resolver";
 import {
+  isForbiddenSwatchKey,
   isPlainObjectRecord,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
   breakInkAliasCycles,
-  FORBIDDEN_INK_KEYS,
   INVALID_ALIAS_TARGETS,
   isSameInkPlate,
   isValidCustomSpotAliasSwatch,
@@ -387,7 +387,7 @@ const planColors = (
   const next: CMYKColorSet = {};
   if (target) {
     for (const [key, value] of Object.entries(target)) {
-      if (FORBIDDEN_INK_KEYS.has(key)) continue;
+      if (isForbiddenSwatchKey(key)) continue;
       next[key] = clone(value);
     }
   }
@@ -426,7 +426,7 @@ const planColors = (
   const demotedBaseKeys = new Set<string>();
   const nfcRemapMap = new Map<string, string>();
   const processColorEntry = (name: string, applyNfcRemap: boolean): void => {
-    if (FORBIDDEN_INK_KEYS.has(name)) return;
+    if (isForbiddenSwatchKey(name)) return;
     const sourceColor = source[name];
     if (sourceColor === undefined) return;
     const rawIncoming = canonicalizeSyncSwatch(sourceColor);
@@ -443,7 +443,7 @@ const planColors = (
     ) {
       const incomingPlateKey = normalizeSpotPlateKey(name);
       for (const existingKey of Object.keys(next)) {
-        if (existingKey === name || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
+        if (existingKey === name || isForbiddenSwatchKey(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
         if (
           existingNorm?.kind === "base" &&
@@ -475,7 +475,7 @@ const planColors = (
       }
       if (!Object.prototype.hasOwnProperty.call(next, name)) {
         const matchedKey = Object.keys(next).find((existingKey) => {
-          if (existingKey === name || FORBIDDEN_INK_KEYS.has(existingKey)) return false;
+          if (existingKey === name || isForbiddenSwatchKey(existingKey)) return false;
           const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
           return (
             existingNorm?.kind === "base" &&
@@ -533,7 +533,7 @@ const planColors = (
   const baseNames: string[] = [];
   const nonBaseNames: string[] = [];
   for (const name of names) {
-    if (FORBIDDEN_INK_KEYS.has(name)) continue;
+    if (isForbiddenSwatchKey(name)) continue;
     const sourceColor = source[name];
     if (sourceColor === undefined) continue;
     const incomingNorm = tryNormalizeSwatchEntry(canonicalizeSyncSwatch(sourceColor));
@@ -572,7 +572,7 @@ const planColors = (
   for (const name of nonBaseNames) processColorEntry(name, true);
   if (nfcRemapMap.size > 0) {
     for (const [entryKey, entry] of Object.entries(next)) {
-      if (FORBIDDEN_INK_KEYS.has(entryKey) || !entry || typeof entry !== "object") continue;
+      if (isForbiddenSwatchKey(entryKey) || !entry || typeof entry !== "object") continue;
       const rec = entry as Record<string, unknown>;
       if (rec.kind === "tint" && typeof rec.parentName === "string") {
         const mapped = nfcRemapMap.get(rec.parentName);
@@ -594,7 +594,7 @@ const planColors = (
   while (changed) {
     changed = false;
     for (const [entryKey, entry] of Object.entries(next)) {
-      if (FORBIDDEN_INK_KEYS.has(entryKey)) continue;
+      if (isForbiddenSwatchKey(entryKey)) continue;
       const norm = tryNormalizeSwatchEntry(entry);
       if (!norm) continue;
       if (norm.kind === "tint") {
