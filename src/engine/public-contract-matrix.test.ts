@@ -5336,4 +5336,84 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(sparseNormalized.indexOptions?.levelStyleNames).toEqual([undefined, "H1", undefined]);
     });
   });
+
+  describe("Patch 69.1 — Public Contract Matrix (P69.1-M-A..E)", () => {
+    it("P69.1-M-A (R1): mapDenseWithChange densifies hole-only and mixed sparse arrays while preserving dense identity", async () => {
+      const { mapDenseWithChange } = await import("./dense-array");
+      const holeOnly = new Array<number>(2);
+      const { items: r1Items, changed: r1Changed } = mapDenseWithChange(holeOnly, (v) => v);
+      expect(r1Changed).toBe(true);
+      expect(r1Items).not.toBe(holeOnly);
+      expect(0 in r1Items && 1 in r1Items).toBe(true);
+
+      const dense = [1, 2, 3];
+      const r2 = mapDenseWithChange(dense, (v) => v);
+      expect(r2.changed).toBe(false);
+
+      // Hole-only pages array normalized densely in normalizeDocumentData
+      const sparsePages = new Array<never>(2);
+      const norm = normalizeDocumentData({ id: "p691-sparse-pages", pages: sparsePages } as never);
+      expect(norm.pages).not.toBe(sparsePages);
+    });
+
+    it("P69.1-M-B (R2): blocks __proto__/constructor/prototype setter sinks across R2 modules", async () => {
+      const { mergeCoupledTextColorLayer } = await import("./text-color-inheritance");
+      const malicious = JSON.parse('{"__proto__":{"polluted691":true},"constructor":"bad","prototype":"bad","color":"SpotA"}');
+      const merged = mergeCoupledTextColorLayer({}, malicious);
+      expect(({} as { polluted691?: boolean }).polluted691).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(merged, "__proto__")).toBe(false);
+      expect(merged.color).toBe("SpotA");
+
+      const badTopic = JSON.parse('{"levels":["A"],"__proto__":{"pollutedTopic":true},"constructor":"bad","custom":1}');
+      const badTableStory = JSON.parse('{"id":"ts1","frameIds":["f1"],"__proto__":{"pollutedTs":true},"prototype":"bad","extra":2}');
+      const norm = normalizeDocumentData(
+        makeMinimalDoc({
+          id: "p691-proto",
+          indexTopics: [badTopic],
+          tableStories: [badTableStory],
+        } as never),
+      );
+      expect(({} as { pollutedTopic?: boolean }).pollutedTopic).toBeUndefined();
+      expect(({} as { pollutedTs?: boolean }).pollutedTs).toBeUndefined();
+      expect((norm.indexTopics?.[0] as Record<string, unknown>)?.custom).toBe(1);
+      expect((norm.tableStories?.[0] as unknown as Record<string, unknown>)?.extra).toBe(2);
+    });
+
+    it("P69.1-M-C (R3): preserves padded custom swatch names while normalizing reserved names and blanks", async () => {
+      const { resolveInheritedSlotPaint, resolveTextRunPaint, resolveTextDecorationPaint } = await import(
+        "./text-color-inheritance"
+      );
+      const { resolveLineStyle } = await import("./line-geometry");
+
+      expect(resolveInheritedSlotPaint(" Brand Red ", 50, undefined, undefined).name).toBe(" Brand Red ");
+      expect(resolveInheritedSlotPaint("  [Black]  ", undefined, undefined, undefined).name).toBe("[Black]");
+      expect(resolveInheritedSlotPaint("   ", undefined, undefined, { name: "Parent", tint: 100 }).name).toBe("Parent");
+
+      expect(resolveTextRunPaint({ color: " Brand Red " }, undefined, {}, "color").name).toBe(" Brand Red ");
+      expect(resolveTextRunPaint({ outlineColor: " Brand Outline " }, undefined, {}, "outline").name).toBe(
+        " Brand Outline ",
+      );
+      expect(resolveTextRunPaint({ color: "  [None] " }, undefined, {}, "color").name).toBe("[None]");
+
+      expect(resolveTextDecorationPaint({ underlineColor: " Brand Deco " }, undefined, {}, "underline").name).toBe(
+        " Brand Deco ",
+      );
+      expect(resolveTextDecorationPaint({ underlineColor: "  default  " }, undefined, {}, "underline").name).toBe(
+        "default",
+      );
+
+      expect(resolveLineStyle({ strokeColor: " Hairline Spot " }).strokeColor).toBe(" Hairline Spot ");
+      expect(resolveLineStyle({ strokeColor: "  [None] " }).strokeColor).toBe("[None]");
+      expect(resolveLineStyle({ strokeColor: "   " }).strokeColor).toBe("black");
+    });
+
+    it("P69.1-M-E (throws-free): pruneOrphanedLongDocEntries and resolveLineStyle tolerate malformed inputs", async () => {
+      const { pruneOrphanedLongDocEntries } = await import("./document-cleanup");
+      const { resolveLineStyle } = await import("./line-geometry");
+      for (const bad of [null, undefined, 0, "", true, { pages: [null, 123] }]) {
+        expect(() => pruneOrphanedLongDocEntries(bad as never)).not.toThrow();
+        expect(() => resolveLineStyle(bad as never)).not.toThrow();
+      }
+    });
+  });
 });

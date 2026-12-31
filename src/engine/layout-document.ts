@@ -18,6 +18,7 @@
  */
 
 import type { DocumentData, FrameData, FrameRole, PageData, ParagraphStyle, TextStyle } from "@/types";
+import { isForbiddenSwatchKey } from "./color-resolver";
 
 /**
  * 광고 프레임 생성에 필요한 지면 구조 치수.
@@ -170,6 +171,7 @@ export const applyTextReplacements = (
       const obj = child as Record<string, unknown>;
       const next: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(obj)) {
+        if (isForbiddenSwatchKey(k)) continue;
         if (k === "content" && typeof v === "string") {
           next[k] = replaceInString(v);
         } else if (k === "content" && Array.isArray(v)) {

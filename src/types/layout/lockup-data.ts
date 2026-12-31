@@ -10,6 +10,7 @@
 import type { FrameData, LockupData } from "./document.type";
 import type { PageData } from "./page.type";
 import type { FramePosition } from "./frame.type";
+import { mapDense, mapDenseWithChange } from "@/engine/dense-array";
 
 export type FrameLocation = {
   frame: FrameData;
@@ -268,14 +269,6 @@ export const normalizeLockupRegistry = (
  * @returns 재작성 적용 프레임 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const mapDense = <T, R>(arr: readonly T[], fn: (value: T, index: number) => R): R[] => {
-  const out = new Array<R>(arr.length);
-  for (let i = 0; i < arr.length; i += 1) {
-    out[i] = fn(arr[i] as T, i);
-  }
-  return out;
-};
-
 const rewriteFrameTree = (
   frame: FrameData,
   rewrittenFrames: ReadonlyMap<string, FrameData>,
@@ -284,13 +277,11 @@ const rewriteFrameTree = (
   const base = (frameId !== undefined ? rewrittenFrames.get(frameId) : undefined) ?? frame;
   const children = base.children;
   if (!Array.isArray(children)) return base;
-  let changed = base !== frame;
-  const nextChildren = mapDense(children, child => {
+  const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(children, child => {
     if (!isFrameData(child)) return child;
-    const next = rewriteFrameTree(child, rewrittenFrames);
-    if (next !== child) changed = true;
-    return next;
+    return rewriteFrameTree(child, rewrittenFrames);
   });
+  const changed = base !== frame || childrenChanged;
   return changed ? { ...base, children: nextChildren as FrameData[] } : frame;
 };
 
@@ -308,17 +299,15 @@ export const rewritePages = (
 ): PageData[] => {
   if (!Array.isArray(pages)) return [];
   if (rewrittenFrames.size === 0) return pages as PageData[];
-  return mapDense(pages, page => {
+  const { items: nextPages, changed: pagesChanged } = mapDenseWithChange(pages, page => {
     if (!page || typeof page !== 'object' || !Array.isArray(page.children)) return page;
-    let changed = false;
-    const children = mapDense(page.children, child => {
+    const { items: children, changed } = mapDenseWithChange(page.children, child => {
       if (!isFrameData(child)) return child;
-      const next = rewriteFrameTree(child, rewrittenFrames);
-      if (next !== child) changed = true;
-      return next;
+      return rewriteFrameTree(child, rewrittenFrames);
     });
     return changed ? { ...page, children: children as FrameData[] } : page;
   });
+  return pagesChanged ? nextPages : (pages as PageData[]);
 };
 
 /**
@@ -375,32 +364,27 @@ export const reorderChildrenByOrder = (
       return children !== frame.children ? { ...frame, children: children as FrameData[] } : frame;
     }
     if (!Array.isArray(frame.children)) return frame;
-    let changed = false;
-    const children = mapDense(frame.children, child => {
+    const { items: children, changed } = mapDenseWithChange(frame.children, child => {
       if (!isFrameData(child)) return child;
-      const next = visitFrame(child);
-      if (next !== child) changed = true;
-      return next;
+      return visitFrame(child);
     });
     return changed ? { ...frame, children: children as FrameData[] } : frame;
   };
 
-  return mapDense(pages, page => {
+  const { items: nextPages, changed: pagesChanged } = mapDenseWithChange(pages, page => {
     if (!page || typeof page !== 'object') return page;
     if (page.id === parentId) {
       const children = Array.isArray(page.children) ? reorderArray(page.children) : page.children;
       return children !== page.children ? { ...page, children: children as FrameData[] } : page;
     }
     if (!Array.isArray(page.children)) return page;
-    let changed = false;
-    const children = mapDense(page.children, child => {
+    const { items: children, changed } = mapDenseWithChange(page.children, child => {
       if (!isFrameData(child)) return child;
-      const next = visitFrame(child);
-      if (next !== child) changed = true;
-      return next;
+      return visitFrame(child);
     });
     return changed ? { ...page, children } : page;
   });
+  return pagesChanged ? nextPages : (pages as PageData[]);
 };
 
 /**

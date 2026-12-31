@@ -206,6 +206,8 @@ const OBJECT_PASSTHROUGH_METHODS = new Set(['freeze', 'seal']);
 const OBJECT_DESCRIPTOR_METHODS = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors']);
 const OBJECT_EXTRACT_METHODS = new Set(['values', 'entries', 'keys']);
 const REFLECT_ACCESS_METHODS = new Set(['get', 'getOwnPropertyDescriptor']);
+const DEFINE_PROPERTY_METHODS = new Set(['defineProperty']);
+const DEFINE_PROPERTIES_METHODS = new Set(['defineProperties']);
 
 function resolveBuiltinName(expr, scopeStack) {
   if (!expr) return null;
@@ -243,12 +245,47 @@ function matchStaticMemberCall(callee, objName, methodNames, scopeStack) {
   return null;
 }
 
+function extractReturnExprsFromBody(body) {
+  if (!body) return [];
+  if (!ts.isBlock(body)) return [body];
+  const out = [];
+  const walk = (n) => {
+    if (ts.isFunctionLike(n)) return;
+    if (ts.isReturnStatement(n) && n.expression) {
+      out.push(n.expression);
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  ts.forEachChild(body, walk);
+  return out;
+}
+
+function extractGetterReturnExprs(prop) {
+  if (!prop) return [];
+  if (ts.isGetAccessorDeclaration(prop) || ts.isMethodDeclaration(prop)) {
+    return extractReturnExprsFromBody(prop.body);
+  }
+  if (ts.isPropertyAssignment(prop)) {
+    const init = unwrapExpression(prop.initializer);
+    if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+      return extractReturnExprsFromBody(init.body);
+    }
+    return [init];
+  }
+  if (ts.isShorthandPropertyAssignment(prop)) {
+    return [prop.name];
+  }
+  if (ts.isSpreadAssignment(prop)) {
+    return [prop.expression];
+  }
+  return [];
+}
+
 function getObjectLiteralValueExprs(obj) {
   const out = [];
   for (const p of obj.properties) {
-    if (ts.isPropertyAssignment(p)) out.push(p.initializer);
-    else if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
-    else if (ts.isSpreadAssignment(p)) out.push(p.expression);
+    out.push(...extractGetterReturnExprs(p));
   }
   return out;
 }
@@ -475,7 +512,9 @@ for (const file of files) {
       }
       const createMethod = matchStaticMemberCall(u.expression, 'Object', new Set(['create']), scopeStack);
       if (createMethod !== null && u.arguments.length >= 1) {
-        return isForbiddenGlobalObjectBase(u.arguments[0]);
+        if (isForbiddenGlobalObjectBase(u.arguments[0])) return true;
+        if (u.arguments.length >= 2 && isPropertyDescriptorMapTaintingGlobal(u.arguments[1])) return true;
+        return false;
       }
       const passMethod = matchStaticMemberCall(u.expression, 'Object', OBJECT_PASSTHROUGH_METHODS, scopeStack);
       if (passMethod !== null && u.arguments.length >= 1) {
@@ -596,15 +635,41 @@ for (const file of files) {
         if (k !== undefined) propMap.set(k, prop.initializer);
       } else if (ts.isShorthandPropertyAssignment(prop)) {
         propMap.set(prop.name.text, prop.name);
-      } else if (ts.isGetAccessorDeclaration(prop) && prop.body && prop.body.statements.length === 1) {
-        const stmt = prop.body.statements[0];
-        if (ts.isReturnStatement(stmt) && stmt.expression) {
-          const k = extractStaticPropertyName(prop.name, scopeStack);
-          if (k !== undefined) propMap.set(k, stmt.expression);
+      } else if (ts.isGetAccessorDeclaration(prop) || ts.isMethodDeclaration(prop)) {
+        const k = extractStaticPropertyName(prop.name, scopeStack);
+        const returns = extractReturnExprsFromBody(prop.body);
+        if (k !== undefined && returns.length > 0) {
+          propMap.set(k, returns[0]);
         }
       }
     }
     return propMap;
+  };
+
+  const isPropertyDescriptorTaintingGlobal = (descExpr) => {
+    if (!descExpr) return false;
+    const desc = unwrapExpression(descExpr);
+    if (!ts.isObjectLiteralExpression(desc)) return false;
+    for (const prop of desc.properties) {
+      const k = extractStaticPropertyName(prop.name, scopeStack);
+      if (k !== 'value' && k !== 'get') continue;
+      for (const expr of extractGetterReturnExprs(prop)) {
+        if (containsForbiddenGlobalExpr(expr)) return true;
+      }
+    }
+    return false;
+  };
+
+  const isPropertyDescriptorMapTaintingGlobal = (propsMapExpr) => {
+    if (!propsMapExpr) return false;
+    const obj = unwrapExpression(propsMapExpr);
+    if (!ts.isObjectLiteralExpression(obj)) return false;
+    for (const prop of obj.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        if (isPropertyDescriptorTaintingGlobal(prop.initializer)) return true;
+      }
+    }
+    return false;
   };
 
   const trackGlobalAliasesFromBinding = (pattern, initExpr) => {
@@ -832,36 +897,19 @@ for (const file of files) {
         if (objAssignMethod !== null && node.arguments.some((arg) => containsForbiddenGlobalExpr(arg))) {
           report(node, 'Object.assign(..., global)');
         }
-        const objDefinePropMethod = matchStaticMemberCall(callee, 'Object', new Set(['defineProperty']), scopeStack);
-        if (objDefinePropMethod !== null && node.arguments.length >= 3) {
+        const objDefinePropMethod = matchStaticMemberCall(callee, 'Object', DEFINE_PROPERTY_METHODS, scopeStack);
+        const reflectDefinePropMethod = matchStaticMemberCall(callee, 'Reflect', DEFINE_PROPERTY_METHODS, scopeStack);
+        if ((objDefinePropMethod !== null || reflectDefinePropMethod !== null) && node.arguments.length >= 3) {
           const target = unwrapExpression(node.arguments[0]);
-          const desc = unwrapExpression(node.arguments[2]);
-          if (ts.isIdentifier(target) && ts.isObjectLiteralExpression(desc)) {
-            const descMap = buildObjectLiteralPropMap(desc);
-            const valExpr = descMap.get('value');
-            const getExpr = descMap.get('get');
-            let taintsTarget = false;
-            if (valExpr && containsForbiddenGlobalExpr(valExpr)) {
-              taintsTarget = true;
-            } else if (getExpr) {
-              const g = unwrapExpression(getExpr);
-              if (ts.isArrowFunction(g)) {
-                if (!ts.isBlock(g.body) && containsForbiddenGlobalExpr(g.body)) {
-                  taintsTarget = true;
-                } else if (ts.isBlock(g.body) && g.body.statements.length === 1) {
-                  const s = g.body.statements[0];
-                  if (ts.isReturnStatement(s) && s.expression && containsForbiddenGlobalExpr(s.expression)) {
-                    taintsTarget = true;
-                  }
-                }
-              } else if (ts.isFunctionExpression(g) && g.body && g.body.statements.length === 1) {
-                const s = g.body.statements[0];
-                if (ts.isReturnStatement(s) && s.expression && containsForbiddenGlobalExpr(s.expression)) {
-                  taintsTarget = true;
-                }
-              }
-            }
-            if (taintsTarget) recordGlobalAlias(target.text);
+          if (ts.isIdentifier(target) && isPropertyDescriptorTaintingGlobal(node.arguments[2])) {
+            recordGlobalAlias(target.text);
+          }
+        }
+        const objDefinePropsMethod = matchStaticMemberCall(callee, 'Object', DEFINE_PROPERTIES_METHODS, scopeStack);
+        if (objDefinePropsMethod !== null && node.arguments.length >= 2) {
+          const target = unwrapExpression(node.arguments[0]);
+          if (ts.isIdentifier(target) && isPropertyDescriptorMapTaintingGlobal(node.arguments[1])) {
+            recordGlobalAlias(target.text);
           }
         }
       }

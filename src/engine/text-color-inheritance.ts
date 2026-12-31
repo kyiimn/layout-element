@@ -1,6 +1,12 @@
 import type { InheritStyle, TextInlineStyle, TextStyle } from "@/types";
 import { clampTintPercent } from "./tint";
 import { firstDefinedBoolean } from "./paragraph-text-utils";
+import { isForbiddenSwatchKey, normalizeReservedLookupName } from "./color-resolver";
+
+const normalizeInheritedColorName = (raw: string | undefined): string => {
+  if (typeof raw !== "string" || raw.trim() === "") return "";
+  return normalizeReservedLookupName(raw);
+};
 
 type InheritFallback = Partial<InheritStyle> | undefined;
 
@@ -47,7 +53,7 @@ export const mergeCoupledTextColorLayer = <
   const isBlankColor = (v: unknown): boolean => typeof v === "string" && v.trim() === "";
   const colorKeySet = new Set<string>(COUPLED_TEXT_COLOR_CHANNELS.map(([ck]) => ck));
   for (const [k, v] of Object.entries(override)) {
-    if (v === undefined) continue;
+    if (isForbiddenSwatchKey(k) || v === undefined) continue;
     if (colorKeySet.has(k) && isBlankColor(v)) continue;
     merged[k] = v;
   }
@@ -135,11 +141,11 @@ export const resolveInheritedSlotPaint = (
   explicitOverprint: boolean | undefined,
   inheritedPaint: { name: string; tint: number; overprint?: boolean } | undefined,
 ): { name: string; tint: number | undefined; overprint: boolean | undefined } => {
-  const trimmedExplicit = typeof explicitColorName === "string" ? explicitColorName.trim() : "";
-  const useDefault = trimmedExplicit === "";
+  const normalizedExplicit = normalizeInheritedColorName(explicitColorName);
+  const useDefault = normalizedExplicit === "";
   if (!useDefault) {
     return {
-      name: trimmedExplicit,
+      name: normalizedExplicit,
       tint: explicitTint !== undefined ? clampTintPercent(explicitTint) : undefined,
       overprint: explicitOverprint,
     };
@@ -186,7 +192,7 @@ export const resolveTextRunPaint = (
   ];
   const colorIdx = findWinningColorIndex(layers, "color");
   const colorBound = colorIdx >= 0 ? colorIdx + 1 : layers.length;
-  const colorName = colorIdx >= 0 ? (layers[colorIdx]?.color?.trim() ?? "") : "";
+  const colorName = colorIdx >= 0 ? normalizeInheritedColorName(layers[colorIdx]?.color) : "";
   const colorTint = resolveChainedTint(
     layers.slice(0, colorBound).map((l) => l?.colorTint),
     100,
@@ -202,7 +208,7 @@ export const resolveTextRunPaint = (
   if (olIdx >= 0) {
     const olBound = olIdx + 1;
     return {
-      name: layers[olIdx]?.outlineColor?.trim() ?? "",
+      name: normalizeInheritedColorName(layers[olIdx]?.outlineColor),
       tint: resolveChainedTint(
         layers.slice(0, olBound).map((l) => l?.outlineColorTint),
         100,
@@ -257,7 +263,7 @@ export const resolveTextDecorationPaint = (
   if (decoIdx >= 0) {
     const bound = decoIdx + 1;
     return {
-      name: layers[decoIdx]?.[colorKey]?.trim() ?? "",
+      name: normalizeInheritedColorName(layers[decoIdx]?.[colorKey]),
       tint: resolveChainedTint(
         layers.slice(0, bound).map((layer) => layer?.[tintKey]),
         100,

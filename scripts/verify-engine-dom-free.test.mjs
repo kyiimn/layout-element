@@ -119,6 +119,13 @@ const mustFail = [
   "export const d = Object.seal(globalThis).document;",
   'export const d = Object.fromEntries([["g", globalThis]]); export const x = Object.values(d);',
   'const o: Record<string, unknown> = {}; Object.defineProperty(o, "g", { value: globalThis }); export const d = o.document;',
+  // P69.1-M-D (WU-P69.1-04): +6 blocked descriptor & shorthand getter cases
+  "const o: Record<string, unknown> = {}; Object.defineProperty(o, 'g', { get() { return globalThis; } }); export const d = o.document;",
+  "const o: Record<string, unknown> = {}; Object.defineProperties(o, { g: { value: globalThis } }); export const d = o.document;",
+  "const o: Record<string, unknown> = {}; Object.defineProperties(o, { g: { get() { return globalThis; } } }); export const d = o.document;",
+  "const o = Object.create(null, { g: { value: globalThis } }); export const d = o.document;",
+  "const o = Object.create(null, { g: { get() { return globalThis; } } }); export const d = o.document;",
+  "const o: Record<string, unknown> = {}; Reflect.defineProperty(o, 'g', { get() { return globalThis; } }); export const d = o.document;",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -163,6 +170,10 @@ const mustPass = [
   "const O = Object; export const ok14 = (obj: { a: number }) => O.values(obj);",
   "export const ok15 = (obj: { a: number }) => Object.freeze(obj);",
   'export const ok16 = () => { const o: Record<string, number> = {}; Object.defineProperty(o, "a", { value: 1 }); return o.a; };',
+  // P69.1-M-D (WU-P69.1-04): +3 allowed safe literal descriptor cases
+  "const o = Object.create(null, { x: { value: 42 } }); export const n = o.x;",
+  "const o: Record<string, unknown> = {}; Object.defineProperties(o, { x: { get() { return 123; } } }); export const n = o.x;",
+  "const o: Record<string, unknown> = {}; Reflect.defineProperty(o, 'x', { get() { return 'safe'; } }); export const s = o.x;",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

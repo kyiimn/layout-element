@@ -11,7 +11,7 @@ import {
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
-import { normalizeReservedLookupName } from "./color-resolver";
+import { isForbiddenSwatchKey, normalizeReservedLookupName } from "./color-resolver";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
@@ -8690,12 +8690,14 @@ export class TextFrameEngine {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
     const paragraphStyle: Record<string, unknown> = {};
     for (const key of Object.keys(this._paragraphStyle)) {
+      if (isForbiddenSwatchKey(key)) continue;
       if (this._paragraphStyle[key as keyof ParagraphStyle] !== undefined) {
         paragraphStyle[key] = this._paragraphStyle[key as keyof ParagraphStyle];
       }
     }
     const textStyle: Record<string, unknown> = {};
     for (const key of Object.keys(this._textStyle)) {
+      if (isForbiddenSwatchKey(key)) continue;
       if (this._textStyle[key as keyof TextStyle] !== undefined) {
         textStyle[key] = this._textStyle[key as keyof TextStyle];
       }

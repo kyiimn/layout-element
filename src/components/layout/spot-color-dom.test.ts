@@ -2034,10 +2034,12 @@ describe("Patch 61 — DOM & Edit Overprint Parity (P61-M-I..L)", () => {
       return el;
     };
 
-    // resolveTextRunPaint (text-color-inheritance.ts:205) trims outlineColor to "SpotRed",
-    // so both webkitTextStroke and data-overprint remain 1:1 symmetric.
+    // WU-P69.1-03 (R3 / WU-P58-04): resolveTextRunPaint uses normalizeReservedLookupName
+    // instead of .trim(), so padded custom spot " SpotRed " is exact-match preserved
+    // (does not alias to "SpotRed"), falling back to [Black] (#000000) consistently
+    // across webkitTextStroke and data-overprint.
     const paddedCustom = run(" SpotRed ");
-    expect(paddedCustom.style.webkitTextStroke).toBe("1mm #FF0000");
+    expect(paddedCustom.style.webkitTextStroke).toBe("1mm #000000");
     expect(paddedCustom.getAttribute("data-overprint")).toBe("true");
 
     const exactSpot = run("SpotRed");
@@ -2640,7 +2642,7 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     expect(deco?.getAttribute("data-overprint")).toBe("true");
   });
 
-  it("P69-M-C (WU-P69-03): _paintFootnoteRule and _paintDeco preserve untrimmed custom spot names", async () => {
+  it("P69-M-C (WU-P69-03): _paintFootnoteRule and _paintDeco preserve untrimmed custom spot names and skip [None]/BrokenMixed", async () => {
     const { LayoutCanvasElement } = await import("./canvas.element");
     const proto = LayoutCanvasElement.prototype as unknown as {
       _paintFootnoteRule: (
@@ -2650,29 +2652,84 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
         ppm: number,
         bleedMm: number,
       ) => void;
+      _paintDeco: (
+        ctx: CanvasRenderingContext2D,
+        cmd: Record<string, unknown>,
+        colorRegistry: ColorRegistry,
+        ppm: number,
+        bleedMm: number,
+      ) => void;
     };
-    const ctx = {
-      save: vi.fn(),
-      restore: vi.fn(),
-      beginPath: vi.fn(),
-      moveTo: vi.fn(),
-      lineTo: vi.fn(),
-      stroke: vi.fn(),
-      setLineDash: vi.fn(),
-      strokeStyle: "",
-      lineWidth: 0,
-    } as unknown as CanvasRenderingContext2D;
+    const makeCtx = () =>
+      ({
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        stroke: vi.fn(),
+        fillRect: vi.fn(),
+        setLineDash: vi.fn(),
+        strokeStyle: "",
+        fillStyle: "",
+        lineWidth: 0,
+      }) as unknown as CanvasRenderingContext2D;
     const reg = ColorRegistry.getInstance();
     const getCssSpy = vi.spyOn(reg, "getCSSColor");
     try {
+      const ruleCtx = makeCtx();
       proto._paintFootnoteRule(
-        ctx,
+        ruleCtx,
         { kind: "footnoteRule", xMm: 0, yMm: 0, widthMm: 10, weightMm: 1, style: "solid", colorName: " SpotP69 ", tint: 100 },
         reg,
         1,
         0,
       );
       expect(getCssSpy).toHaveBeenCalledWith(" SpotP69 ", 100);
+      expect(ruleCtx.stroke).toHaveBeenCalledTimes(1);
+
+      const ruleNoneCtx = makeCtx();
+      proto._paintFootnoteRule(
+        ruleNoneCtx,
+        { kind: "footnoteRule", xMm: 0, yMm: 0, widthMm: 10, weightMm: 1, style: "solid", colorName: "[None]", tint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(ruleNoneCtx.stroke).toHaveBeenCalledTimes(0);
+
+      // P69.1-M-F: direct _paintDeco coverage (custom padded spot, implicit [Black] tint, [None] skip)
+      const decoCtx = makeCtx();
+      proto._paintDeco(
+        decoCtx,
+        { kind: "deco", xMm: 0, yMm: 0, widthMm: 10, heightMm: 1, colorName: " SpotP69 ", colorTint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(getCssSpy).toHaveBeenCalledWith(" SpotP69 ", 100);
+      expect(decoCtx.fillRect).toHaveBeenCalledTimes(1);
+
+      const decoBlackCtx = makeCtx();
+      proto._paintDeco(
+        decoBlackCtx,
+        { kind: "deco", xMm: 0, yMm: 0, widthMm: 10, heightMm: 1, colorName: "", colorTint: 30 },
+        reg,
+        1,
+        0,
+      );
+      expect(decoBlackCtx.fillRect).toHaveBeenCalledTimes(1);
+      expect(String(decoBlackCtx.fillStyle).toLowerCase()).toBe("#b3b3b3");
+
+      const decoNoneCtx = makeCtx();
+      proto._paintDeco(
+        decoNoneCtx,
+        { kind: "deco", xMm: 0, yMm: 0, widthMm: 10, heightMm: 1, colorName: "[None]", colorTint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(decoNoneCtx.fillRect).toHaveBeenCalledTimes(0);
     } finally {
       getCssSpy.mockRestore();
     }
@@ -2689,5 +2746,48 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("P69.1-M-F (WU-P69.1-05): _applyOptimisticDecorations resolves implicit [Black] tint:30 and skips [None]", async () => {
+    const { TextEditController } = await import("@/edit/text-edit-controller");
+    const span = document.createElement("span");
+    const fakeDeco = Object.create(TextEditController.prototype) as {
+      _textFrame: {
+        model: {
+          fontSize: number;
+          effectiveTextStyle: Record<string, unknown>;
+          declaredTextStyle: Record<string, unknown>;
+          inheritStyle: Record<string, unknown>;
+        };
+      };
+      _applyOptimisticDecorations: (
+        el: HTMLSpanElement,
+        lineMaxFontSize: number,
+        inlineStyle: TextInlineStyle | undefined,
+        forceUnderline?: boolean,
+      ) => void;
+    };
+    fakeDeco._textFrame = {
+      model: {
+        fontSize: 10,
+        effectiveTextStyle: { fontSize: 10 },
+        declaredTextStyle: {},
+        inheritStyle: {},
+      },
+    };
+    fakeDeco._applyOptimisticDecorations(span, 10, { underline: true, underlineColorTint: 30 }, true);
+    const deco = span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+    expect(deco).not.toBeNull();
+    expect(deco?.style.backgroundColor).toBe("rgb(179, 179, 179)");
+
+    const spanNone = document.createElement("span");
+    fakeDeco._applyOptimisticDecorations(
+      spanNone,
+      10,
+      { underline: true, color: "[None]", underlineColorOverprint: true },
+      true,
+    );
+    const decoNone = spanNone.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+    expect(decoNone === null || decoNone.hasAttribute("data-overprint") === false).toBe(true);
   });
 });

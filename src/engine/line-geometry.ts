@@ -23,6 +23,7 @@ import {
   MIN_LINE_STROKE_WIDTH_MM,
 } from "../constants";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
+import { normalizeReservedLookupName } from "./color-resolver";
 import type {
   FrameLineStyle,
   LineArrowhead,
@@ -130,7 +131,7 @@ export const resolveLineStyle = (style?: FrameLineStyle): ResolvedLineStyle => (
   ),
   strokeColor:
     typeof style?.strokeColor === "string" && style.strokeColor.trim().length > 0
-      ? style.strokeColor.trim()
+      ? normalizeReservedLookupName(style.strokeColor)
       : DEFAULT_LINE_STROKE_COLOR,
   ...(style?.strokeTint !== undefined
     ? { strokeTint: clampTintPercent(style.strokeTint) }

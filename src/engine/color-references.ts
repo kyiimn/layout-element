@@ -35,6 +35,7 @@ import {
   PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
+import { mapDense } from "./dense-array";
 import {
   combineSubtractiveTintPercent,
   isForbiddenSwatchKey,
@@ -749,7 +750,7 @@ const cleanupMixedInksAfterReplacement = (
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
 
-    let components = normalized.components.map((comp) => ({ ...comp }));
+    let components = mapDense(normalized.components, (comp) => ({ ...comp }));
 
     if (targetIsProcess) {
       const processed: MixedInkComponent[] = [];

@@ -57,6 +57,7 @@ import {
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import { visitDocumentColorSlots } from "./color-references";
+import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
@@ -203,14 +204,6 @@ const safeClonePlainData = <T>(value: T): T => {
   } catch {
     return clonePlainFallback(value) as T;
   }
-};
-
-const mapDense = <T, R>(arr: readonly T[], fn: (value: T, index: number) => R): R[] => {
-  const out = new Array<R>(arr.length);
-  for (let i = 0; i < arr.length; i += 1) {
-    out[i] = fn(arr[i] as T, i);
-  }
-  return out;
 };
 
 const safeReadOwnProp = (obj: unknown, key: string): unknown => {
@@ -672,15 +665,13 @@ const cleanParagraphBlocksColorDefaults = (
   blocks: ParagraphBlockStyle[] | undefined,
 ): ParagraphBlockStyle[] | undefined => {
   if (!blocks?.length) return blocks;
-  let changed = false;
-  const next = mapDense(blocks, (block) => {
+  const { items: next, changed } = mapDenseWithChange(blocks, (block) => {
     if (!block || typeof block !== "object") return block;
     const cleanedText = block.textStyle ? cleanStyleColorDefaults(block.textStyle) : block.textStyle;
     const cleanedPara = block.paragraphStyle
       ? cleanParagraphStyleColorDefaults(block.paragraphStyle)
       : block.paragraphStyle;
     if (cleanedText === block.textStyle && cleanedPara === block.paragraphStyle) return block;
-    changed = true;
     const out: Record<string, unknown> = { ...block };
     if (cleanedText !== block.textStyle) {
       if (cleanedText === undefined || (typeof cleanedText === "object" && Object.keys(cleanedText).length === 0)) {
@@ -709,12 +700,10 @@ const cleanInlineContentColorDefaults = (
   content: string | (string | TextInlineData)[] | undefined,
 ): string | (string | TextInlineData)[] | undefined => {
   if (!Array.isArray(content)) return content;
-  let changed = false;
-  const next = mapDense(content, (item) => {
+  const { items: next, changed } = mapDenseWithChange(content, (item) => {
     if (!item || typeof item !== "object" || item.textInlineStyle === undefined) return item;
     const cleaned = cleanStyleColorDefaults(item.textInlineStyle) as TextInlineStyle | undefined;
     if (cleaned === item.textInlineStyle) return item;
-    changed = true;
     if (cleaned === undefined || Object.keys(cleaned).length === 0) {
       const { textInlineStyle: _omitted, ...rest } = item;
       return rest;
@@ -834,8 +823,11 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
     changed = true;
   }
   if (Array.isArray(cell.children)) {
-    const children = cell.children.map(cleanFrameColorDefaults);
-    if (children.some((c, i) => c !== cell.children[i])) {
+    const { items: children, changed: childrenChanged } = mapDenseWithChange(
+      cell.children,
+      cleanFrameColorDefaults,
+    );
+    if (childrenChanged) {
       out.children = children;
       changed = true;
     }
@@ -869,16 +861,38 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
       if (changedOverprint) delete out.overprint;
       return out as unknown as import("@/types").BorderFace;
     };
+    let hChanged = false;
     const h = Array.isArray(table.borders.h)
-      ? table.borders.h.map((row) => (Array.isArray(row) ? row.map(cleanFace) : row))
+      ? (() => {
+          const { items: nextH, changed: outerHChanged } = mapDenseWithChange(table.borders.h, (row) => {
+            if (!Array.isArray(row)) return row;
+            const { items: nextRow, changed: rowChanged } = mapDenseWithChange(row, cleanFace);
+            if (rowChanged) {
+              hChanged = true;
+              return nextRow;
+            }
+            return row;
+          });
+          if (outerHChanged) hChanged = true;
+          return hChanged ? nextH : table.borders.h;
+        })()
       : table.borders.h;
+    let vChanged = false;
     const v = Array.isArray(table.borders.v)
-      ? table.borders.v.map((row) => (Array.isArray(row) ? row.map(cleanFace) : row))
+      ? (() => {
+          const { items: nextV, changed: outerVChanged } = mapDenseWithChange(table.borders.v, (row) => {
+            if (!Array.isArray(row)) return row;
+            const { items: nextRow, changed: rowChanged } = mapDenseWithChange(row, cleanFace);
+            if (rowChanged) {
+              vChanged = true;
+              return nextRow;
+            }
+            return row;
+          });
+          if (outerVChanged) vChanged = true;
+          return vChanged ? nextV : table.borders.v;
+        })()
       : table.borders.v;
-    const hChanged = Array.isArray(h) && Array.isArray(table.borders.h)
-      && h.some((row, r) => Array.isArray(row) && Array.isArray(table.borders!.h[r]) && row.some((face, c) => face !== table.borders!.h[r]![c]));
-    const vChanged = Array.isArray(v) && Array.isArray(table.borders.v)
-      && v.some((row, r) => Array.isArray(row) && Array.isArray(table.borders!.v[r]) && row.some((face, c) => face !== table.borders!.v[r]![c]));
     if (hChanged || vChanged) {
       borders = { ...table.borders, h, v };
       changed = true;
@@ -886,18 +900,13 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
   }
   let children = table.children;
   if (Array.isArray(table.children)) {
-    let rowsChanged = false;
-    const nextChildren = table.children.map((row) => {
+    const { items: nextChildren, changed: rowsChanged } = mapDenseWithChange(table.children, (row) => {
       if (!row || !Array.isArray(row.children)) return row;
-      let cellsChanged = false;
-      const cells = row.children.map((cell) => {
+      const { items: cells, changed: cellsChanged } = mapDenseWithChange(row.children, (cell) => {
         if (!cell || typeof cell !== "object") return cell;
-        const cleaned = cleanTableCellColorDefaults(cell);
-        if (cleaned !== cell) cellsChanged = true;
-        return cleaned;
+        return cleanTableCellColorDefaults(cell);
       });
       if (!cellsChanged) return row;
-      rowsChanged = true;
       return { ...row, children: cells };
     });
     if (rowsChanged) {
@@ -962,8 +971,11 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
   const children = frame.children;
   if (children) {
     if (Array.isArray(children)) {
-      const nextChildren = children.map(cleanFrameColorDefaults);
-      if (nextChildren.some((c, i) => c !== children[i])) {
+      const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
+        children,
+        cleanFrameColorDefaults,
+      );
+      if (childrenChanged) {
         out.children = nextChildren;
         changed = true;
       }
@@ -1082,13 +1094,16 @@ export const cleanMasterColorDefaults = (master: MasterPageData): MasterPageData
   const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle);
   const rawMasterParagraphStyle = (master as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
   const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
-  const nextPages = Array.isArray(master.pages)
-    ? mapDense(master.pages, (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
-    : master.pages;
-  const pagesChanged =
-    Array.isArray(nextPages) &&
-    Array.isArray(master.pages) &&
-    nextPages.some((p, i) => p !== master.pages[i]);
+  let pagesChanged = false;
+  let nextPages = master.pages;
+  if (Array.isArray(master.pages)) {
+    const { items: mappedPages, changed: mappedPagesChanged } = mapDenseWithChange(
+      master.pages,
+      (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p),
+    );
+    pagesChanged = mappedPagesChanged;
+    nextPages = mappedPages;
+  }
   const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
   const paragraphStyleChanged = cleanedMasterParagraphStyle !== rawMasterParagraphStyle;
   if (!pagesChanged && !textStyleChanged && !paragraphStyleChanged) return master;
@@ -1116,13 +1131,19 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
   const paragraphStyle = cleanParagraphStyleColorDefaults(page.paragraphStyle);
   let children = page.children;
   if (Array.isArray(page.children)) {
-    const nextChildren = mapDense(page.children, (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c));
-    if (nextChildren.some((c, i) => c !== page.children![i])) children = nextChildren;
+    const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
+      page.children,
+      (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c),
+    );
+    if (childrenChanged) children = nextChildren;
   }
   let stories = page.stories;
   if (Array.isArray(page.stories)) {
-    const nextStories = mapDense(page.stories, (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
-    if (nextStories.some((st, i) => st !== page.stories![i])) stories = nextStories;
+    const { items: nextStories, changed: storiesChanged } = mapDenseWithChange(
+      page.stories,
+      (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st),
+    );
+    if (storiesChanged) stories = nextStories;
   }
   if (
     textStyle === page.textStyle &&
@@ -1179,33 +1200,46 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   }
 
   if (Array.isArray(base.styles)) {
-    const nextStyles = mapDense(base.styles, (st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st));
-    if (nextStyles.some((st, i) => st !== base.styles![i])) base.styles = nextStyles;
+    const { items: nextStyles, changed } = mapDenseWithChange(
+      base.styles,
+      (st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st),
+    );
+    if (changed) base.styles = nextStyles;
   }
   if (Array.isArray(base.pages)) {
-    const nextPages = mapDense(base.pages, (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p));
-    if (nextPages.some((p, i) => p !== base.pages![i])) base.pages = nextPages;
+    const { items: nextPages, changed } = mapDenseWithChange(
+      base.pages,
+      (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p),
+    );
+    if (changed) base.pages = nextPages;
   }
   if (Array.isArray(base.masters)) {
-    let changed = false;
-    const nextMasters = mapDense(base.masters, (master) => {
-      const cleaned = cleanMasterColorDefaults(master);
-      if (cleaned !== master) changed = true;
-      return cleaned;
-    });
+    const { items: nextMasters, changed } = mapDenseWithChange(
+      base.masters,
+      (master) => cleanMasterColorDefaults(master),
+    );
     if (changed) base.masters = nextMasters;
   }
   if (Array.isArray(base.stories)) {
-    const nextStories = mapDense(base.stories, (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
-    if (nextStories.some((st, i) => st !== base.stories![i])) base.stories = nextStories;
+    const { items: nextStories, changed } = mapDenseWithChange(
+      base.stories,
+      (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st),
+    );
+    if (changed) base.stories = nextStories;
   }
   if (Array.isArray(base.footnotes)) {
-    const nextNotes = mapDense(base.footnotes, (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
-    if (nextNotes.some((n, i) => n !== base.footnotes![i])) base.footnotes = nextNotes;
+    const { items: nextNotes, changed } = mapDenseWithChange(
+      base.footnotes,
+      (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n),
+    );
+    if (changed) base.footnotes = nextNotes;
   }
   if (Array.isArray(base.endnotes)) {
-    const nextNotes = mapDense(base.endnotes, (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
-    if (nextNotes.some((n, i) => n !== base.endnotes![i])) base.endnotes = nextNotes;
+    const { items: nextNotes, changed } = mapDenseWithChange(
+      base.endnotes,
+      (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n),
+    );
+    if (changed) base.endnotes = nextNotes;
   }
   if (base.footnoteOptions !== undefined) {
     const cleanedFootnoteOptions = cleanNoteOptionsColorDefaults(base.footnoteOptions);
@@ -1220,12 +1254,10 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
     }
   }
   if (Array.isArray(base.tableStories)) {
-    let changed = false;
-    const nextTableStories = mapDense(base.tableStories, (story) => {
+    const { items: nextTableStories, changed } = mapDenseWithChange(base.tableStories, (story) => {
       if (!story || typeof story !== "object" || !story.table) return story;
       const cleaned = cleanTableColorDefaults(story.table);
       if (cleaned === story.table) return story;
-      changed = true;
       return { ...story, table: cleaned };
     });
     if (changed) base.tableStories = nextTableStories;
@@ -1640,7 +1672,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
             const next: Record<string, unknown> = {};
             for (const k of Object.keys(topic)) {
-              if (k === "levels" || k === "sortBy") continue;
+              if (k === "levels" || k === "sortBy" || isForbiddenSwatchKey(k)) continue;
               const v = safeReadOwnProp(topic, k);
               if (v !== undefined) next[k] = v;
             }
@@ -1778,7 +1810,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
           const rawFrameIds = safeReadOwnProp(s, "frameIds") as unknown[];
           const out: Record<string, unknown> = {};
           for (const k of Object.keys(s)) {
-            if (k === "frameIds") continue;
+            if (k === "frameIds" || isForbiddenSwatchKey(k)) continue;
             const v = safeReadOwnProp(s, k);
             if (v !== undefined) out[k] = v;
           }

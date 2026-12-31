@@ -171,6 +171,7 @@ const filterByIdSet = <T extends IdEntry>(
  * - 변경 사항이 없으면 입력 객체를 그대로 반환한다 (byte-identical).
  */
 export const pruneOrphanedLongDocEntries = <T extends LongDocCleanupDocument>(doc: T): T => {
+  if (!doc || typeof doc !== "object") return doc;
   const hasAny =
     doc.footnotes !== undefined ||
     doc.endnotes !== undefined ||

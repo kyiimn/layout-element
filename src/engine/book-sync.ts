@@ -41,6 +41,7 @@ import {
   visitDocumentColorSlots,
 } from "./color-references";
 import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
+import { mapDense, mapDenseWithChange } from "./dense-array";
 import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
 import {
   cleanMasterColorDefaults,
@@ -285,7 +286,7 @@ const planNamedStyles = (
 ): BookSyncPlanOutcome<NamedStyles> => {
   if (!source || source.length === 0) return { events: [], next: target };
   const events: BookSyncPlanEvent[] = [];
-  const next: NamedStyles = target ? target.map((s) => clone(s)) : [];
+  const next: NamedStyles = target ? mapDense(target, (s) => clone(s)) : [];
   for (const sourceStyle of source) {
     const character = isCharacterStyle(sourceStyle);
     const enabled = character
@@ -418,12 +419,10 @@ const planColors = (
       return entry;
     }
     if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
-      let compChanged = false;
-      const nextComponents = rec.components.map((comp) => {
+      const { items: nextComponents, changed: compChanged } = mapDenseWithChange(rec.components, (comp) => {
         if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
           const mapped = nfcMap.get(comp.name);
           if (mapped !== undefined && mapped !== comp.name) {
-            compChanged = true;
             return { ...comp, name: mapped };
           }
         }
@@ -982,7 +981,7 @@ const planMasters = (
     return { events: [], next: target };
   }
   const events: BookSyncPlanEvent[] = [];
-  const next: MasterPageData[] = target ? target.map((m) => clone(m)) : [];
+  const next: MasterPageData[] = target ? mapDense(target, (m) => clone(m)) : [];
 
   const usedMasterIds = new Set(next.map((m) => m.id));
   const claimedTargetIndices = new Set<number>();
@@ -1055,7 +1054,7 @@ const planNamedRegistry = <T extends { id: string; name: string }>(
 ): BookSyncPlanOutcome<T[]> => {
   if (!enabled || !source || source.length === 0) return { events: [], next: target };
   const events: BookSyncPlanEvent[] = [];
-  const next: T[] = target ? target.map((item) => clone(item)) : [];
+  const next: T[] = target ? mapDense(target, (item) => clone(item)) : [];
   const usedIds = new Set(next.map((item) => item.id));
   for (const sourceItem of source) {
     const key = sourceItem.name;
@@ -1088,7 +1087,7 @@ const planLists = (
     return { events: [], next: target };
   }
   const events: BookSyncPlanEvent[] = [];
-  const next: ListDefinition[] = target ? target.map((l) => clone(l)) : [];
+  const next: ListDefinition[] = target ? mapDense(target, (l) => clone(l)) : [];
   for (const sourceList of source) {
     const key = sourceList.name;
     const idx = next.findIndex((l) => l.name === sourceList.name);
@@ -1165,7 +1164,7 @@ const promoteUnchangedColorEventsForBodyRemap = (
   touchedTargetKeys: readonly string[],
 ): BookSyncPlanEvent[] => {
   if (touchedTargetKeys.length === 0) return events;
-  const next = events.map((e) => ({ ...e }));
+  const next = mapDense(events, (e) => ({ ...e }));
   for (const key of touchedTargetKeys) {
     const hasMut = next.some(
       (e) => e.category === "colors" && e.key === key && (e.kind === "added" || e.kind === "updated"),
@@ -1405,7 +1404,7 @@ export const synchronizeBook = (
   const candidateIds =
     targetDocIds !== undefined
       ? [...targetDocIds]
-      : book.documents.map((d) => d.id).filter((id) => id !== sourceId);
+      : mapDense(book.documents, (d) => d.id).filter((id) => id !== sourceId);
 
   const documents = new Map<string, DocumentData>();
   const changedDocumentIds: string[] = [];
