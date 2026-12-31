@@ -476,7 +476,7 @@ export class LayoutColumnElement extends HTMLElement {
         decoEl.style.pointerEvents = 'none';
         partEl.appendChild(decoEl);
       }
-      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint, rect.color)) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint, rect.color, rect.colorTint)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
@@ -768,8 +768,8 @@ export class LayoutColumnElement extends HTMLElement {
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
     const outlineCss = resolveOptionalCssColor(outlinePaint.name, outlinePaint.tint);
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss);
-    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss);
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
+    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {

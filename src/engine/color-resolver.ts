@@ -1566,12 +1566,15 @@ export class ColorResolver {
         );
       }
       if (action.convertToProcess) {
-        return {
-          kind: "process",
-          cmyk: alternateToCmykBytes(spec.alternate, spec.tint),
-          ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
-          ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
-        };
+        const convertedCmyk = alternateToCmykBytes(spec.alternate, spec.tint);
+        // WU-P59-01 (T1-02): 무잉크(CMYK 0,0,0,0 / tint 0 / alternate undefined) 프로세스 변환 시
+        // vanishing white overprint를 차단하기 위해 _resolveProcessSpec SSOT에 위임한다.
+        // convertedCmyk는 이미 spec.tint가 반영되었으므로 effectiveTint=100, suppressAutoOverprint=true로 호출한다.
+        const effectiveOptions: PrintColorSpecOptions =
+          options.overprint !== undefined || spec.overprint === undefined
+            ? options
+            : { ...options, overprint: spec.overprint };
+        return this._resolveProcessSpec(convertedCmyk, 100, effectiveOptions, true);
       }
       const nextSolidity = action.solidityOverride ?? spec.solidity;
       return {

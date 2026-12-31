@@ -928,12 +928,17 @@ describe("color-references — 15-path atomic rewriting", () => {
       },
     };
     baseDoc.inkManager = { inks: { SpotX: { aliasTo: "SpotA" } } };
+    // WU-P59-08 (T2-04): isValidCustomSpotAliasSwatch SSOT 계약 — 커스텀 process 스와치(ProcessBlue)는
+    // aliasTo 대상으로 부적격이므로 제거(undefined)되어야 하며, PDF 프로세스 원색판(Cyan)과 커스텀 spot(SpotB)만 허용된다.
     expect(
       replaceColorInDocumentData(baseDoc, "SpotA", "ProcessBlue").inkManager?.inks?.SpotX?.aliasTo,
-    ).toBe("ProcessBlue");
+    ).toBeUndefined();
     expect(
       replaceColorInDocumentData(baseDoc, "SpotA", "Cyan").inkManager?.inks?.SpotX?.aliasTo,
     ).toBe("Cyan");
+    expect(
+      replaceColorInDocumentData(baseDoc, "SpotA", "SpotB").inkManager?.inks?.SpotX?.aliasTo,
+    ).toBe("SpotB");
   });
 
   it("skips undefined swatch entries instead of throwing across rewrites", () => {

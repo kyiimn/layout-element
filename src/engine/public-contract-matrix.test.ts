@@ -70,6 +70,7 @@ import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
 import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils";
 import { isNodeJs } from "./image-decoder";
+import { mergeMasterCanvasData } from "./master-ops";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -2436,10 +2437,11 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       cell._markClean();
       expect(cell.dirty).toBe(false);
       cell.cellBackgroundTint = 120;
-      expect(cell.cellBackgroundTint).toBe(100);
-      expect(cell.dirty).toBe(true);
+      // WU-P59-09A (T2-05): normalizeOptionalTint omits default >= 100 as undefined
+      expect(cell.cellBackgroundTint).toBeUndefined();
       cell.cellBackgroundTint = -10;
       expect(cell.cellBackgroundTint).toBe(0);
+      expect(cell.dirty).toBe(true);
       cell.cellBackgroundOverprint = true;
       expect(cell.cellBackgroundOverprint).toBe(true);
       const dirs: Array<"tl-br" | "tr-bl"> = ["tl-br"];
@@ -2449,7 +2451,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       cell.cellDiagonalColor = "SpotA";
       expect(cell.cellDiagonalColor).toBe("SpotA");
       cell.cellDiagonalTint = 150;
-      expect(cell.cellDiagonalTint).toBe(100);
+      expect(cell.cellDiagonalTint).toBeUndefined();
       cell.cellDiagonalOverprint = true;
       expect(cell.cellDiagonalOverprint).toBe(true);
       cell.cellDiagonalWidth = 0.5;
@@ -3216,6 +3218,220 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
 
     it("P58-M-F (C-01): isNodeJs() returns true in Node without referencing window", () => {
       expect(isNodeJs()).toBe(true);
+    });
+  });
+
+  describe("Patch 59 — Public Contract Matrix (P59-M-A..F)", () => {
+    it("P59-M-A (T1-02): convertToProcess delegates to _resolveProcessSpec SSOT (blocks vanishing white, preserves knockout, suppresses auto-OP)", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotZero: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 0, y: 0, k: 0 },
+          spotName: "SpotZero",
+        },
+        SpotLabWhite: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "lab",
+          lab: { l: 100, a: 0, b: 0 },
+          spotName: "SpotLabWhite",
+        },
+        SpotBlack: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 0, y: 0, k: 255 },
+          spotName: "SpotBlack",
+        },
+        SpotColor: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 120, m: 40, y: 0, k: 0 },
+          spotName: "SpotColor",
+        },
+      });
+      const conv = (name: string) => ({
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { [name]: { convertToProcess: true } } },
+      });
+
+      const zeroOp = resolver.getPrintColorSpec("SpotZero", { ...conv("SpotZero"), overprint: true });
+      expect(zeroOp).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+
+      const labWhiteOp = resolver.getPrintColorSpec("SpotLabWhite", { ...conv("SpotLabWhite"), overprint: true });
+      expect(labWhiteOp).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+
+      const tint0Op = resolver.getPrintColorSpec("SpotColor", { ...conv("SpotColor"), tint: 0, overprint: true });
+      expect(tint0Op).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+
+      const tintNanOp = resolver.getPrintColorSpec("SpotColor", { ...conv("SpotColor"), tint: Number.NaN, overprint: true });
+      expect(tintNanOp).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } });
+
+      const ko = resolver.getPrintColorSpec("SpotColor", { ...conv("SpotColor"), overprint: false });
+      expect(ko).toMatchObject({ kind: "process", overprint: false });
+      expect("overprintMode" in ko ? ko.overprintMode : undefined).toBeUndefined();
+
+      const k100NoAuto = resolver.getPrintColorSpec("SpotBlack", { ...conv("SpotBlack"), isTextOrLine: true });
+      expect(k100NoAuto.kind).toBe("process");
+      expect("overprint" in k100NoAuto ? k100NoAuto.overprint : undefined).toBeUndefined();
+
+      const nonZeroOp = resolver.getPrintColorSpec("SpotColor", { ...conv("SpotColor"), overprint: true });
+      expect(nonZeroOp).toMatchObject({ kind: "process", overprint: true, overprintMode: 1 });
+    });
+
+    it("P59-M-B (T1-01/T3-01): isVisibleColorOverprint & isTextFillOverprintActive respect tint=0/NaN for process and implicit [Black] only", () => {
+      ColorRegistry.getInstance().init({
+        ...createDefaultSystemSwatches(),
+        CyanProc: makeProcess(255, 0, 0, 0),
+        SpotA: makeSpot("SpotA"),
+      });
+
+      expect(isVisibleColorOverprint("CyanProc", true, "#00FFFF", 0)).toBe(false);
+      expect(isVisibleColorOverprint("CyanProc", true, "#00FFFF", Number.NaN)).toBe(false);
+      expect(isVisibleColorOverprint("CyanProc", true, "#00FFFF", -5)).toBe(false);
+      expect(isVisibleColorOverprint("CyanProc", true, "#00FFFF", 50)).toBe(true);
+      expect(isVisibleColorOverprint("CyanProc", true, "#00FFFF", undefined)).toBe(true);
+
+      expect(isTextFillOverprintActive("", true, undefined, 0)).toBe(false);
+      expect(isTextFillOverprintActive("", true, undefined, Number.NaN)).toBe(false);
+      expect(isTextFillOverprintActive("", true, undefined, 100)).toBe(true);
+
+      // Spot ink tint=0 keeps existing spot contract
+      expect(isVisibleColorOverprint("SpotA", true, "#FF00FF", 0)).toBe(true);
+    });
+
+    it("P59-M-C (T2-01, T2-02): mergeMasterCanvasData preserves master.paragraphStyle and normalizeDocumentData cleans it immutably", () => {
+      const fullDoc = makeMinimalDoc({
+        masters: [
+          {
+            id: "m1",
+            prefix: "A",
+            name: "Master A",
+            textStyle: { color: "SpotA", colorTint: 100 },
+            paragraphStyle: {
+              listStyle: {
+                markerStyle: {
+                  color: "SpotA",
+                  colorTint: 150,
+                  colorOverprint: "bad" as unknown as boolean,
+                },
+              },
+            } as never,
+            pages: [{ id: "mp1", width: 210, height: 297, columns: 1, gap: 5, textStyle: {}, paragraphStyle: {}, children: [] }],
+          } as never,
+        ],
+      });
+      const canvasData = makeMinimalDoc({
+        pages: [{ id: "mp1", width: 210, height: 297, columns: 1, gap: 5, textStyle: {}, paragraphStyle: {}, children: [] }],
+      });
+      const merged = mergeMasterCanvasData(fullDoc, "m1", canvasData);
+      const mergedPs = (merged.masters?.[0] as { paragraphStyle?: { listStyle?: { markerStyle?: Record<string, unknown> } } } | undefined)?.paragraphStyle;
+      expect(mergedPs).toBeDefined();
+
+      const norm1 = normalizeDocumentData(merged);
+      const normMarker = (norm1.masters?.[0] as { paragraphStyle?: { listStyle?: { markerStyle?: Record<string, unknown> } } } | undefined)?.paragraphStyle?.listStyle?.markerStyle;
+      expect(normMarker?.colorTint).toBe(100);
+      expect(normMarker?.colorOverprint).toBeUndefined();
+
+      const norm2 = normalizeDocumentData(norm1);
+      expect(JSON.stringify(norm2)).toBe(JSON.stringify(norm1));
+    });
+
+    it("P59-M-D (T2-03): book-sync canonicalizes listStyle.markerStyle tint fields symmetrically across drift and sync", () => {
+      const src = makeMinimalDoc({
+        id: "src",
+        styles: [
+          {
+            name: "ListP",
+            type: "paragraph",
+            textStyle: {},
+            paragraphStyle: {
+              listStyle: {
+                markerStyle: { colorTint: 150, outlineColorTint: -0 },
+              },
+            } as never,
+          },
+        ],
+      });
+      const tgt = makeMinimalDoc({
+        id: "tgt",
+        styles: [
+          {
+            name: "ListP",
+            type: "paragraph",
+            textStyle: {},
+            paragraphStyle: {
+              listStyle: {
+                markerStyle: { colorTint: 100, outlineColorTint: 0 },
+              },
+            } as never,
+          },
+        ],
+      });
+      const book = {
+        id: "b-59d",
+        name: "b-59d",
+        styleSourceDocumentId: "src",
+        documents: [{ id: "src", name: "s", path: "s" }, { id: "tgt", name: "t", path: "t" }],
+      } as never;
+      const before = detectBookSyncDrift(book, new Map([["src", src], ["tgt", tgt]]), { paragraphStyles: true });
+      expect(before.driftedDocumentIds).toEqual([]);
+      const { document: synced } = synchronizeBookDocument(src, tgt, { paragraphStyles: true });
+      const normalized = normalizeDocumentData(synced);
+      const after = detectBookSyncDrift(book, new Map([["src", src], ["tgt", normalized]]), { paragraphStyles: true });
+      expect(after.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P59-M-E (T2-05): TableCellEngine cellBackgroundTint/cellDiagonalTint omit 100/150 and clamp negative/NaN to 0", () => {
+      const cell = new TableCellEngine();
+      cell.cellBackgroundTint = 100;
+      expect(cell.cellBackgroundTint).toBeUndefined();
+      cell.cellBackgroundTint = 150;
+      expect(cell.cellBackgroundTint).toBeUndefined();
+      cell.cellBackgroundTint = 50;
+      expect(cell.cellBackgroundTint).toBe(50);
+      cell.cellBackgroundTint = -5;
+      expect(cell.cellBackgroundTint).toBe(0);
+      cell.cellBackgroundTint = Number.NaN;
+      expect(cell.cellBackgroundTint).toBe(0);
+
+      cell.cellDiagonalTint = 100;
+      expect(cell.cellDiagonalTint).toBeUndefined();
+      cell.cellDiagonalTint = 150;
+      expect(cell.cellDiagonalTint).toBeUndefined();
+      cell.cellDiagonalTint = 35;
+      expect(cell.cellDiagonalTint).toBe(35);
+      cell.cellDiagonalTint = -5;
+      expect(cell.cellDiagonalTint).toBe(0);
+      cell.cellDiagonalTint = Number.NaN;
+      expect(cell.cellDiagonalTint).toBe(0);
+    });
+
+    it("P59-M-F (T2-06): normalizeDocumentData resolves colliding non-surviving inkManager keys deterministically", () => {
+      const nfc = "Caf\u00e9";
+      const lower = "caf\u00e9";
+      const upper = "CAF\u00c9";
+      const build = (inks: Record<string, { solidity: number }>) =>
+        normalizeDocumentData(
+          makeMinimalDoc({
+            colors: {
+              ...createDefaultSystemSwatches(),
+              [nfc]: makeSpot(nfc),
+              [lower]: makeSpot(lower),
+              [upper]: makeSpot(upper),
+            },
+            inkManager: { inks },
+          }),
+        );
+      const a = build({ [lower]: { solidity: 0.2 }, [upper]: { solidity: 0.9 } });
+      const b = build({ [upper]: { solidity: 0.9 }, [lower]: { solidity: 0.2 } });
+      expect(a.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
+      expect(b.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
     });
   });
 });

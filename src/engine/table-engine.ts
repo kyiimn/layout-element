@@ -16,7 +16,7 @@ import {
 } from "./footnote-layout";
 import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import { DEFAULT_COLOR_CMYK } from "./color-resolver";
-import { clampTintPercent } from "./tint";
+import { normalizeOptionalTint } from "./tint";
 import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
@@ -175,7 +175,7 @@ export class TableCellEngine {
 
   get cellBackgroundTint(): number | undefined { return this._cellData?.backgroundTint; }
   set cellBackgroundTint(value: number | undefined) {
-    const nextVal = value !== undefined && Number.isFinite(value) ? clampTintPercent(value) : undefined;
+    const nextVal = normalizeOptionalTint(value);
     if (this._cellData?.backgroundTint === nextVal) return;
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
     if (nextVal !== undefined) next.backgroundTint = nextVal;
@@ -216,7 +216,7 @@ export class TableCellEngine {
 
   get cellDiagonalTint(): number | undefined { return this._cellData?.diagonalTint; }
   set cellDiagonalTint(value: number | undefined) {
-    const nextVal = value !== undefined && Number.isFinite(value) ? clampTintPercent(value) : undefined;
+    const nextVal = normalizeOptionalTint(value);
     if (this._cellData?.diagonalTint === nextVal) return;
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
     if (nextVal !== undefined) next.diagonalTint = nextVal;

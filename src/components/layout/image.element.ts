@@ -221,8 +221,15 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const colorizeCss = resolveOptionalCssColor(this._colorizeColor, 100);
-    if (isVisibleColorOverprint(this._colorizeColor, this._colorizeOverprint, colorizeCss)) {
+    const colorizeCss = resolveOptionalCssColor(this._colorizeColor, this._colorizeTint);
+    if (
+      isVisibleColorOverprint(
+        this._colorizeColor,
+        this._colorizeOverprint,
+        colorizeCss,
+        this._colorizeTint,
+      )
+    ) {
       this.setAttribute("data-overprint", "true");
     } else {
       this.removeAttribute("data-overprint");
@@ -966,6 +973,7 @@ export class LayoutImageElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._colorizeTint === next) return;
     this._colorizeTint = next;
+    this._syncHostOverprintAttribute();
     this._updateEngine();
     this.render();
   }

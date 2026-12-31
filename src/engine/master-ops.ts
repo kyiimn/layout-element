@@ -1600,15 +1600,17 @@ export const mergeMasterCanvasData = (
   });
   const nextMasters = (fullDoc.masters ?? []).map((m) => {
     if (m.id !== masterId) return m;
+    const masterParagraphStyle = (m as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
     return {
       id: m.id,
       prefix: m.prefix,
       name: m.name,
       ...(m.basedOnMasterId !== undefined && { basedOnMasterId: m.basedOnMasterId }),
       ...(m.textStyle !== undefined ? { textStyle: m.textStyle } : {}),
+      ...(masterParagraphStyle !== undefined ? { paragraphStyle: masterParagraphStyle } : {}),
       pages: cleanedSlots,
       ...(canvasData.lockups && canvasData.lockups.length > 0 && { lockups: canvasData.lockups }),
-    };
+    } as MasterPageData;
   });
   const {
     styles: _prevStyles,

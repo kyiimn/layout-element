@@ -247,18 +247,21 @@ const TINT_STYLE_KEYS = [
   "breaklineColorTint",
 ] as const;
 
-const canonicalizeSyncStyle = <T extends NamedStyleDefinition>(style: T): T => {
-  const cloned = clone(style);
-  const ts = cloned.textStyle;
-  if (ts && typeof ts === "object") {
-    const rec = ts as Record<string, unknown>;
-    for (const k of TINT_STYLE_KEYS) {
-      if (rec[k] !== undefined) {
-        const clamped = clampTintPercent(rec[k] as number);
-        rec[k] = Object.is(clamped, -0) ? 0 : clamped;
-      }
+const canonicalizeTintFields = (target: unknown): void => {
+  if (!target || typeof target !== "object") return;
+  const rec = target as Record<string, unknown>;
+  for (const k of TINT_STYLE_KEYS) {
+    if (rec[k] !== undefined) {
+      const clamped = clampTintPercent(rec[k] as number);
+      rec[k] = Object.is(clamped, -0) ? 0 : clamped;
     }
   }
+};
+
+const canonicalizeSyncStyle = <T extends NamedStyleDefinition>(style: T): T => {
+  const cloned = clone(style);
+  canonicalizeTintFields(cloned.textStyle);
+  canonicalizeTintFields(cloned.paragraphStyle?.listStyle?.markerStyle);
   return cloned;
 };
 

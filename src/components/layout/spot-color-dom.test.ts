@@ -1744,4 +1744,89 @@ describe("spot color DOM component regressions", () => {
     });
     expect(host.querySelector("[data-footnote-area='rule-0']")).toBeNull();
   });
+
+  it("P59-M-G (T3-02, T3-04, T3-06): image colorizeTint=0 clears overprint, implicit [Black] outline stays visible, transparent footnote outline omitted", async () => {
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      CyanProc: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
+      NoneTint: { kind: "tint", parentName: "[None]", tint: 50 },
+    });
+    // T3-02: image.element.ts colorizeTint setter syncs host data-overprint
+    const docEl = await mountDocument();
+    const img = docEl.querySelector("#image-dom") as LayoutImageElement | null;
+    if (img) {
+      img.colorizeColor = "CyanProc";
+      img.colorizeOverprint = true;
+      img.colorizeTint = 50;
+      expect(img.getAttribute("data-overprint")).toBe("true");
+      img.colorizeTint = 0;
+      expect(img.hasAttribute("data-overprint")).toBe(false);
+      img.colorizeTint = 50;
+      expect(img.getAttribute("data-overprint")).toBe("true");
+    }
+    docEl.remove();
+
+    // T3-04: implicit [Black] outline in optimistic inline overrides
+    const span = document.createElement("span");
+    const fakeController = {
+      _textFrame: {
+        model: {
+          fontSize: 10,
+          effectiveTextStyle: { fontSize: 10, outline: 0.05, color: "" },
+          declaredTextStyle: { fontSize: 10, outline: 0.05, color: "" },
+          inheritStyle: {},
+        },
+      },
+    };
+    (TextEditController.prototype as unknown as {
+      _applyOptimisticInlineOverrides: (
+        this: typeof fakeController,
+        span: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        model: typeof fakeController._textFrame.model,
+      ) => void;
+    })._applyOptimisticInlineOverrides.call(fakeController, span, { outline: 0.05 }, fakeController._textFrame.model);
+    expect(span.style.webkitTextStroke).toContain(ColorRegistry.getInstance().getCSSColor("[Black]"));
+
+    // T3-06: transparent (Tint([None])) footnote outline omits webkitTextStroke and data-overprint
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      NoneTint: { kind: "tint", parentName: "[None]", tint: 50 },
+    });
+    const fnHost = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host: fnHost,
+      datasetAttr: "footnoteArea",
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: null,
+          blocks: [
+            {
+              footnoteId: "fn-t306",
+              yMm: 0,
+              heightMm: 10,
+              decos: [],
+              glyphs: [
+                {
+                  char: "A",
+                  xMm: 0,
+                  yMm: 0,
+                  widthMm: 5,
+                  fontSizeMm: 10,
+                  lineMaxFontSizeMm: 10,
+                  inlineStyle: { outline: 0.1, outlineColor: "NoneTint", outlineColorOverprint: true },
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      fnEffText: { fontSize: 10 },
+    });
+    const fnSpan = fnHost.querySelector<HTMLSpanElement>("span");
+    expect(fnSpan?.style.webkitTextStroke ?? "").toBe("");
+    expect(fnSpan?.hasAttribute("data-overprint")).toBe(false);
+  });
 });

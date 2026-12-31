@@ -762,9 +762,9 @@ export class LayoutFrameElement extends HTMLElement {
       : 'transparent';
     const hasActiveHostOverprint =
       this._shape === 'line'
-        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp))
-        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss))
-          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp));
+        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))
+        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss, this._backgroundTint))
+          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp, this._borderTint));
     if (hasActiveHostOverprint) {
       this.setAttribute('data-overprint', 'true');
     } else {
@@ -1131,7 +1131,7 @@ export class LayoutFrameElement extends HTMLElement {
         (bgCss ?? 'transparent') +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
-      if (isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss)) {
+      if (isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint)) {
         bg.setAttribute('data-overprint', 'true');
       }
       svg.appendChild(bg);
@@ -1154,7 +1154,7 @@ export class LayoutFrameElement extends HTMLElement {
         } else if (style === 'dotted') {
           stroke.setAttribute('stroke-dasharray', `${tpx} ${tpx}`);
         }
-        if (isVisibleColorOverprint(this.borderColor, this._borderOverprint)) {
+        if (isVisibleColorOverprint(this.borderColor, this._borderOverprint, borderCss, this._borderTint)) {
           stroke.setAttribute('data-overprint', 'true');
         }
         svg.appendChild(stroke);
@@ -1249,7 +1249,7 @@ export class LayoutFrameElement extends HTMLElement {
     const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
 
     const lineVisible = resolved.strokeWidth > 0 && resolved.strokeColor.trim() !== SYSTEM_SWATCH_NONE && cssColor !== 'transparent';
-    const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor);
+    const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor, resolved.strokeTint);
 
     // 3. 선 본체 스트로크
     if (seg !== null && lineVisible) {
@@ -1469,8 +1469,9 @@ export class LayoutFrameElement extends HTMLElement {
         return;
       }
 
+      const resolvedDirBorderCss = resolveOptionalCssColor(this.borderColor, this._borderTint);
       for (const { dir, width, outerStyle, innerStyle } of directions) {
-        const dirOverprint = this._hasVisibleBorderColor() && width > 0 && isVisibleColorOverprint(this.borderColor, this._borderOverprint);
+        const dirOverprint = this._hasVisibleBorderColor() && width > 0 && isVisibleColorOverprint(this.borderColor, this._borderOverprint, resolvedDirBorderCss, this._borderTint);
         if (this._borderEls[dir] && this._borderEls[dir]!.isConnected) {
           const border = this._borderEls[dir]!;
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
@@ -1643,7 +1644,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
       borderLeftWidth: `${Math.ceil(this.borderLeftWidth * ppm)}px`,
     };
-    const roundedBorderOverprint = isVisibleColorOverprint(this.borderColor, this._borderOverprint);
+    const roundedBorderOverprint = isVisibleColorOverprint(this.borderColor, this._borderOverprint, overlayStyle.borderColor, this._borderTint);
 
     if (this._roundedBorderEl && this._roundedBorderEl.isConnected) {
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(

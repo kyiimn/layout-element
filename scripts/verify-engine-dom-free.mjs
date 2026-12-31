@@ -103,34 +103,103 @@ function collectTs(dir, out = []) {
   return out;
 }
 
-/** 주석(`//`, `/* *\/`)과 문자열 리터럴을 공백으로 치환한 코드를 반환한다. */
-function stripCommentsAndStrings(src) {
+const RAW_TOKENS = [
+  /\b(?:globalThis|self)\s*(?:\?\.\s*)?\[\s*['"`](?:window|document|navigator|location|screen|localStorage|sessionStorage)['"`]\s*\]/,
+];
+
+/** 주석(`//`, `/* *\/`)만 공백으로 치환한 코드를 반환한다 (대괄호 DOM 전역 접근 검사 전용). */
+function stripCommentsOnly(src) {
   const out = [];
   let i = 0;
   const n = src.length;
   let inBlock = false;
   while (i < n) {
     if (inBlock) {
-      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' '); out.push(' '); }
-      else { out.push('\n'.includes(src[i]) ? src[i] : ' '); i++; }
+      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' ', ' '); }
+      else { out.push(src[i] === '\n' ? '\n' : ' '); i++; }
       continue;
     }
-    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' '); out.push(' '); continue; }
+    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' ', ' '); continue; }
     if (src[i] === '/' && src[i + 1] === '/') {
       while (i < n && src[i] !== '\n') { out.push(' '); i++; }
       continue;
     }
-    if (src[i] === '"' || src[i] === "'" || src[i] === '`') {
+    out.push(src[i]);
+    i++;
+  }
+  return out.join('');
+}
+
+/** 주석(`//`, `/* *\/`)과 문자열 리터럴을 공백으로 치환한 코드를 반환한다 (템플릿 `${...}` 보간 코드는 보존). */
+function stripCommentsAndStrings(src) {
+  const out = [];
+  let i = 0;
+  const n = src.length;
+  let inBlock = false;
+  // Stack of brace depths for active template literal `${ ... }` interpolations.
+  const templateBraceStack = [];
+  const consumeTemplateLiteral = () => {
+    out.push(' ');
+    i++;
+    while (i < n) {
+      if (src[i] === '\\') { out.push(' ', ' '); i += 2; continue; }
+      if (src[i] === '`') { out.push(' '); i++; return; }
+      if (src[i] === '$' && src[i + 1] === '{') {
+        out.push(' ', ' ');
+        i += 2;
+        templateBraceStack.push(0);
+        return;
+      }
+      out.push(src[i] === '\n' ? '\n' : ' ');
+      i++;
+    }
+  };
+  while (i < n) {
+    if (inBlock) {
+      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' ', ' '); }
+      else { out.push('\n'.includes(src[i]) ? src[i] : ' '); i++; }
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' ', ' '); continue; }
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') { out.push(' '); i++; }
+      continue;
+    }
+    if (src[i] === '"' || src[i] === "'") {
       const q = src[i];
       out.push(' ');
       i++;
       while (i < n) {
-        if (src[i] === '\\') { out.push(' '); out.push(' '); i += 2; continue; }
+        if (src[i] === '\\') { out.push(' ', ' '); i += 2; continue; }
         if (src[i] === q) { out.push(' '); i++; break; }
         out.push(src[i] === '\n' ? '\n' : ' ');
         i++;
       }
       continue;
+    }
+    if (src[i] === '`') {
+      consumeTemplateLiteral();
+      continue;
+    }
+    if (templateBraceStack.length > 0) {
+      if (src[i] === '{') {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        out.push('{');
+        i++;
+        continue;
+      }
+      if (src[i] === '}') {
+        const depth = templateBraceStack[templateBraceStack.length - 1];
+        if (depth === 0) {
+          templateBraceStack.pop();
+          consumeTemplateLiteral();
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
+        out.push('}');
+        i++;
+        continue;
+      }
     }
     out.push(src[i]);
     i++;
@@ -144,15 +213,29 @@ let violations = 0;
 for (const file of files) {
   const src = readFileSync(file, 'utf8');
   const stripped = stripCommentsAndStrings(src);
+  const rawNoComments = stripCommentsOnly(src);
   const lines = stripped.split('\n');
+  const rawLines = rawNoComments.split('\n');
   for (let lineNo = 0; lineNo < lines.length; lineNo++) {
     const line = lines[lineNo];
+    let matched = false;
     for (const token of TOKENS) {
       if (token.test(line)) {
         violations++;
         const rel = file.replace(ROOT + '/', 'src/engine/');
         console.error(`  ✗ ${rel}:${lineNo + 1} — ${token.source}  →  ${line.trim()}`);
+        matched = true;
         break; // 라인당 한 번만 보고
+      }
+    }
+    if (matched) continue;
+    const rawLine = rawLines[lineNo] ?? '';
+    for (const token of RAW_TOKENS) {
+      if (token.test(rawLine)) {
+        violations++;
+        const rel = file.replace(ROOT + '/', 'src/engine/');
+        console.error(`  ✗ ${rel}:${lineNo + 1} — ${token.source}  →  ${rawLine.trim()}`);
+        break;
       }
     }
   }

@@ -26,17 +26,23 @@ const normalizeLookupColorName = (raw: string): string => {
  * (`Tint([Paper])`, 커스텀 `systemRole: 'paper' | 'none'`, `BrokenMixed` 등)는
  * 인쇄 스펙(`getPrintColorSpec`)에서 오버프린트가 제거되므로 DOM `data-overprint`도 차단한다.
  */
-const isNonOverprintableSwatch = (lookupName: string): boolean => {
+const isNonOverprintableSwatch = (lookupName: string, tint?: number): boolean => {
   if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
     return true;
   }
-  if (lookupName === "" || lookupName === "default") {
+  if (lookupName === "default") {
     return false;
   }
+  const effectiveLookup = lookupName === "" ? SYSTEM_SWATCH_BLACK : lookupName;
   try {
-    const spec = ColorRegistry.getInstance().getPrintColorSpec(lookupName);
+    const spec = ColorRegistry.getInstance().getPrintColorSpec(
+      effectiveLookup,
+      tint !== undefined ? { tint } : undefined,
+    );
     if (spec.kind === "none" || spec.kind === "paper") return true;
-    // WU-P58-05 (A-05): CMYK (0,0,0,0) 프로세스 흰색 스와치도 인쇄 스펙과 대칭되게 DOM data-overprint 차단
+    // WU-P58-05 (A-05) + WU-P59-02 (T1-01/T3-01):
+    // CMYK (0,0,0,0) 프로세스 흰색 또는 tint 0%(NaN 포함)로 무잉크화된 프로세스/[Black]은
+    // _resolveProcessSpec SSOT와 동일하게 DOM data-overprint를 차단한다.
     if (
       spec.kind === "process" &&
       spec.cmyk.c === 0 &&
@@ -48,7 +54,10 @@ const isNonOverprintableSwatch = (lookupName: string): boolean => {
     }
     return false;
   } catch {
-    // ColorRegistry 미초기화 환경에서는 리터럴/CSS transparent 가드로 안전 폴백
+    // ColorRegistry 미초기화 환경: 암묵/명시 [Black]의 tint 0%는 프로세스 무잉크로 안전 차단
+    if (effectiveLookup === SYSTEM_SWATCH_BLACK && tint !== undefined && clampTintPercent(tint) === 0) {
+      return true;
+    }
     return false;
   }
 };
@@ -60,11 +69,12 @@ export const isVisibleColorOverprint = (
   colorName: string | undefined,
   overprint: boolean | undefined,
   resolvedCssColor?: string,
+  tint?: number,
 ): boolean => {
   if (overprint !== true || typeof colorName !== "string") return false;
   const lookup = normalizeLookupColorName(colorName);
   if (lookup === "" || resolvedCssColor === "transparent") return false;
-  if (isNonOverprintableSwatch(lookup)) return false;
+  if (isNonOverprintableSwatch(lookup, tint)) return false;
   return true;
 };
 
@@ -75,10 +85,11 @@ export const isTextFillOverprintActive = (
   colorName: string | undefined,
   overprint: boolean | undefined,
   resolvedCssColor?: string,
+  tint?: number,
 ): boolean => {
   if (overprint !== true || resolvedCssColor === "transparent") return false;
   const lookup = typeof colorName === "string" ? normalizeLookupColorName(colorName) : "";
-  if (lookup !== "" && isNonOverprintableSwatch(lookup)) return false;
+  if (isNonOverprintableSwatch(lookup, tint)) return false;
   return true;
 };
 

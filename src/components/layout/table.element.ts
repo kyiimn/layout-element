@@ -623,7 +623,7 @@ export class LayoutTableElement extends HTMLElement {
       const resolvedSegColor = trimmedSegColor !== '' ? trimmedSegColor : SYSTEM_SWATCH_BLACK;
       const cssColor = resolveOptionalCssColor(resolvedSegColor, seg.tint);
       if (!cssColor || cssColor === 'transparent') continue;
-      const segOverprintActive = isVisibleColorOverprint(resolvedSegColor, seg.overprint, cssColor);
+      const segOverprintActive = isVisibleColorOverprint(resolvedSegColor, seg.overprint, cssColor, seg.tint);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
       const dasharray = strokeDasharrayForBorderStyle(seg.style, widthPx);

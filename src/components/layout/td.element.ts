@@ -693,11 +693,11 @@ export class LayoutTableCellElement extends HTMLElement {
       ? (resolveOptionalCssColor(trimmedDiag, this._diagonalTint) ?? 'transparent')
       : 'transparent';
     const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;
-    const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss);
+    const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint);
     const diagActive =
       Boolean(this._diagonals?.length) &&
       hasDiagWidth &&
-      isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss);
+      isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss, this._diagonalTint);
     if (bgActive || diagActive) {
       this.setAttribute('data-overprint', 'true');
     } else {
@@ -727,7 +727,7 @@ export class LayoutTableCellElement extends HTMLElement {
     for (const dir of this._diagonals) {
       const div = document.createElement('div');
       div.classList.add('diagonal');
-      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, cssColor)) div.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, cssColor, this._diagonalTint)) div.setAttribute('data-overprint', 'true');
       div.style.position = 'absolute';
       div.style.pointerEvents = 'none';
       div.style.zIndex = String(Z_INDEX_TABLE_DIAGONAL);

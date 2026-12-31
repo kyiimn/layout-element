@@ -462,7 +462,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss)) this.setAttribute('data-overprint', 'true');
+    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss, colorTint)) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();
@@ -508,7 +508,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
       if (cssColor === 'transparent') continue;
       const line = document.createElement('div');
-      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor)) line.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor, resolvedTint)) line.setAttribute('data-overprint', 'true');
       Object.assign(line.style, {
         position: 'absolute',
         left: `${seg.x}mm`,

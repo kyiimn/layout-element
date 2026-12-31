@@ -1093,6 +1093,8 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
       // WU-P58-02 (B-03): stripDefaultTint는 최상위 루트 DocumentData.textStyle 전용 (WU-SC02-P02).
       // master.textStyle은 문서 루트 아래 레이어이므로 명시적 tint: 100 오버라이드를 보존한다.
       const cleanedMasterTextStyle = cleanStyleColorDefaults(master.textStyle);
+      const rawMasterParagraphStyle = (master as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
+      const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
       const nextPages = Array.isArray(master.pages)
         ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
         : master.pages;
@@ -1101,15 +1103,19 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
         Array.isArray(master.pages) &&
         nextPages.some((p, i) => p !== master.pages[i]);
       const textStyleChanged = cleanedMasterTextStyle !== master.textStyle;
-      if (!pagesChanged && !textStyleChanged) return master;
+      const paragraphStyleChanged = cleanedMasterParagraphStyle !== rawMasterParagraphStyle;
+      if (!pagesChanged && !textStyleChanged && !paragraphStyleChanged) return master;
       changed = true;
       return {
         ...master,
         ...(textStyleChanged && cleanedMasterTextStyle !== undefined
           ? { textStyle: cleanedMasterTextStyle }
           : {}),
+        ...(paragraphStyleChanged && cleanedMasterParagraphStyle !== undefined
+          ? { paragraphStyle: cleanedMasterParagraphStyle }
+          : {}),
         ...(pagesChanged ? { pages: nextPages } : {}),
-      };
+      } as MasterPageData;
     });
     if (changed) base.masters = nextMasters;
   }
@@ -1467,13 +1473,23 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     }
     if (isPlainObjectRecord(raw.inkManager) && isPlainObjectRecord(raw.inkManager.inks)) {
       const remappedInks: Record<string, unknown> = {};
+      const nonSurviving: Array<[string, string, unknown]> = [];
       for (const [inkKey, inkVal] of Object.entries(raw.inkManager.inks)) {
         const mappedKey = remapName(inkKey);
         const mappedVal =
           isPlainObjectRecord(inkVal) && typeof inkVal.aliasTo === "string"
             ? { ...inkVal, aliasTo: remapName(inkVal.aliasTo) }
             : inkVal;
-        if (mappedKey === inkKey || !Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
+        if (mappedKey === inkKey) {
+          remappedInks[mappedKey] = mappedVal;
+        } else {
+          nonSurviving.push([inkKey, mappedKey, mappedVal]);
+        }
+      }
+      // WU-P59-09B (T2-06): color-references.ts와 동일한 결정론적 코드포인트 정렬로 충돌 해소
+      nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      for (const [, mappedKey, mappedVal] of nonSurviving) {
+        if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
           remappedInks[mappedKey] = mappedVal;
         }
       }
