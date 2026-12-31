@@ -1,6 +1,6 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
-import { ColorRegistry, FontLoader } from "@/resource";
+import { FontLoader } from "@/resource";
 import {
   buildFootnoteGlyphAreas,
   type FootnoteBandRoute,
@@ -16,7 +16,7 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -394,7 +394,6 @@ export class LayoutTextFrameElement extends HTMLElement {
     const fontSize = this.textStyle.fontSize ?? foldedInherit.fontSize;
     const paddingTop = foldedInherit.paddingTop || 0;
 
-    const colorRegistry = ColorRegistry.getInstance();
     const fontLoader = FontLoader.getInstance();
 
     const hp = this._paragraphStyle?.hangingPunctuation ?? foldedInherit.hangingPunctuation;
@@ -430,6 +429,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         this._shadowRoot.appendChild(document.createElement('slot'));
       }
     }
+    const hostColorCss = resolveOptionalCssColor(color, colorTint);
     // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
     // 전용 — 히트는 shadow root의 레이어가 단일 소유한다 (레이어는 상시 활성).
     const sheet = styleEl?.sheet;
@@ -441,12 +441,11 @@ export class LayoutTextFrameElement extends HTMLElement {
         sheet.insertRule('::slotted(x-layout-column) { pointer-events: none; }', 1);
       }
       const hostRule = sheet.cssRules[0] as CSSStyleRule;
-      const resolvedTextCss = color ? colorRegistry.getCSSColor(color, colorTint) : '';
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
         hostRule.style,
         {
           // color ''(상속)이면 color를 설정하지 않는다 — 부모의 color가 상속된다.
-          color: resolvedTextCss,
+          color: hostColorCss ?? '',
           fontFamily: fontFamily !== undefined ? fontLoader.getFontFamily(fontFamily) : '',
           fontStyle,
           fontWeight: fontWeight ? String(fontWeight) : '',
@@ -463,7 +462,6 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    const hostColorCss = color ? colorRegistry.getCSSColor(color, colorTint) : undefined;
     if (isTextFillOverprintActive(color, colorOverprint, hostColorCss)) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
@@ -478,7 +476,6 @@ export class LayoutTextFrameElement extends HTMLElement {
       return;
     }
 
-    const colorRegistry = ColorRegistry.getInstance();
     const container = existing instanceof HTMLElement ? existing : document.createElement('div');
     if (!existing) {
       container.setAttribute('data-column-rules', '');
@@ -495,21 +492,22 @@ export class LayoutTextFrameElement extends HTMLElement {
     const effColor = typeof effText?.color === 'string' ? effText.color.trim() : '';
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
-      if (seg.color.trim() === SYSTEM_SWATCH_NONE) continue;
+      const trimmedSegColor = seg.color.trim();
+      if (trimmedSegColor === SYSTEM_SWATCH_NONE) continue;
       let resolvedRuleColor: string;
       let resolvedTint = seg.tint;
       let resolvedOverprint = seg.overprint;
-      if (seg.color.trim() !== '') {
-        resolvedRuleColor = seg.color.trim();
+      if (trimmedSegColor !== '') {
+        resolvedRuleColor = trimmedSegColor;
       } else if (effColor !== '') {
         resolvedRuleColor = effColor;
-        resolvedTint = effText?.colorTint;
-        resolvedOverprint = effText?.colorOverprint;
+        resolvedTint = seg.tint ?? effText?.colorTint;
+        resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
       } else {
         resolvedRuleColor = SYSTEM_SWATCH_BLACK;
       }
       if (resolvedRuleColor === SYSTEM_SWATCH_NONE) continue;
-      const cssColor = colorRegistry.getCSSColor(resolvedRuleColor, resolvedTint);
+      const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
       if (cssColor === 'transparent') continue;
       const line = document.createElement('div');
       if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor)) line.setAttribute('data-overprint', 'true');

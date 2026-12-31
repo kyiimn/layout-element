@@ -22,6 +22,7 @@ import {
   isReservedSpotColorantName,
   isSystemSwatchName,
   isValidIdentifierString,
+  isValidInkManagerKey as colorResolverIsValidInkManagerKey,
   isValidMixedInkSpotComponent,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
@@ -65,7 +66,7 @@ import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -1680,6 +1681,286 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const norm = normalizeDocumentData(doc);
       expect(Object.prototype.hasOwnProperty.call(norm.colors!, nfc)).toBe(true);
       expect(Object.prototype.hasOwnProperty.call(norm.colors!, nfd)).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Patch 55.1 (WU-P55.1-07): Public Contract Matrix A–E
+  // ---------------------------------------------------------------------------
+  describe("Patch 55.1 — Public Contract Matrix (Matrix A–E)", () => {
+    it("P55.1-M-A (R55-06): isValidInkManagerKey SSOT reference equality and 128B key guard", () => {
+      expect(colorResolverIsValidInkManagerKey).toBe(isValidInkManagerKey);
+      const longKey = "A".repeat(128);
+      expect(isValidInkManagerKey(longKey)).toBe(false);
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+      });
+      const spec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            [longKey]: { convertToProcess: true },
+            SpotA: { aliasTo: "SpotB" },
+          },
+        },
+      });
+      expect(spec.kind).toBe("spot");
+      if (spec.kind === "spot") expect(spec.spotName).toBe("SpotB");
+    });
+
+    it("P55.1-M-B (P1A-05, R55-05, R55-06): alias cycles, multi-hop convertToProcess, Lab, solidity, stale solidity removal, single rounding", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 127, m: 0, y: 0, k: 0 },
+          spotName: "SpotA",
+          solidity: 0.2,
+        },
+        SpotB: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 127, m: 0, y: 0, k: 0 },
+          spotName: "SpotB",
+        },
+        SpotLab: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "lab",
+          lab: { l: 50, a: 40, b: 30 },
+          spotName: "SpotLab",
+        },
+        MixZeroThenPos: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotA", type: "spot", tint: 0 },
+            { name: "SpotB", type: "spot", tint: 80 },
+          ],
+        },
+        MixTwoSpots: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotA", type: "spot", tint: 50 },
+            { name: "SpotB", type: "spot", tint: 50 },
+          ],
+        },
+      });
+
+      // Cycle A <-> B terminates safely
+      const cycleSpec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "SpotB" },
+            SpotB: { aliasTo: "SpotA" },
+          },
+        },
+      });
+      expect(cycleSpec.kind).toBe("spot");
+
+      // Multi-hop A -> B(convertToProcess) -> C propagates convertToProcess
+      const chainSpec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "SpotB" },
+            SpotB: { convertToProcess: true, aliasTo: "SpotC" },
+          },
+        },
+      });
+      expect(chainSpec.kind).toBe("process");
+
+      // aliasTo -> Cyan process plate
+      const plateSpec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        tint: 50,
+        inkManager: { inks: { SpotA: { aliasTo: "Cyan" } } },
+      });
+      expect(plateSpec.kind).toBe("process");
+      if (plateSpec.kind === "process") {
+        expect(plateSpec.cmyk.c).toBe(128);
+        expect(plateSpec.cmyk.k).toBe(0);
+      }
+
+      // solidity override & overprint preservation
+      const solSpec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        overprint: true,
+        inkManager: { inks: { SpotA: { solidity: 0.75 } } },
+      });
+      expect(solSpec.kind).toBe("spot");
+      if (solSpec.kind === "spot") {
+        expect(solSpec.solidity).toBe(0.75);
+        expect(solSpec.overprint).toBe(true);
+        expect(solSpec.overprintMode).toBe(1);
+      }
+
+      // Lab alternate with allSpotsToProcess
+      const labSpec = resolver.getPrintColorSpec("SpotLab", {
+        applyInkManagerOverrides: true,
+        inkManager: { allSpotsToProcess: true },
+      });
+      expect(labSpec.kind).toBe("process");
+
+      // R55-05: prevTint === 0 && incoming.tint > 0 with incoming.solidity === undefined deletes stale solidity
+      const mergedSpot = resolver.getPrintColorSpec("MixZeroThenPos", {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { SpotB: { aliasTo: "SpotA" } } },
+      });
+      expect(mergedSpot.kind).toBe("devicen");
+      if (mergedSpot.kind === "devicen") {
+        expect(mergedSpot.colorants.length).toBe(1);
+        expect(mergedSpot.colorants[0]?.tint).toBe(80);
+        expect("solidity" in mergedSpot.colorants[0]!).toBe(false);
+        expect(mergedSpot.colorants[0]?.solidity).toBeUndefined();
+      }
+
+      // R55-06: single-rounding CMYK alternate folding in devicen
+      // SpotA 50% (127 * 0.5 / 255) + SpotB 50% (127 * 0.5 / 255) subtractive = ~43.6% -> round(111.17) = 111
+      const folded = resolver.getPrintColorSpec("MixTwoSpots", {
+        applyInkManagerOverrides: true,
+        inkManager: { allSpotsToProcess: true },
+      });
+      expect(folded.kind).toBe("process");
+      if (folded.kind === "process") {
+        const p = (127 / 255) * 0.5;
+        const expected = Math.round((1 - (1 - p) * (1 - p)) * 255);
+        expect(folded.cmyk.c).toBe(expected);
+      }
+    });
+
+    it("P55.1-M-C (R55-07): resolveCssColorName handles non-string/whitespace and resolveOptionalCssColor returns undefined on blank", () => {
+      expect(resolveCssColorName(undefined as unknown as string)).toBe("#000000");
+      expect(resolveCssColorName(null as unknown as string)).toBe("#000000");
+      expect(resolveCssColorName("   ")).toBe("#000000");
+      expect(resolveOptionalCssColor(undefined)).toBeUndefined();
+      expect(resolveOptionalCssColor("")).toBeUndefined();
+      expect(resolveOptionalCssColor("   ")).toBeUndefined();
+    });
+
+    it("P55.1-M-D (P1C-01, P2B-03, P2B-05): normalizeDocumentData cleans TextFrame.paragraphStyle & rename deletes empty inkManager", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          SpotB: makeSpot("SpotB"),
+        },
+        inkManager: { inks: { "Bad/Key": { solidity: 0.5 } } },
+        pages: [
+          {
+            id: "p1",
+            width: 210,
+            height: 297,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: {},
+            textStyle: {},
+            children: [
+              {
+                id: "f1",
+                type: "frame",
+                children: {
+                  id: "tf1",
+                  type: "text-frame",
+                  paragraphStyle: {
+                    listStyle: {
+                      type: "disc",
+                      markerStyle: { color: "SpotA", colorTint: -0, colorOverprint: "yes" },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      } as unknown as Partial<DocumentData>);
+      const norm = normalizeDocumentData(doc);
+      const tfPara = (norm.pages?.[0]?.children?.[0] as {
+        children?: { paragraphStyle?: { listStyle?: { markerStyle?: Record<string, unknown> } } };
+      })?.children?.paragraphStyle;
+      expect(Object.is(tfPara?.listStyle?.markerStyle?.colorTint, -0)).toBe(false);
+      expect(tfPara?.listStyle?.markerStyle?.colorOverprint).toBeUndefined();
+
+      expect(() => renameColorInDocumentData(doc, "SpotA", "a/b")).toThrow(/Invalid spot target swatch name/);
+      const renamedClean = renameColorInDocumentData(doc, "SpotA", "SpotC");
+      expect(renamedClean.inkManager).toBeUndefined();
+    });
+
+    it("P55.1-M-E (P2B-01, P2B-02, R55-03): demotedSpotKeys removes own key and aliasTo symmetrically across drift and sync", () => {
+      const src = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: {
+            kind: "base",
+            colorType: "process",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 100, y: 0, k: 0 },
+          },
+          SpotB: makeSpot("SpotB"),
+        },
+        inkManager: undefined,
+      });
+      const tgt = makeMinimalDoc({
+        id: "tgt",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          SpotA: makeSpot("SpotA"),
+          SpotB: makeSpot("SpotB"),
+        },
+        inkManager: {
+          inks: {
+            SpotA: { solidity: 0.4 },
+            SpotB: { aliasTo: "SpotA" },
+          },
+        },
+      });
+      const book = {
+        id: "book-1",
+        name: "Book 1",
+        styleSourceDocumentId: "src",
+        documents: [
+          { id: "src", title: "src", sourceRef: "src.json" },
+          { id: "tgt", title: "tgt", sourceRef: "tgt.json" },
+        ],
+      };
+      const drift = detectBookSyncDrift(book, new Map([["src", src], ["tgt", tgt]]), { colors: true });
+      const { document: synced } = synchronizeBookDocument(src, tgt, { colors: true });
+      expect(drift.documents[0]?.items.some((e) => e.category === "colors" && e.key === "inkManager" && e.kind === "updated")).toBe(true);
+      expect(synced.inkManager?.inks?.SpotA).toBeUndefined();
+      expect(synced.inkManager?.inks?.SpotB?.aliasTo).toBeUndefined();
+      expect(synced.inkManager).toBeUndefined();
+
+      // Empty / invalid-only inkManager drift <-> sync parity (source.inkManager = {})
+      const tgtInvalid = makeMinimalDoc({
+        id: "tgt-inv",
+        colors: { ...createDefaultSystemSwatches() },
+        inkManager: { inks: { "Bad/Slash": { solidity: 0.5 } } },
+      });
+      const srcEmpty = makeMinimalDoc({
+        id: "src-e",
+        colors: { ...createDefaultSystemSwatches() },
+        inkManager: {},
+      });
+      const bookInv = {
+        id: "book-2",
+        name: "Book 2",
+        styleSourceDocumentId: "src-e",
+        documents: [
+          { id: "src-e", title: "src-e", sourceRef: "src-e.json" },
+          { id: "tgt-inv", title: "tgt-inv", sourceRef: "tgt-inv.json" },
+        ],
+      };
+      const driftInv = detectBookSyncDrift(bookInv, new Map([["src-e", srcEmpty], ["tgt-inv", tgtInvalid]]), { colors: true });
+      const { document: syncedInv } = synchronizeBookDocument(srcEmpty, tgtInvalid, { colors: true });
+      expect(driftInv.documents[0]?.items.some((e) => e.key === "inkManager")).toBe(true);
+      expect(syncedInv.inkManager).toBeUndefined();
     });
   });
 });

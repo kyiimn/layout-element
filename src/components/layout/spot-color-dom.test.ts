@@ -1213,4 +1213,101 @@ describe("spot color DOM component regressions", () => {
     );
     expect(span.hasAttribute("data-overprint")).toBe(false);
   });
+
+  it("P55.1-M-F (R55-01): _renderColumnRules preserves explicit seg.overprint/seg.tint when inheriting text color", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      "[Black]": { kind: "base", colorType: "process", colorModel: "cmyk", systemRole: "black", cmyk: { c: 0, m: 0, y: 0, k: 255 } },
+      C100: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const tf = docEl.querySelector("#tf-dom") as unknown as {
+      _model: {
+        computeColumnRuleSegments: () => Array<Record<string, unknown>>;
+      };
+      _renderColumnRules: () => void;
+      _shadowRoot: ShadowRoot;
+    };
+    const origSegs = tf._model.computeColumnRuleSegments;
+    const origEffDesc = Object.getOwnPropertyDescriptor(tf._model, "effectiveTextStyle");
+    try {
+      Object.defineProperty(tf._model, "effectiveTextStyle", {
+        configurable: true,
+        get: () => ({ color: "C100", colorTint: 40, colorOverprint: undefined }),
+      });
+      tf._model.computeColumnRuleSegments = () => [
+        { x: 10, y1: 0, y2: 10, width: 1, style: "solid", color: "", tint: undefined, overprint: true },
+      ];
+      tf._renderColumnRules();
+      let lines = Array.from(tf._shadowRoot.querySelectorAll("[data-column-rules] > div"));
+      expect(lines.length).toBe(1);
+      expect(lines[0]?.getAttribute("data-overprint")).toBe("true");
+
+      Object.defineProperty(tf._model, "effectiveTextStyle", {
+        configurable: true,
+        get: () => ({ color: "BrokenMixed", colorTint: 100, colorOverprint: true }),
+      });
+      tf._renderColumnRules();
+      lines = Array.from(tf._shadowRoot.querySelectorAll("[data-column-rules] > div"));
+      expect(lines.length).toBe(0);
+    } finally {
+      tf._model.computeColumnRuleSegments = origSegs;
+      if (origEffDesc) Object.defineProperty(tf._model, "effectiveTextStyle", origEffDesc);
+      else delete (tf._model as Record<string, unknown>).effectiveTextStyle;
+      docEl.remove();
+    }
+  });
+
+  it("P55.1-M-G (R55-02, R55-04): image colorizeColor/refreshStyleResources safe before layout; IME overlay suppresses data-overprint on BrokenMixed parent", async () => {
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    expect(() => {
+      img.colorizeOverprint = true;
+      img.colorizeColor = "SpotA";
+      img.refreshStyleResources();
+    }).not.toThrow();
+    expect(img.getAttribute("data-overprint")).toBe("true");
+    img.colorizeColor = "[None]";
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+
+    // R55-04: _renderCompositionOverlay with rect.color === '' and BrokenMixed parent
+    const overlayHost = document.createElement("div");
+    const fakeController = Object.create(TextEditController.prototype) as {
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _getMapperPpm: () => number;
+      _textFrame: {
+        engine: {
+          data: { parentAbsRect: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: () => Array<{ kind: string; x: number; y: number; width: number; height: number; color: string; colorOverprint?: boolean }>;
+        };
+        model: { isThreadtextFrame: boolean; contentFrom: number; effectiveTextStyle: { color: string; colorTint: number } };
+      };
+      _compositionOverlayEl: HTMLElement | null;
+      _compositionUnderlineApplied: boolean;
+      _ensureCompositionOverlayEl: () => void;
+      _renderCompositionOverlay: () => void;
+    };
+    fakeController._textInput = { compositionStartOffset: 0, compositionData: "a" };
+    fakeController._getMapperPpm = () => 1;
+    fakeController._textFrame = {
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [
+          { kind: "underline", x: 0, y: 0, width: 10, height: 1, color: "", colorOverprint: true },
+        ],
+      },
+      model: { isThreadtextFrame: false, contentFrom: 0, effectiveTextStyle: { color: "BrokenMixed", colorTint: 100 } },
+    };
+    fakeController._compositionOverlayEl = overlayHost;
+    fakeController._compositionUnderlineApplied = false;
+    fakeController._ensureCompositionOverlayEl = () => {};
+    fakeController._renderCompositionOverlay();
+    const deco = overlayHost.querySelector("[data-composition-deco]");
+    expect(deco).not.toBeNull();
+    expect(deco?.hasAttribute("data-overprint")).toBe(false);
+  });
 });

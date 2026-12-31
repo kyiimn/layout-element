@@ -1,5 +1,5 @@
 import { resolveTextRunPaint } from "@/engine";
-import { isTextFillOverprintActive } from "@/utils/css-color";
+import { isTextFillOverprintActive, resolveOptionalCssColor } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
@@ -766,12 +766,8 @@ export class LayoutColumnElement extends HTMLElement {
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillCss = fillPaint.name.trim() !== ''
-      ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
-      : undefined;
-    const outlineCss = outlinePaint.name.trim() !== ''
-      ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
-      : undefined;
+    const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
+    const outlineCss = resolveOptionalCssColor(outlinePaint.name, outlinePaint.tint);
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss);
     const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss);
 

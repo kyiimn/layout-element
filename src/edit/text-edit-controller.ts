@@ -1,5 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { isTextFillOverprintActive } from "../utils/css-color";
+import { isTextFillOverprintActive, resolveOptionalCssColor } from "../utils/css-color";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -2975,10 +2975,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         ? rect.color
         : 'currentColor';
       if (rect.color === '') {
-        const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string } } } | null)
+        const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number } } } | null)
           ?.model?.effectiveTextStyle;
         const parentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color.trim() : '';
-        if (isTextFillOverprintActive(parentColorName, rect.colorOverprint)) {
+        const parentColorCss = resolveOptionalCssColor(parentColorName, tfStyle?.colorTint);
+        if (isTextFillOverprintActive(parentColorName, rect.colorOverprint, parentColorCss)) {
           deco.setAttribute('data-overprint', 'true');
         }
       } else if (!isTransparent && rect.colorOverprint === true) {
@@ -3516,9 +3517,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (existing) existing.remove();
         continue;
       }
-      const cssColor = colorName.trim() !== ''
-        ? ColorRegistry.getInstance().getCSSColor(colorName, colorTint)
-        : '';
+      const cssColor = resolveOptionalCssColor(colorName, colorTint) ?? '';
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');

@@ -638,14 +638,13 @@ const planInkManager = (
   const isAdded = target === undefined;
   let targetHadInvalidEntries = false;
   const mergedInks: Record<string, SpotInkOverride> = {};
+  const isInvalidatedInkKey = (inkName: string): boolean =>
+    Boolean(deletedMixedKeys?.has(inkName) || demotedSpotKeys?.has(inkName));
+
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
-    if (!isValidInkManagerKey(inkName)) {
-      targetHadInvalidEntries = true;
-      continue;
-    }
-    if (deletedMixedKeys?.has(inkName)) {
+    if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) {
       targetHadInvalidEntries = true;
       continue;
     }
@@ -659,7 +658,7 @@ const planInkManager = (
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(source?.inks) ? source.inks : {},
   )) {
-    if (!isValidInkManagerKey(inkName)) continue;
+    if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) continue;
     const cleaned = sanitizeSpotInkOverride(rawValue);
     if (cleaned === undefined) continue;
     const previous = Object.prototype.hasOwnProperty.call(mergedInks, inkName)

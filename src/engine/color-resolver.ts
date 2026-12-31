@@ -213,6 +213,56 @@ export const isReservedSpotColorantName = (name: string): boolean => {
   return RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower);
 };
 
+/**
+ * Validates an `inkManager.inks` map key.
+ * Allows exact PDF process colorants (`Cyan`, `Magenta`, `Yellow`, `Black`)
+ * for printingOrder/solidity overrides, and otherwise requires a valid
+ * non-system, non-reserved, non-forbidden identifier within PDF Name byte limits.
+ */
+export const isValidInkManagerKey = (key: string): boolean => {
+  if (FORBIDDEN_SWATCH_KEYS.has(key) || key === "default") return false;
+  if (!isValidIdentifierString(key)) return false;
+  if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
+  if (getPdfNameInternalByteLength(key) > MAX_PDF_NAME_BYTES) return false;
+  if (SYSTEM_SWATCH_NAMES.has(key)) return false;
+  if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
+  return !isReservedSpotColorantName(key);
+};
+
+type MutableDeviceNColorant = {
+  name: string;
+  type: "process" | "spot";
+  tint: number;
+  alternate?: SpotAlternateSpec;
+  solidity?: number;
+};
+
+function mergeDeviceNColorantEntry(
+  list: MutableDeviceNColorant[],
+  indexByKey: Map<string, number>,
+  incoming: MutableDeviceNColorant,
+): void {
+  const normalizedName = incoming.type === "spot" ? incoming.name.trim() : incoming.name;
+  const key = incoming.type === "spot"
+    ? `spot:${normalizeSpotPlateKey(normalizedName)}`
+    : `process:${normalizedName}`;
+  const existingIndex = indexByKey.get(key);
+  if (existingIndex !== undefined) {
+    const existing = list[existingIndex]!;
+    const prevTint = existing.tint;
+    existing.tint = combineSubtractiveTintPercent(prevTint, incoming.tint);
+    if (prevTint === 0 && incoming.tint > 0) {
+      if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
+      else delete existing.alternate;
+      if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
+      else delete existing.solidity;
+    }
+    return;
+  }
+  indexByKey.set(key, list.length);
+  list.push({ ...incoming, name: normalizedName });
+}
+
 const ALLOWED_BASE_SWATCH_KEYS: ReadonlySet<string> = new Set([
   "kind",
   "colorType",
@@ -1298,14 +1348,7 @@ export class ColorResolver {
     }>();
     if (rawInks) {
       for (const [key, rawVal] of Object.entries(rawInks)) {
-        if (
-          FORBIDDEN_SWATCH_KEYS.has(key) ||
-          key === "default" ||
-          !isValidIdentifierString(key) ||
-          INVALID_SPOT_NAME_CHAR_RE.test(key) ||
-          SYSTEM_SWATCH_NAMES.has(key) ||
-          !isPlainObjectRecord(rawVal)
-        ) {
+        if (!isValidInkManagerKey(key) || !isPlainObjectRecord(rawVal)) {
           continue;
         }
         const entry: { convertToProcess?: boolean; aliasTo?: string; solidity?: number } = {};
@@ -1358,15 +1401,18 @@ export class ColorResolver {
       };
     };
 
-    const alternateToCmykBytes = (alt: SpotAlternateSpec | undefined, tintPct: number): CMYKColor => {
+    const alternateToProcessPercents = (
+      alt: SpotAlternateSpec | undefined,
+      tintPct: number,
+    ): [number, number, number, number] => {
       const factor = clampTintPercent(tintPct) / 100;
       if (alt?.model === "cmyk") {
-        return {
-          c: Math.round(Math.max(0, Math.min(255, alt.cmyk.c)) * factor),
-          m: Math.round(Math.max(0, Math.min(255, alt.cmyk.m)) * factor),
-          y: Math.round(Math.max(0, Math.min(255, alt.cmyk.y)) * factor),
-          k: Math.round(Math.max(0, Math.min(255, alt.cmyk.k)) * factor),
-        };
+        return [
+          (Math.max(0, Math.min(255, alt.cmyk.c)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, alt.cmyk.m)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, alt.cmyk.y)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, alt.cmyk.k)) / 255) * factor * 100,
+        ];
       }
       let rgb = { r: 0, g: 0, b: 0 };
       if (alt?.model === "lab") {
@@ -1377,13 +1423,23 @@ export class ColorResolver {
       const g = rgb.g / 255;
       const b = rgb.b / 255;
       const k = 1 - Math.max(r, g, b);
-      if (k >= 1) return { c: 0, m: 0, y: 0, k: Math.round(255 * factor) };
+      if (k >= 1) return [0, 0, 0, factor * 100];
       const inv = 1 - k;
+      return [
+        ((1 - r - k) / inv) * factor * 100,
+        ((1 - g - k) / inv) * factor * 100,
+        ((1 - b - k) / inv) * factor * 100,
+        k * factor * 100,
+      ];
+    };
+
+    const alternateToCmykBytes = (alt: SpotAlternateSpec | undefined, tintPct: number): CMYKColor => {
+      const [c, m, y, k] = alternateToProcessPercents(alt, tintPct);
       return {
-        c: Math.round(((1 - r - k) / inv) * 255 * factor),
-        m: Math.round(((1 - g - k) / inv) * 255 * factor),
-        y: Math.round(((1 - b - k) / inv) * 255 * factor),
-        k: Math.round(k * 255 * factor),
+        c: Math.min(255, Math.round((c / 100) * 255)),
+        m: Math.min(255, Math.round((m / 100) * 255)),
+        y: Math.min(255, Math.round((y / 100) * 255)),
+        k: Math.min(255, Math.round((k / 100) * 255)),
       };
     };
 
@@ -1424,32 +1480,18 @@ export class ColorResolver {
     }
 
     // spec.kind === "devicen"
-    const merged: typeof spec.colorants = [];
+    const merged: MutableDeviceNColorant[] = [];
     const indexByKey = new Map<string, number>();
-    const pushColorant = (entry: (typeof spec.colorants)[number]): void => {
-      const key = entry.type === "spot"
-        ? `spot:${normalizeSpotPlateKey(entry.name)}`
-        : `process:${entry.name}`;
-      const existingIdx = indexByKey.get(key);
-      if (existingIdx !== undefined) {
-        const existing = merged[existingIdx]!;
-        const prevTint = existing.tint;
-        existing.tint = combineSubtractiveTintPercent(prevTint, entry.tint);
-        if (prevTint === 0 && entry.tint > 0) {
-          if (entry.alternate !== undefined) existing.alternate = entry.alternate;
-          if (entry.solidity !== undefined) existing.solidity = entry.solidity;
-        }
-        return;
-      }
-      indexByKey.set(key, merged.length);
-      merged.push({ ...entry });
+    const pushColorant = (entry: MutableDeviceNColorant): void => {
+      mergeDeviceNColorantEntry(merged, indexByKey, entry);
     };
-    const pushCmykAsProcess = (cmyk: CMYKColor): void => {
+    const pushAlternateAsProcess = (alt: SpotAlternateSpec | undefined, tintPct: number): void => {
+      const [c, m, y, k] = alternateToProcessPercents(alt, tintPct);
       const pairs: Array<["Cyan" | "Magenta" | "Yellow" | "Black", number]> = [
-        ["Cyan", (cmyk.c / 255) * 100],
-        ["Magenta", (cmyk.m / 255) * 100],
-        ["Yellow", (cmyk.y / 255) * 100],
-        ["Black", (cmyk.k / 255) * 100],
+        ["Cyan", c],
+        ["Magenta", m],
+        ["Yellow", y],
+        ["Black", k],
       ];
       for (const [name, pct] of pairs) {
         if (pct > 0) pushColorant({ name, type: "process", tint: pct });
@@ -1464,7 +1506,7 @@ export class ColorResolver {
       if (action.targetProcessPlate !== undefined) {
         pushColorant({ name: action.targetProcessPlate, type: "process", tint: col.tint });
       } else if (action.convertToProcess) {
-        pushCmykAsProcess(alternateToCmykBytes(col.alternate, col.tint));
+        pushAlternateAsProcess(col.alternate, col.tint);
       } else {
         const nextSolidity = action.solidityOverride ?? col.solidity;
         pushColorant({
@@ -1691,34 +1733,10 @@ export class ColorResolver {
   ): PrintColorSpec {
     const localTint = normalizeTint(options.tint);
     const tintFactor = localTint / 100;
-    const colorants: Array<{
-      name: string;
-      type: "process" | "spot";
-      tint: number;
-      alternate?: SpotAlternateSpec;
-      solidity?: number;
-    }> = [];
+    const colorants: MutableDeviceNColorant[] = [];
     const indexByKey = new Map<string, number>();
-    const normalizeColorantKey = (name: string, type: "process" | "spot"): string =>
-      type === "spot" ? `spot:${normalizeSpotPlateKey(name)}` : `process:${name}`;
-    const addColorant = (colorant: (typeof colorants)[number]): void => {
-      const key = normalizeColorantKey(colorant.name, colorant.type);
-      const existingIndex = indexByKey.get(key);
-      if (existingIndex !== undefined) {
-        const existing = colorants[existingIndex]!;
-        const prevTint = existing.tint;
-        existing.tint = combineSubtractiveTintPercent(prevTint, colorant.tint);
-        if (prevTint === 0 && colorant.tint > 0) {
-          if (colorant.alternate !== undefined) existing.alternate = colorant.alternate;
-          if (colorant.solidity !== undefined) existing.solidity = colorant.solidity;
-        }
-        return;
-      }
-      indexByKey.set(key, colorants.length);
-      colorants.push({
-        ...colorant,
-        name: colorant.type === "spot" ? colorant.name.trim() : colorant.name,
-      });
+    const addColorant = (colorant: MutableDeviceNColorant): void => {
+      mergeDeviceNColorantEntry(colorants, indexByKey, colorant);
     };
     if (!this._hasValidMixedInkStructure(swatch.components)) {
       return { kind: "none" };

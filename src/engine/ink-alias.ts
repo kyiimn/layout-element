@@ -7,23 +7,20 @@
 import {
   FORBIDDEN_ALIAS_TARGETS,
   FORBIDDEN_SWATCH_KEYS,
-  MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
-  SYSTEM_SWATCH_NAMES,
   type SpotInkOverride,
 } from "../types";
 import {
-  INVALID_SPOT_NAME_CHAR_RE,
   isPlainObjectRecord,
-  isReservedSpotColorantName,
   isValidIdentifierString,
+  isValidInkManagerKey,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
-const utf8Encoder = new TextEncoder();
+export { isValidInkManagerKey };
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
 export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
@@ -40,22 +37,6 @@ export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = FORBIDDEN_ALIAS_TARGET
  */
 export const isSameInkPlate = (a: string, b: string): boolean =>
   normalizeSpotPlateKey(a) === normalizeSpotPlateKey(b);
-
-/**
- * Validates an `inkManager.inks` map key.
- * Allows exact PDF process colorants (`Cyan`, `Magenta`, `Yellow`, `Black`)
- * for printingOrder/solidity overrides, and otherwise requires a valid
- * non-system, non-reserved, non-forbidden identifier within PDF Name byte limits.
- */
-export const isValidInkManagerKey = (key: string): boolean => {
-  if (FORBIDDEN_INK_KEYS.has(key) || key === "default") return false;
-  if (!isValidIdentifierString(key)) return false;
-  if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
-  if (utf8Encoder.encode(key).byteLength > MAX_PDF_NAME_BYTES) return false;
-  if (SYSTEM_SWATCH_NAMES.has(key)) return false;
-  if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
-  return !isReservedSpotColorantName(key);
-};
 
 /**
  * Validates whether a custom swatch entry defined in `doc.colors` is eligible
