@@ -26,12 +26,16 @@ import {
   isValidIdentifierString,
   isValidInkManagerKey as colorResolverIsValidInkManagerKey,
   isValidMixedInkSpotComponent,
+  isZeroInkPrintColorSpec,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   normalizeSwatchEntry,
+  normalizeTextPrintColorName,
   resolveEffectiveSpotName,
   resolveOptionalPrintCmyk,
   resolveOptionalPrintColorSpec,
+  resolveTextPrintCmyk,
+  resolveTextPrintColorSpec,
   sanitizeSwatchForSerialization,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
@@ -4944,6 +4948,133 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolver.isSpot("NullSkipMix")).toBe(false);
       expect(() => resolver.getPrintColorSpec("NullSkipMix")).not.toThrow();
       expect(() => resolver.getCSSColor("NullSkipMix")).not.toThrow();
+    });
+  });
+
+  describe("Patch 67 — Public Contract Matrix (P67-M-A, B, D)", () => {
+    it("P67-M-A (C-10): text/rule/shape print SSOTs handle 'default', padded ' default ', '[None]', and custom padded exact-match", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        Brand: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "Brand" },
+      });
+
+      for (const variant of ["default", " default ", "\tdefault\n", "", "   "]) {
+        expect(normalizeTextPrintColorName(variant)).toBe("[Black]");
+        const spec = resolveTextPrintColorSpec(resolver, variant);
+        expect(spec?.kind).toBe("process");
+        expect(resolveTextPrintCmyk(resolver, variant)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+      }
+      // Custom whitespace-padded key preserves WU-P58-04 exact-match
+      expect(normalizeTextPrintColorName(" Brand ")).toBe(" Brand ");
+      expect(resolveTextPrintColorSpec(resolver, " Brand ")?.kind).toBe("process");
+      expect(resolveTextPrintColorSpec(resolver, "Brand")?.kind).toBe("spot");
+    });
+
+    it("P67-M-B (C-04): zero-ink devicen suppresses overprint/overprintMode while preserving explicit knockout", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        ZeroMix: {
+          kind: "mixed-ink",
+          components: [
+            { name: "Cyan", type: "process", tint: 0 },
+            { name: "SpotA", type: "spot", tint: 0 },
+          ],
+        },
+        ActiveMix: {
+          kind: "mixed-ink",
+          components: [
+            { name: "Cyan", type: "process", tint: 20 },
+            { name: "SpotA", type: "spot", tint: 50 },
+          ],
+        },
+      });
+
+      const zeroDirect = resolver.getPrintColorSpec("ZeroMix", { overprint: true });
+      expect(zeroDirect.kind).toBe("devicen");
+      expect(isZeroInkPrintColorSpec(zeroDirect)).toBe(true);
+      if (zeroDirect.kind === "devicen") {
+        expect(zeroDirect.overprint).toBeUndefined();
+        expect(zeroDirect.overprintMode).toBeUndefined();
+      }
+
+      const zeroLocal = resolver.getPrintColorSpec("ActiveMix", { tint: 0, overprint: true });
+      expect(zeroLocal.kind).toBe("devicen");
+      expect(isZeroInkPrintColorSpec(zeroLocal)).toBe(true);
+      if (zeroLocal.kind === "devicen") {
+        expect(zeroLocal.overprint).toBeUndefined();
+        expect(zeroLocal.overprintMode).toBeUndefined();
+      }
+
+      // Explicit knockout (overprint: false) is preserved
+      const zeroKnockout = resolver.getPrintColorSpec("ZeroMix", { overprint: false });
+      expect(zeroKnockout.kind).toBe("devicen");
+      if (zeroKnockout.kind === "devicen") {
+        expect(zeroKnockout.overprint).toBe(false);
+      }
+
+      // With inkManager override path
+      const zeroOverride = resolver.getPrintColorSpec("ZeroMix", {
+        overprint: true,
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { SpotA: { solidity: 0.7 } } },
+      });
+      expect(zeroOverride.kind).toBe("devicen");
+      if (zeroOverride.kind === "devicen") {
+        expect(zeroOverride.overprint).toBeUndefined();
+        expect(zeroOverride.overprintMode).toBeUndefined();
+      }
+    });
+
+    it("P67-M-D (C-01, C-02): alias chain resolves convertToProcess and inkType with canonical target precedence", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA", inkType: "normal" },
+        SpotB: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 }, spotName: "SpotB", inkType: "normal" },
+        SpotC: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 0, y: 255, k: 0 }, spotName: "SpotC" },
+      });
+
+      // (1) SpotA(true) -> SpotB(false): canonical false wins
+      const res1 = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "SpotB", convertToProcess: true, inkType: "transparent" },
+            SpotB: { convertToProcess: false, inkType: "opaque" },
+          },
+        },
+      });
+      expect(res1.kind).toBe("spot");
+      if (res1.kind === "spot") {
+        expect(res1.spotName).toBe("SpotB");
+        expect(res1.inkType).toBe("opaque");
+      }
+
+      // (2) allSpotsToProcess: true still forces process conversion globally
+      const res2 = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          allSpotsToProcess: true,
+          inks: {
+            SpotA: { aliasTo: "SpotB", convertToProcess: true },
+            SpotB: { convertToProcess: false },
+          },
+        },
+      });
+      expect(res2.kind).toBe("process");
+
+      // (3) SpotA -> SpotB(true) -> SpotC(no override): ancestor true propagates
+      const res3 = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "SpotB" },
+            SpotB: { aliasTo: "SpotC", convertToProcess: true },
+            SpotC: {},
+          },
+        },
+      });
+      expect(res3.kind).toBe("process");
     });
   });
 });

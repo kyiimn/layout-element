@@ -22,6 +22,7 @@
  * @file src/components/layout/canvas.element.ts
  */
 
+import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
@@ -797,7 +798,7 @@ export class LayoutCanvasElement extends HTMLElement {
   ): void {
     if (!(cmd.weightMm > 0)) return;
     const trimmed = cmd.colorName.trim();
-    if (trimmed === SYSTEM_SWATCH_NONE) return;
+    if (trimmed !== '' && isSkippableShapePaintColorName(cmd.colorName)) return;
     const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.tint);
     if (!cssColor || cssColor === 'transparent') return;
     ctx.save();

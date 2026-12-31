@@ -1,6 +1,7 @@
 import { ColorRegistry } from "@/resource";
 import {
   isSkippableShapePaintColorName,
+  isZeroInkPrintColorSpec,
   normalizeReservedLookupName,
 } from "@/engine/color-resolver";
 import { clampTintPercent } from "@/engine/tint";
@@ -56,16 +57,9 @@ const isNonOverprintableSwatch = (
         : undefined;
     const spec = ColorRegistry.getInstance().getPrintColorSpec(effectiveLookup, specOptions);
     if (spec.kind === "none" || spec.kind === "paper") return true;
-    // WU-P58-05 (A-05) + WU-P59-02 (T1-01/T3-01):
-    // CMYK (0,0,0,0) 프로세스 흰색 또는 tint 0%(NaN 포함)로 무잉크화된 프로세스/[Black]은
-    // _resolveProcessSpec SSOT와 동일하게 DOM data-overprint를 차단한다.
-    if (
-      spec.kind === "process" &&
-      spec.cmyk.c === 0 &&
-      spec.cmyk.m === 0 &&
-      spec.cmyk.y === 0 &&
-      spec.cmyk.k === 0
-    ) {
+    // WU-P58-05 (A-05) + WU-P59-02 (T1-01/T3-01) + WU-P67-02 (C-04):
+    // 0%-잉크 process/devicen 스펙은 isZeroInkPrintColorSpec SSOT로 Print·DOM 동일 차단한다.
+    if (isZeroInkPrintColorSpec(spec)) {
       return true;
     }
     return false;

@@ -166,6 +166,44 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
 /**
  * NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
  */
+const clonePlainFallback = (value: unknown, seen = new WeakMap<object, unknown>()): unknown => {
+  if (value === null || typeof value !== "object") {
+    return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+  }
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (let i = 0; i < value.length; i += 1) {
+      out[i] = Object.prototype.hasOwnProperty.call(value, i)
+        ? clonePlainFallback(value[i], seen)
+        : undefined;
+    }
+    return out;
+  }
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    try {
+      const v = (value as Record<string, unknown>)[key];
+      if (typeof v === "function" || typeof v === "symbol") continue;
+      out[key] = clonePlainFallback(v, seen);
+    } catch {
+      // throwing getter는 안전하게 생략
+    }
+  }
+  return out;
+};
+
+const safeClonePlainData = <T>(value: T): T => {
+  try {
+    return structuredClone(value);
+  } catch {
+    return clonePlainFallback(value) as T;
+  }
+};
+
 const orderEntriesNfcFirst = <T>(
   entries: readonly [string, T][],
 ): Array<{ name: string; entry: T }> =>
@@ -457,7 +495,11 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
     if (seenIds.has(candidate.id)) continue;
     seenIds.add(candidate.id);
 
-    const normalizedPages = candidate.pages.map((slot) => {
+    const validSlots = candidate.pages.filter(
+      (slot): slot is PageData => slot !== null && typeof slot === "object",
+    );
+    if (validSlots.length === 0) continue;
+    const normalizedPages = validSlots.map((slot) => {
       const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, guides: rawGuides, ...restSlot } = slot;
       const normalizedGuides = normalizePageGuides(rawGuides);
       const withBleed: PageData = {
@@ -1426,26 +1468,38 @@ const normalizeInkManager = (
  */
 export const normalizeDocumentData = (raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData => {
   // slotMode는 omit-when-default — 'positional'만 보존하고 'page-number'는 방출하지 않는다.
-  const { slotMode: rawSlotMode, ...rawWithoutSlotMode } = raw;
+  let rawSlotMode: DocumentData["slotMode"];
+  let rawWithoutSlotMode: Omit<DocumentData, "slotMode">;
+  try {
+    const { slotMode, ...rest } = raw;
+    rawSlotMode = slotMode;
+    rawWithoutSlotMode = rest;
+  } catch {
+    const safeRaw = clonePlainFallback(raw) as Record<string, unknown>;
+    rawSlotMode = safeRaw.slotMode as DocumentData["slotMode"];
+    delete safeRaw.slotMode;
+    rawWithoutSlotMode = safeRaw as Omit<DocumentData, "slotMode">;
+  }
   const slotModeField = rawSlotMode === 'positional' ? ({ slotMode: 'positional' } as const) : {};
-  const base: Required<Pick<DocumentData, "pages">> & DocumentData = raw.pages !== undefined
-    ? { ...rawWithoutSlotMode, ...slotModeField, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 }
+  const safePages = rawWithoutSlotMode.pages;
+  const base: Required<Pick<DocumentData, "pages">> & DocumentData = safePages !== undefined
+    ? { ...rawWithoutSlotMode, ...slotModeField, pages: safePages, pageStart: rawWithoutSlotMode.pageStart ?? 'right', spreadPages: rawWithoutSlotMode.spreadPages ?? 1 } as Required<Pick<DocumentData, "pages">> & DocumentData
     : (() => {
-        const legacyChildren = raw.children ?? [];
-        const legacy = raw as DocumentData & {
+        const legacyChildren = rawWithoutSlotMode.children ?? [];
+        const legacy = rawWithoutSlotMode as DocumentData & {
           width?: number; height?: number;
           columns?: number | number[]; gap?: number | number[];
         };
         return {
           ...rawWithoutSlotMode,
           ...slotModeField,
-          pageStart: raw.pageStart ?? 'right',
-          spreadPages: raw.spreadPages ?? 1,
+          pageStart: rawWithoutSlotMode.pageStart ?? 'right',
+          spreadPages: rawWithoutSlotMode.spreadPages ?? 1,
           pages: [{
             width: legacy.width ?? 0,
             height: legacy.height ?? 0,
-            ...(raw.paddingTop !== undefined && { paddingTop: raw.paddingTop }),
-            ...(raw.paddingRight !== undefined && { paddingRight: raw.paddingRight }),
+            ...(rawWithoutSlotMode.paddingTop !== undefined && { paddingTop: rawWithoutSlotMode.paddingTop }),
+            ...(rawWithoutSlotMode.paddingRight !== undefined && { paddingRight: rawWithoutSlotMode.paddingRight }),
             ...(raw.paddingBottom !== undefined && { paddingBottom: raw.paddingBottom }),
             ...(raw.paddingLeft !== undefined && { paddingLeft: raw.paddingLeft }),
             columns: legacy.columns ?? 1,
@@ -1522,7 +1576,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     // WU-P58-01 (B-02): visitDocumentColorSlots(readOnly=false)는 중첩 슬롯을 제자리 변이하므로
     // 순수 함수 계약(Object.freeze 입력 포함)을 보존하기 위해 리맵이 필요한 경우에만 깊은 복사본에 적용한다.
     // dedupedSpotRemap.size === 0인 일반 문서(I1 byte-identity 경로)에는 추가 복사를 발생시키지 않는다.
-    const clonedBase = structuredClone(base);
+    const clonedBase = safeClonePlainData(base);
     visitDocumentColorSlots(clonedBase, remapName);
     Object.assign(base, clonedBase);
     if (clonedBase.inkManager === undefined) delete base.inkManager;
@@ -1532,23 +1586,28 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     const list = base[listKey];
     if (Array.isArray(list) && list.length > 0) {
       if (listKey === "indexTopics") {
-        (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>).map((topic) => {
-          const cleanLevels = topic.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
-          const levels = (cleanLevels.length > 0 ? cleanLevels : [topic.levels[0] ?? ""]) as [string, string?, string?, string?];
-          const next = { ...topic, levels };
-          if (topic.sortBy !== undefined) {
-            const cleanSort = topic.sortBy.map((s) => (typeof s === "string" && s.length > 0 ? s : undefined));
-            while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
-              cleanSort.pop();
-            }
-            if (cleanSort.length > 0) {
-              next.sortBy = cleanSort as [string?, string?, string?, string?];
+        (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>)
+          .filter((topic) => topic !== null && typeof topic === "object")
+          .map((topic) => {
+            const rawLevels = Array.isArray(topic.levels) ? topic.levels : [];
+            const cleanLevels = rawLevels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+            const levels = (cleanLevels.length > 0 ? cleanLevels : [rawLevels[0] ?? ""]) as [string, string?, string?, string?];
+            const next = { ...topic, levels };
+            if (Array.isArray(topic.sortBy)) {
+              const cleanSort = topic.sortBy.map((s) => (typeof s === "string" && s.length > 0 ? s : undefined));
+              while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
+                cleanSort.pop();
+              }
+              if (cleanSort.length > 0) {
+                next.sortBy = cleanSort as [string?, string?, string?, string?];
+              } else {
+                delete next.sortBy;
+              }
             } else {
               delete next.sortBy;
             }
-          }
-          return next;
-        });
+            return next;
+          });
       } else {
         (base as Record<string, unknown>)[listKey] = list;
       }

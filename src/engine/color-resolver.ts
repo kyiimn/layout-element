@@ -1474,6 +1474,7 @@ export class ColorResolver {
       convertToProcess?: boolean;
       aliasTo?: string;
       solidity?: number;
+      inkType?: NonNullable<BaseColorSwatch["inkType"]>;
       isNfc: boolean;
     }>();
     if (rawInks) {
@@ -1488,26 +1489,38 @@ export class ColorResolver {
           // NFC 우선, 동일 NFC/NFD 동률이면 선착순(first-wins)으로 결정론적 유지
           if (!isNfc || prev.isNfc) continue;
         }
-        const entry: { convertToProcess?: boolean; aliasTo?: string; solidity?: number; isNfc: boolean } = { isNfc };
+        const entry: {
+          convertToProcess?: boolean;
+          aliasTo?: string;
+          solidity?: number;
+          inkType?: NonNullable<BaseColorSwatch["inkType"]>;
+          isNfc: boolean;
+        } = { isNfc };
         if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
         if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
         if (typeof rawVal.solidity === "number" && Number.isFinite(rawVal.solidity)) {
           entry.solidity = Math.max(0, Math.min(1, rawVal.solidity));
+        }
+        if (typeof rawVal.inkType === "string" && VALID_INK_TYPES.has(rawVal.inkType)) {
+          entry.inkType = rawVal.inkType as NonNullable<BaseColorSwatch["inkType"]>;
         }
         overrideByPlate.set(plateKey, entry);
       }
     }
     breakPlateAliasCycles(overrideByPlate);
 
+    const forceAllSpotsToProcess = inkManager.allSpotsToProcess === true;
     const resolveSpotAction = (spotName: string): {
       canonicalSpotName: string;
       convertToProcess: boolean;
       targetProcessPlate?: "Cyan" | "Magenta" | "Yellow" | "Black";
       solidityOverride?: number;
+      inkTypeOverride?: NonNullable<BaseColorSwatch["inkType"]>;
     } => {
       let current = spotName;
-      let convertToProcess = inkManager.allSpotsToProcess === true;
+      let convertToProcess = forceAllSpotsToProcess;
       let solidityOverride: number | undefined;
+      let inkTypeOverride: NonNullable<BaseColorSwatch["inkType"]> | undefined;
       // WU-P58-07 (A-07): 순환은 visited Set으로 O(N) 확정 차단하고,
       // 비순환 체인은 overrideByPlate.size + 1 상한으로 임의 길이(17+ hop 포함)까지 절단 없이 추적한다.
       const visited = new Set<string>([normalizeSpotPlateKey(current)]);
@@ -1515,11 +1528,16 @@ export class ColorResolver {
       for (let hop = 0; hop < maxHops; hop += 1) {
         const ov = overrideByPlate.get(normalizeSpotPlateKey(current));
         if (!ov) break;
-        if (ov.convertToProcess === true) convertToProcess = true;
-        // 별칭 체인에서는 물리 정본 색판(마지막 도달 잉크)의 solidity를 우선 적용한다.
-        // 정본 색판에 solidity override가 없으면 직전 조상 잉크의 override가 유지된다.
+        if (!forceAllSpotsToProcess && typeof ov.convertToProcess === "boolean") {
+          convertToProcess = ov.convertToProcess;
+        }
+        // 별칭 체인에서는 물리 정본 색판(마지막 도달 잉크)의 solidity/inkType을 우선 적용한다.
+        // 정본 색판에 override가 없으면 직전 조상 잉크의 override가 유지된다.
         if (ov.solidity !== undefined) {
           solidityOverride = ov.solidity;
+        }
+        if (ov.inkType !== undefined) {
+          inkTypeOverride = ov.inkType;
         }
         const aliasTo = ov.aliasTo;
         if (typeof aliasTo !== "string" || aliasTo === "") break;
@@ -1529,6 +1547,7 @@ export class ColorResolver {
             convertToProcess: true,
             targetProcessPlate: aliasTo as "Cyan" | "Magenta" | "Yellow" | "Black",
             ...(solidityOverride !== undefined ? { solidityOverride } : {}),
+            ...(inkTypeOverride !== undefined ? { inkTypeOverride } : {}),
           };
         }
         if (normalizeSpotColorantName(aliasTo) === null) break;
@@ -1541,6 +1560,7 @@ export class ColorResolver {
         canonicalSpotName: current,
         convertToProcess,
         ...(solidityOverride !== undefined ? { solidityOverride } : {}),
+        ...(inkTypeOverride !== undefined ? { inkTypeOverride } : {}),
       };
     };
 
@@ -1632,10 +1652,12 @@ export class ColorResolver {
         return this._resolveProcessSpec(convertedCmyk, 100, effectiveOptions, true);
       }
       const nextSolidity = action.solidityOverride ?? spec.solidity;
+      const nextInkType = action.inkTypeOverride ?? spec.inkType;
       return {
         ...spec,
         spotName: action.canonicalSpotName,
         ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
+        ...(nextInkType !== undefined ? { inkType: nextInkType } : {}),
       };
     }
 
@@ -1727,10 +1749,15 @@ export class ColorResolver {
     if (!merged.some((c) => c.type === "spot") || merged.length > MAX_DEVICEN_CHANNELS) {
       return foldAllToProcess();
     }
-    return {
+    const nextSpec: PrintColorSpec = {
       ...spec,
       colorants: merged,
     };
+    if (isZeroInkPrintColorSpec(nextSpec) && nextSpec.overprint === true) {
+      const { overprint: _op, overprintMode: _opm, ...rest } = nextSpec;
+      return rest;
+    }
+    return nextSpec;
   }
 
   /**
@@ -1986,14 +2013,16 @@ export class ColorResolver {
       return this._resolveProcessSpec(cmyk, 100, options, true);
     }
 
+    const allZeroTint = colorants.length === 0 || colorants.every((c) => c.tint <= 0);
+    const effectiveOverprint = options.overprint === true && allZeroTint ? undefined : options.overprint;
     let overprintMode: 0 | 1 | undefined;
-    if (options.overprint === true) {
+    if (effectiveOverprint === true) {
       overprintMode = resolveValidOverprintMode(options.inkManager?.defaultOverprintMode);
     }
     return {
       kind: "devicen",
       colorants,
-      ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
+      ...(effectiveOverprint !== undefined ? { overprint: effectiveOverprint } : {}),
       ...(overprintMode !== undefined ? { overprintMode } : {}),
     };
   }
@@ -2274,4 +2303,81 @@ export function resolveOptionalPrintCmyk(
     return undefined;
   }
   return colorRegistry.get(colorName as string);
+}
+
+/**
+ * 인쇄 색판에 실제 잉크가 전혀 올라가지 않는 0%-잉크 스펙인지 판별하는 단일 SSOT.
+ * - `process`: C=M=Y=K=0
+ * - `devicen`: 모든 colorant의 `tint <= 0` (또는 빈 배열)
+ * - `WU-P58-05` / `WU-P59-02` vanishing overprint 차단 계약의 Print·DOM 공용 기준이다.
+ */
+export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
+  if (spec.kind === "process") {
+    return spec.cmyk.c === 0 && spec.cmyk.m === 0 && spec.cmyk.y === 0 && spec.cmyk.k === 0;
+  }
+  if (spec.kind === "devicen") {
+    return spec.colorants.length === 0 || spec.colorants.every((c) => c.tint <= 0);
+  }
+  return false;
+}
+
+/**
+ * 텍스트·목록 마커·텍스트 장식선용 스와치 조회 이름을 단일 SSOT로 정규화한다.
+ * - 빈/공백 문자열 또는 `"default"`(공백 패딩 포함)는 암묵 기본색 `[Black]`으로 치환한다.
+ * - 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)은 `normalizeReservedLookupName`으로 트림하고,
+ *   커스텀 스와치명은 `WU-P58-04` exact-match 계약을 보존하기 위해 미트림 원본을 유지한다.
+ */
+export function normalizeTextPrintColorName(colorName: unknown): string {
+  if (typeof colorName !== "string" || colorName.trim() === "") {
+    return SYSTEM_SWATCH_BLACK;
+  }
+  const normalized = normalizeReservedLookupName(colorName);
+  return normalized === "default" ? SYSTEM_SWATCH_BLACK : normalized;
+}
+
+/**
+ * 텍스트 계열 페인트의 PrintColorSpec을 단일 SSOT로 해석한다.
+ * - `colorRegistry` 미준비 시 `undefined`를 반환하며 예외를 던지지 않는다.
+ * - 빈 문자열·`"default"`(공백 패딩 포함)는 `[Black]`으로 안전 치환한다.
+ */
+export function resolveTextPrintColorSpec(
+  colorRegistry: { ready?: boolean; getPrintColorSpec?: ColorResolver["getPrintColorSpec"] } | null | undefined,
+  colorName: string | undefined,
+  options: PrintColorSpecOptions = {},
+): PrintColorSpec | undefined {
+  if (
+    !colorRegistry ||
+    colorRegistry.ready === false ||
+    typeof colorRegistry.getPrintColorSpec !== "function"
+  ) {
+    return undefined;
+  }
+  return colorRegistry.getPrintColorSpec(normalizeTextPrintColorName(colorName), options);
+}
+
+/**
+ * 텍스트 계열 페인트의 레거시 CMYK 값을 단일 SSOT로 해석한다.
+ * - `colorName`이 빈 문자열이거나 `"default"`(공백 패딩 포함)이면 `fallback`을 반환한다.
+ * - `colorRegistry`가 없거나 미준비 상태이면 `{ ...fallback }` 폴백을 반환한다.
+ */
+export function resolveTextPrintCmyk(
+  colorRegistry: { ready?: boolean; get?: ColorResolver["get"] } | null | undefined,
+  colorName: string | undefined,
+  fallback: CMYKColor = DEFAULT_COLOR_CMYK,
+): CMYKColor {
+  if (
+    !colorRegistry ||
+    colorRegistry.ready === false ||
+    typeof colorRegistry.get !== "function"
+  ) {
+    return { ...fallback };
+  }
+  if (typeof colorName !== "string" || colorName.trim() === "") {
+    return { ...fallback };
+  }
+  const normalized = normalizeReservedLookupName(colorName);
+  if (normalized === "default") {
+    return { ...fallback };
+  }
+  return colorRegistry.get(normalized);
 }

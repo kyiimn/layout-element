@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E: Blocked cases (59 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Blocked cases (68 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -90,6 +90,15 @@ const mustFail = [
   "for (const { g } of [{ g: globalThis }]) { void g.document; }",
   "let g: any; ({ g } = { g: globalThis }); export const d = g.document;",
   "let g: any; [g] = [globalThis]; export const d = g.document;",
+  "const { g = globalThis } = {} as any; export const d = g.document;",
+  "export function f(g: any = globalThis) { return g.document; }",
+  'const k = "document"; export const d = globalThis[k];',
+  "export const d = Object.assign({}, globalThis).document;",
+  'export const d = Object.getOwnPropertyDescriptor(globalThis, "document");',
+  "export const vs = Object.values({ a: globalThis });",
+  'export const fn = Function("return document");',
+  'export const fn2 = new Function("return 1");',
+  'export const m = import("../utils/css-color");',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -98,7 +107,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E: Allowed cases (23 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Allowed cases (28 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -123,6 +132,11 @@ const mustPass = [
   "export const ok4 = (localObj: { document: number }) => { const { a: { g } } = { a: { g: localObj } }; return g.document; };",
   "export const ok5 = (localObj: { document: number }) => { const [[g]] = [[localObj]]; return g.document; };",
   "export const ok6 = (localObj: { document: number }) => { const { document: d } = { ...localObj }; return d; };",
+  "export const ok7 = (localObj: { document: number }) => { const { g = localObj } = {} as { g?: { document: number } }; return g.document; };",
+  "export function ok8(g: { document: number } = { document: 1 }) { return g.document; }",
+  'const k = "label"; export const ok9 = (obj: Record<string, string>) => obj[k];',
+  'export const ok10 = (localObj: Record<string, unknown>) => Object.getOwnPropertyDescriptor(localObj, "document");',
+  "export const ok11 = (localObj: { a: number }) => Object.values(localObj);",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

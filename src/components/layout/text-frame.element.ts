@@ -22,8 +22,9 @@ import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
+import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
+import { SYSTEM_SWATCH_BLACK } from "@/types";
 import type { TextFrameEngineData } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -493,7 +494,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
       const trimmedSegColor = seg.color.trim();
-      if (trimmedSegColor === SYSTEM_SWATCH_NONE) continue;
+      if (trimmedSegColor !== '' && isSkippableShapePaintColorName(seg.color)) continue;
       let resolvedRuleColor: string;
       let resolvedTint = seg.tint;
       let resolvedOverprint = seg.overprint;
@@ -504,7 +505,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         resolvedTint = seg.tint ?? effText?.colorTint;
         resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
       }
-      if (resolvedRuleColor === SYSTEM_SWATCH_NONE) continue;
+      if (isSkippableShapePaintColorName(resolvedRuleColor)) continue;
       const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
       if (cssColor === 'transparent') continue;
       const line = document.createElement('div');

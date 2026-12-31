@@ -843,4 +843,59 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     );
     expect(drift2.driftedDocumentIds).toEqual([]);
   });
+
+  it("P67-M-C (C-09): deletedMixedKeys referenced in target.mixedInkGroups converges to 0 drift without [Black] pollution", () => {
+    const spotA = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: "SpotA",
+    };
+    const deletedMix = {
+      kind: "mixed-ink" as const,
+      components: [{ name: "SpotA", type: "spot" as const, tint: 50 }],
+    };
+    const src: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source",
+      colors: { SpotA: spotA },
+      mixedInkGroups: [],
+    };
+    const tgt: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target",
+      colors: { OrphanMix: deletedMix },
+      mixedInkGroups: [
+        {
+          id: "g-corrupt",
+          name: "Corrupt",
+          inks: [
+            { name: "OrphanMix", type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+          ],
+        },
+      ],
+    };
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+
+    const { document: synced } = synchronizeBookDocument(src, tgt, { colors: true });
+    const inkNames = (synced.mixedInkGroups ?? []).flatMap((g) => g.inks.map((i) => i.name));
+    expect(inkNames).not.toContain("[Black]");
+
+    const driftAfter = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", synced],
+      ]),
+      { colors: true },
+    );
+    expect(driftAfter.driftedDocumentIds).toEqual([]);
+  });
 });

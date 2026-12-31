@@ -445,4 +445,36 @@ describe("normalizeDocumentData — strict Ink Manager field normalization (WU-1
     );
     expect(resSelfAlias.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
   });
+
+  it("P67-M-E (C-13): normalizeDocumentData never throws on null master slots, malformed indexTopics, or uncloneable values with dedupedSpotRemap", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const raw: Record<string, unknown> = {
+      id: "p67-m-e",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      colors: {
+        [nfc]: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: nfc },
+        [nfd]: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: nfd },
+      },
+      masters: [{ id: "m1", prefix: "A", name: "Master A", pages: [null] }],
+      indexTopics: [{ levels: null, sortBy: null }, null],
+      pages: [],
+      uncloneableFn: () => 42,
+    };
+    Object.defineProperty(raw, "throwingGetter", {
+      enumerable: true,
+      get() {
+        throw new Error("getter boom");
+      },
+    });
+    expect(() => normalizeDocumentData(raw as unknown as import("@/types").DocumentData)).not.toThrow();
+    const norm = normalizeDocumentData(raw as unknown as import("@/types").DocumentData);
+    expect(norm.masters).toBeUndefined();
+    expect(norm.indexTopics).toEqual([{ levels: [""] }]);
+  });
 });

@@ -2441,4 +2441,26 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
     expect(span.style.color).toBe("transparent");
     expect(span.hasAttribute("data-overprint")).toBe(false);
   });
+
+  it("P67-M-B DOM (C-04): zero-ink devicen mixed-ink suppresses DOM data-overprint", async () => {
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "SpotRed",
+      },
+      ZeroMix: {
+        kind: "mixed-ink",
+        components: [
+          { name: "Cyan", type: "process", tint: 0 },
+          { name: "SpotRed", type: "spot", tint: 0 },
+        ],
+      },
+    });
+    expect(isVisibleColorOverprint("ZeroMix", true, "#FFFFFF", 100)).toBe(false);
+    expect(isTextFillOverprintActive("ZeroMix", true, "#FFFFFF", 100)).toBe(false);
+  });
 });

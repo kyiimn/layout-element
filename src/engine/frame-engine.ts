@@ -1829,18 +1829,10 @@ export class FrameEngine {
       isTextOrLine: false,
       ...(inkManager !== undefined ? { inkManager } : {}),
     });
-    const trimmedBorder = typeof rawBorder === "string" ? rawBorder.trim() : "";
-    const trimmedBg = typeof rawBg === "string" ? rawBg.trim() : "";
     data.push({
-      color:
-        trimmedBorder !== "" && trimmedBorder !== "default" && colorRegistry
-          ? colorRegistry.get(rawBorder!)
-          : undefined,
+      color: resolveOptionalPrintCmyk(colorRegistry, rawBorder),
       ...(borderColorSpec !== undefined ? { colorSpec: borderColorSpec } : {}),
-      backgroundColor:
-        trimmedBg !== "" && trimmedBg !== "default" && colorRegistry
-          ? colorRegistry.get(rawBg!)
-          : undefined,
+      backgroundColor: resolveOptionalPrintCmyk(colorRegistry, rawBg),
       ...(backgroundSpec !== undefined ? { backgroundColorSpec: backgroundSpec } : {}),
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       ...(hasOpacity ? { opacity: effectiveOpacity } : {}),

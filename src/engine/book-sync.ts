@@ -1197,6 +1197,10 @@ export const synchronizeBookDocument = (
     target.inkManager !== undefined ? clone(target.inkManager) : undefined,
     colorsOutcome.nfcRemapMap,
   );
+  const targetMixedInkGroupsSnapshot = remapMixedInkGroupsByNfcMap(
+    target.mixedInkGroups !== undefined ? clone(target.mixedInkGroups) : undefined,
+    colorsOutcome.nfcRemapMap,
+  );
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
     remapDocumentColorNamesInPlace(working, (name) =>
@@ -1216,7 +1220,12 @@ export const synchronizeBookDocument = (
   else delete working.styles;
 
   const mixedInkGroups = recordOutcome(
-    planMixedInkGroups(remappedSource.mixedInkGroups, working.mixedInkGroups, options, working.colors),
+    planMixedInkGroups(
+      remappedSource.mixedInkGroups,
+      targetMixedInkGroupsSnapshot,
+      options,
+      working.colors,
+    ),
   );
   if (mixedInkGroups !== undefined) working.mixedInkGroups = mixedInkGroups;
   else delete working.mixedInkGroups;

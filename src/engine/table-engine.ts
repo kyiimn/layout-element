@@ -1103,10 +1103,7 @@ export class TableEngine {
           y: segOrigin.y,
           length: seg.length,
           width: seg.width,
-          color:
-            rawSegColor.trim() !== "default" && colorRegistry
-              ? colorRegistry.get(rawSegColor)
-              : { ...DEFAULT_COLOR_CMYK },
+          color: resolveOptionalPrintCmyk(colorRegistry, rawSegColor) ?? { ...DEFAULT_COLOR_CMYK },
           ...(edgeColorSpec !== undefined ? { colorSpec: edgeColorSpec } : {}),
           style: seg.style,
           lineIndex: seg.lineIndex,
@@ -1150,9 +1147,7 @@ export class TableEngine {
           rawDiagonalColor !== undefined &&
           !isSkippableShapePaintColorName(rawDiagonalColor)
         ) {
-          const diagColor = colorRegistry
-            ? colorRegistry.get(rawDiagonalColor)
-            : { ...DEFAULT_COLOR_CMYK };
+          const diagColor = resolveOptionalPrintCmyk(colorRegistry, rawDiagonalColor) ?? { ...DEFAULT_COLOR_CMYK };
           const diagColorSpec = resolveOptionalPrintColorSpec(colorRegistry, rawDiagonalColor, {
             ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
             ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
