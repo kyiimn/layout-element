@@ -3393,9 +3393,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
-    const fillCss = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE
-      ? resolveTextFillCssColor(fillPaint.name, fillPaint.tint)
-      : undefined;
+    const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
     const outlineCss = outlineEm > 0 && fs > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)

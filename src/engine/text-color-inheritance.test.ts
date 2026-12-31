@@ -252,4 +252,68 @@ describe("P50 matrix C: implicit secondary channel tint/overprint reset", () => 
     expect("colorTint" in payload!.textStylePatch).toBe(false);
     expect("colorOverprint" in payload!.textStylePatch).toBe(false);
   });
+
+  it("P65-M-B: PageEngine.effectiveTextStyle resets coupled tint/overprint across 4 layers and preserves non-color overrides", async () => {
+    const { PageEngine } = await import("./page-engine");
+    const page = PageEngine.create(
+      {
+        id: "p65-m-b",
+        width: 210,
+        height: 297,
+        paddingTop: 10,
+        paddingBottom: 10,
+        paddingLeft: 10,
+        paddingRight: 10,
+        columns: 1,
+        gap: 0,
+        styleName: "PageStyle",
+        textStyle: { fontSize: 14 },
+        children: [],
+      } as unknown as Parameters<typeof PageEngine.create>[0],
+      {} as unknown as Parameters<typeof PageEngine.create>[1],
+      {} as unknown as Parameters<typeof PageEngine.create>[2],
+      96 / 25.4,
+    );
+    page.docDefaults = {
+      styleName: "DocStyle",
+      textStyle: { color: "DocSpot", colorTint: 35, colorOverprint: true, outlineColor: "DocOut", outlineColorTint: 20, outlineColorOverprint: true },
+      styles: [
+        {
+          name: "DocStyle",
+          type: "paragraph",
+          textStyle: {
+            underlineColor: "UndA",
+            underlineColorTint: 50,
+            underlineColorOverprint: true,
+            breaklineColor: "BrkA",
+            breaklineColorTint: 60,
+            breaklineColorOverprint: true,
+          },
+        },
+        {
+          name: "PageStyle",
+          type: "paragraph",
+          textStyle: {
+            color: "PageSpot",
+            underlineColor: "UndB",
+          },
+        },
+      ],
+    } as unknown as typeof page.docDefaults;
+    const eff = page.effectiveTextStyle;
+    expect(eff.color).toBe("PageSpot");
+    expect("colorTint" in eff).toBe(false);
+    expect("colorOverprint" in eff).toBe(false);
+    expect(eff.underlineColor).toBe("UndB");
+    expect("underlineColorTint" in eff).toBe(false);
+    expect("underlineColorOverprint" in eff).toBe(false);
+    // Unchanged channels preserve coupled tint/overprint
+    expect(eff.outlineColor).toBe("DocOut");
+    expect(eff.outlineColorTint).toBe(20);
+    expect(eff.outlineColorOverprint).toBe(true);
+    expect(eff.breaklineColor).toBe("BrkA");
+    expect(eff.breaklineColorTint).toBe(60);
+    expect(eff.breaklineColorOverprint).toBe(true);
+    expect(eff.fontSize).toBe(14);
+  });
 });

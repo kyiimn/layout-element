@@ -2421,4 +2421,24 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
       cssSpy.mockRestore();
     }
   });
+
+  it("P65-M-F (T3-01): optimistic inline [None] renders transparent and omits data-overprint", async () => {
+    const { TextEditController } = await import("@/edit/text-edit-controller");
+    const span = document.createElement("span");
+    span.style.color = "rgb(255, 0, 0)";
+    const fakeCtrl = Object.create(TextEditController.prototype) as {
+      _applyOptimisticInlineOverrides: (
+        el: HTMLSpanElement,
+        inlineStyle: TextInlineStyle | undefined,
+        model: { declaredTextStyle: Record<string, unknown>; inheritStyle: Record<string, unknown>; fontSize: number },
+      ) => void;
+    };
+    fakeCtrl._applyOptimisticInlineOverrides(
+      span,
+      { color: "[None]", colorOverprint: true },
+      { declaredTextStyle: {}, inheritStyle: { color: "SpotRed" }, fontSize: 12 },
+    );
+    expect(span.style.color).toBe("transparent");
+    expect(span.hasAttribute("data-overprint")).toBe(false);
+  });
 });

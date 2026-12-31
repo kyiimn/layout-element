@@ -17,6 +17,7 @@ import {
   ColorResolver,
   combineSubtractiveTintPercent,
   createDefaultSystemSwatches,
+  isForbiddenSwatchKey,
   isLegacyCmykColor,
   isPlainObjectRecord,
   isReservedSpotColorantName,
@@ -78,7 +79,7 @@ import { join } from "node:path";
 import { normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
+import { isTextFillOverprintActive, isVisibleColorOverprint, normalizeLookupColorName, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
 import { isNodeJs } from "./image-decoder";
 import { mergeMasterCanvasData } from "./master-ops";
 import {
@@ -4795,6 +4796,117 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       // WU-P58-04 exact-match preserved for custom swatch keys
       expect(resolver.isSpot(" SpotA ")).toBe(false);
       expect(resolver.getCSSColor(" SpotA ")).toBe("#000000");
+    });
+  });
+
+  describe("Patch 65 — Public Contract Matrix (P65-M-A, C, D, E)", () => {
+    it("P65-M-A: container round-trip invariant across init/keys/has/rawEntry/normalizeDocumentData/collectSwatchInternalReferences", () => {
+      const hostile: Record<string, unknown> = {
+        default: { c: 0, m: 255, y: 0, k: 0 },
+        " default ": { c: 0, m: 255, y: 0, k: 0 },
+        "\tdefault\n": { c: 0, m: 255, y: 0, k: 0 },
+        constructor: { c: 0, m: 255, y: 0, k: 0 },
+        prototype: { c: 0, m: 255, y: 0, k: 0 },
+        " [None] ": { c: 0, m: 255, y: 0, k: 0 },
+        " SpotA ": { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        "": { c: 0, m: 255, y: 0, k: 0 },
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+        ProcessBlue: { c: 255, m: 128, y: 0, k: 0 },
+      };
+      Object.defineProperty(hostile, "__proto__", {
+        enumerable: true,
+        configurable: true,
+        value: { c: 255, m: 0, y: 0, k: 0 },
+      });
+
+      const resolver = new ColorResolver();
+      expect(() => resolver.init(hostile as CMYKColorSet)).not.toThrow();
+
+      const reg = ColorRegistry.getInstance();
+      const prevReady = reg.ready;
+      try {
+        expect(() => reg.init(hostile as CMYKColorSet)).not.toThrow();
+        for (const k of resolver.keys()) {
+          expect(isForbiddenSwatchKey(k)).toBe(false);
+          expect(resolver.has(k)).toBe(true);
+          expect(() => resolver.get(k)).not.toThrow();
+          expect(() => resolver.getCSSColor(k)).not.toThrow();
+          expect(() => resolver.getPrintColorSpec(k)).not.toThrow();
+          expect(() => resolver.isSpot(k)).not.toThrow();
+          expect(() => resolver.rawEntry(k)).not.toThrow();
+        }
+        for (const forbidden of ["default", " default ", "\tdefault\n", "__proto__", "constructor", "prototype"]) {
+          expect(isForbiddenSwatchKey(forbidden)).toBe(true);
+          expect(resolver.keys()).not.toContain(forbidden);
+          expect(resolver.has(forbidden)).toBe(false);
+          expect(resolver.rawEntry(forbidden)).toBeUndefined();
+        }
+      } finally {
+        if (!prevReady) {
+          (reg as unknown as { _ready: boolean })._ready = false;
+        }
+      }
+
+      const norm = normalizeDocumentData(
+        makeMinimalDoc({ id: "p65-m-a", colors: hostile as CMYKColorSet }),
+      );
+      expect(Object.prototype.hasOwnProperty.call(norm.colors ?? {}, "default")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(norm.colors ?? {}, " default ")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(norm.colors ?? {}, "\tdefault\n")).toBe(false);
+
+      const refs = collectSwatchInternalReferences({
+        default: { kind: "tint", parentName: "SpotA", tint: 50 },
+        " default ": { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 50 }] },
+      } as CMYKColorSet);
+      expect(refs.size).toBe(0);
+    });
+
+    it("P65-M-D: padded custom Lab and CMYK spot keys align across getCSSColor, getPrintColorSpec, and isSpot", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        " SpotLab ": { kind: "base", colorType: "spot", colorModel: "lab", lab: { l: 55, a: 40, b: 30 }, spotName: "SpotLab" },
+        SpotLab: { kind: "base", colorType: "spot", colorModel: "lab", lab: { l: 55, a: 40, b: 30 }, spotName: "SpotLab" },
+        " SpotCmyk ": { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotCmyk" },
+        SpotCmyk: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotCmyk" },
+      });
+
+      // Lab-only padded key falls back consistently to K100 / #000000 / non-spot
+      expect(resolver.isSpot(" SpotLab ")).toBe(false);
+      expect(resolver.getCSSColor(" SpotLab ")).toBe("#000000");
+      const labSpec = resolver.getPrintColorSpec(" SpotLab ");
+      expect(labSpec.kind).toBe("process");
+      if (labSpec.kind === "process") {
+        expect(labSpec.cmyk).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+      }
+
+      // CMYK-backed padded key degrades consistently to process CMYK / #FF00FF / non-spot
+      expect(resolver.isSpot(" SpotCmyk ")).toBe(false);
+      expect(resolver.getCSSColor(" SpotCmyk ")).toBe("#FF00FF");
+      const cmykSpec = resolver.getPrintColorSpec(" SpotCmyk ");
+      expect(cmykSpec.kind).toBe("process");
+      if (cmykSpec.kind === "process") {
+        expect(cmykSpec.cmyk).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+      }
+
+      expect(resolver.isSpot("SpotLab")).toBe(true);
+      expect(resolver.getCSSColor("SpotLab")).not.toBe("#000000");
+      expect(resolver.getPrintColorSpec("SpotLab").kind).toBe("spot");
+
+      expect(resolver.isSpot("SpotCmyk")).toBe(true);
+      expect(resolver.getPrintColorSpec("SpotCmyk").kind).toBe("spot");
+    });
+
+    it("P65-M-E: css-color public helpers safely tolerate non-string inputs", () => {
+      const badInputs: unknown[] = [null, undefined, 123, {}];
+      for (const bad of badInputs) {
+        expect(normalizeLookupColorName(bad as string)).toBe("");
+        expect(() => isVisibleColorOverprint(bad as string, true)).not.toThrow();
+        expect(() => isTextFillOverprintActive(bad as string, true)).not.toThrow();
+        expect(() => resolveCssColorName(bad as string)).not.toThrow();
+        expect(resolveOptionalCssColor(bad as string)).toBeUndefined();
+        expect(() => resolveTextFillCssColor(bad as string)).not.toThrow();
+        expect(resolveShapePaintCssColor(bad as string)).toBeUndefined();
+      }
     });
   });
 });

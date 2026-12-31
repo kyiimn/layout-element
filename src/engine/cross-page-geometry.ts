@@ -22,6 +22,7 @@ import type { CrossPageDescriptor, FrameData, PageData, ParagraphStyle, TextStyl
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { pairGutterMm } from "./bleed";
+import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
 
 /** 면-로컬 또는 행-로컬 mm 사각형. */
 export type CrossPageRect = { left: number; top: number; width: number; height: number };
@@ -101,7 +102,7 @@ const createGridCalculator = (
     columns: page.columns,
     gap: page.gap,
     paragraphStyle: { ...docMeta.paragraphStyle, ...page.paragraphStyle },
-    textStyle: { ...docMeta.textStyle, ...page.textStyle },
+    textStyle: mergeCoupledTextColorLayer(docMeta.textStyle ?? {}, page.textStyle ?? {}),
     isFrame: false,
   });
 };

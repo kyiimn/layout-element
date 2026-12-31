@@ -1197,11 +1197,6 @@ export const synchronizeBookDocument = (
     target.inkManager !== undefined ? clone(target.inkManager) : undefined,
     colorsOutcome.nfcRemapMap,
   );
-  const remappedMixedInkGroups = remapMixedInkGroupsByNfcMap(
-    working.mixedInkGroups,
-    colorsOutcome.nfcRemapMap,
-  );
-  if (remappedMixedInkGroups !== undefined) working.mixedInkGroups = remappedMixedInkGroups;
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
     remapDocumentColorNamesInPlace(working, (name) =>

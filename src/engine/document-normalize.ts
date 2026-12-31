@@ -46,6 +46,7 @@ import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
+  isForbiddenSwatchKey,
   isPlainObjectRecord,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
@@ -189,7 +190,7 @@ const normalizeColorSetWithRemap = (
   const result: CMYKColorSet = {};
   const seenSpotKeyPlates = new Map<string, string>();
   for (const { name, entry } of orderedEntries) {
-    if (FORBIDDEN_INK_KEYS.has(name) || name === "default") continue;
+    if (isForbiddenSwatchKey(name)) continue;
     if (!isValidIdentifierString(name)) continue;
     if (!isPlainObjectRecord(entry)) continue;
     try {

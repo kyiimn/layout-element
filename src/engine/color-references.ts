@@ -37,6 +37,7 @@ import {
 } from "@/types";
 import {
   combineSubtractiveTintPercent,
+  isForbiddenSwatchKey,
   isLegacyCmykColor,
   isPlainObjectRecord,
   isReservedSpotColorantName,
@@ -559,7 +560,7 @@ export const visitDocumentColorSlots = (
 
   if (isPlainObjectRecord(doc.colors)) {
     for (const [swatchKey, entry] of Object.entries(doc.colors)) {
-      if (FORBIDDEN_INK_KEYS.has(swatchKey) || swatchKey === "default") continue;
+      if (isForbiddenSwatchKey(swatchKey)) continue;
       if (!isPlainObjectRecord(entry) || !("kind" in entry)) continue;
       if (entry.kind === "tint") {
         if (typeof entry.parentName === "string" && entry.parentName !== "") {
@@ -925,9 +926,7 @@ const collectAffectedMixedInkKeys = (
  */
 const assertValidMutationTargetName = (name: string): void => {
   if (
-    typeof name !== "string" ||
-    FORBIDDEN_INK_KEYS.has(name) ||
-    name === "default" ||
+    isForbiddenSwatchKey(name) ||
     (!SYSTEM_SWATCH_NAMES.has(name) && !isValidIdentifierString(name))
   ) {
     throw new Error(`Invalid target swatch name "${String(name)}"`);
@@ -1528,7 +1527,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
   );
 
   return Object.keys(colors).filter((name) => {
-    if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
+    if (isForbiddenSwatchKey(name)) return false;
     if (SYSTEM_SWATCH_NAMES.has(name)) return false;
     if (used.has(name)) return false;
     const raw = colors[name];
@@ -1578,16 +1577,16 @@ export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): 
   const refs = new Set<string>();
   if (!set || !isPlainObjectRecord(set)) return refs;
   for (const [key, entry] of Object.entries(set)) {
-    if (FORBIDDEN_INK_KEYS.has(key) || entry === undefined) continue;
+    if (isForbiddenSwatchKey(key) || entry === undefined) continue;
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined) continue;
     if (normalized.kind === "tint") {
-      if (normalized.parentName !== "" && !FORBIDDEN_INK_KEYS.has(normalized.parentName)) {
+      if (normalized.parentName !== "" && !isForbiddenSwatchKey(normalized.parentName)) {
         refs.add(normalized.parentName);
       }
     } else if (normalized.kind === "mixed-ink") {
       for (const comp of normalized.components) {
-        if (comp.type === "spot" && comp.name !== "" && !FORBIDDEN_INK_KEYS.has(comp.name)) {
+        if (comp.type === "spot" && comp.name !== "" && !isForbiddenSwatchKey(comp.name)) {
           refs.add(comp.name);
         }
       }

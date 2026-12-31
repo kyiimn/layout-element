@@ -18,6 +18,7 @@ export type DomOverprintOptions = {
 };
 
 export const normalizeLookupColorName = (raw: string): string => {
+  if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (trimmed === "") return "";
   return normalizeReservedLookupName(raw);

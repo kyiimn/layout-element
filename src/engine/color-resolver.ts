@@ -185,8 +185,7 @@ export const isValidIdentifierString = (value: unknown): value is string =>
   typeof value === "string" &&
   value.trim().length > 0 &&
   value === value.trim() &&
-  value !== "default" &&
-  !FORBIDDEN_SWATCH_KEYS.has(value) &&
+  !isForbiddenSwatchKey(value) &&
   !hasControlChar(value) &&
   !hasLoneUtf16Surrogate(value);
 
@@ -200,7 +199,7 @@ export const normalizeSpotColorantName = (raw: string | undefined): string | nul
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || raw !== trimmed) return null;
-  if (FORBIDDEN_SWATCH_KEYS.has(raw) || raw === "default") return null;
+  if (isForbiddenSwatchKey(raw)) return null;
   if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
   if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed) || hasLoneUtf16Surrogate(raw)) return null;
   if (getPdfNameInternalByteLength(trimmed) > MAX_PDF_NAME_BYTES) return null;
@@ -220,7 +219,7 @@ export const isReservedSpotColorantName = (name: string): boolean => {
  * non-system, non-reserved, non-forbidden identifier within PDF Name byte limits.
  */
 export const isValidInkManagerKey = (key: string): boolean => {
-  if (FORBIDDEN_SWATCH_KEYS.has(key) || key === "default") return false;
+  if (isForbiddenSwatchKey(key)) return false;
   if (!isValidIdentifierString(key)) return false;
   if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
   if (getPdfNameInternalByteLength(key) > MAX_PDF_NAME_BYTES) return false;
@@ -241,6 +240,7 @@ export const isValidInkManagerKey = (key: string): boolean => {
  */
 export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
   overrideByPlate: Map<string, T>,
+  onDeleteAlias?: (plate: string, entry: T) => void,
 ): void {
   for (const startPlate of overrideByPlate.keys()) {
     const visitedPlates = new Set<string>([startPlate]);
@@ -249,11 +249,18 @@ export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
       const entry = overrideByPlate.get(currentPlate);
       if (!entry) break;
       const next = entry.aliasTo;
-      if (typeof next !== "string" || next === "" || FORBIDDEN_SWATCH_KEYS.has(next)) break;
+      if (typeof next !== "string" || next === "" || isForbiddenSwatchKey(next)) break;
       if (normalizeSpotColorantName(next) === null) break;
       const nextPlate = normalizeSpotPlateKey(next);
       if (visitedPlates.has(nextPlate)) {
-        delete entry.aliasTo;
+        if (onDeleteAlias) {
+          onDeleteAlias(currentPlate, entry);
+        } else {
+          const desc = Object.getOwnPropertyDescriptor(entry, "aliasTo");
+          if (!Object.isFrozen(entry) && (!desc || desc.configurable)) {
+            delete entry.aliasTo;
+          }
+        }
         break;
       }
       if (!overrideByPlate.has(nextPlate)) break;
@@ -492,8 +499,7 @@ export const isValidMixedInkSpotComponent = (
     typeof componentName !== "string" ||
     componentName.trim().length === 0 ||
     componentName !== componentName.trim() ||
-    FORBIDDEN_SWATCH_KEYS.has(componentName) ||
-    componentName === "default" ||
+    isForbiddenSwatchKey(componentName) ||
     SYSTEM_SWATCH_NAMES.has(componentName)
   ) {
     return false;
@@ -1055,7 +1061,7 @@ export class ColorResolver {
     if (isPlainObjectRecord(colorSet)) {
       const snapshot: CMYKColorSet = Object.create(null);
       for (const [k, v] of Object.entries(colorSet)) {
-        if (FORBIDDEN_SWATCH_KEYS.has(k) || k === "default") continue;
+        if (isForbiddenSwatchKey(k)) continue;
         snapshot[k] = cloneSwatchSnapshot(v) as ColorSwatchEntry;
       }
       this._colorSet = snapshot;
@@ -1142,7 +1148,7 @@ export class ColorResolver {
 
   private _resolveEntry(name: string): NormalizedColorSwatch | undefined {
     const key = this._canonicalizeLookupName(name);
-    if (typeof key !== "string" || FORBIDDEN_SWATCH_KEYS.has(key) || key === "default") {
+    if (isForbiddenSwatchKey(key)) {
       return undefined;
     }
     if (SYSTEM_SWATCH_NAMES.has(key)) {
@@ -1170,6 +1176,12 @@ export class ColorResolver {
     return undefined;
   }
 
+  private _resolveValidSpotColorantName(name: string, swatch: BaseColorSwatch): string | null {
+    if (swatch.colorType !== "spot" || swatch.systemRole !== undefined) return null;
+    if (name !== name.trim()) return null;
+    return normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name));
+  }
+
   /**
    * Base 스와치의 Tint 미적용 대표 RGB를 반환한다.
    *
@@ -1186,9 +1198,7 @@ export class ColorResolver {
       return { r: 255, g: 255, b: 255 };
     }
     if (swatch.colorModel === "lab" && hasValidLab(swatch.lab)) {
-      const isValidSpot =
-        swatch.colorType === "spot" &&
-        normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name)) !== null;
+      const isValidSpot = this._resolveValidSpotColorantName(name, swatch) !== null;
       const isProcessLabWithoutCmyk =
         swatch.colorType === "process" && !hasValidCmyk(swatch.cmyk);
       if (!isValidSpot && !isProcessLabWithoutCmyk) {
@@ -1813,9 +1823,7 @@ export class ColorResolver {
 
     if (swatch.colorType === "spot") {
       // isSpot() 계약과 4-API 패리티: 앞뒤 공백이 있는 비정규화 키는 별색 판정을 차단한다.
-      const normalizedSpotName = name === name.trim()
-        ? normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name))
-        : null;
+      const normalizedSpotName = this._resolveValidSpotColorantName(name, swatch);
       if (normalizedSpotName === null) {
         return this._resolveProcessSpec(safeCmyk, effectiveTint, options, true);
       }
@@ -2015,12 +2023,7 @@ export class ColorResolver {
     const entry = this._resolveEntry(name);
     if (!entry) return false;
     if (entry.kind === "base") {
-      const effectiveSpotName = resolveEffectiveSpotName(entry.spotName, name);
-      return (
-        entry.colorType === "spot" &&
-        entry.systemRole === undefined &&
-        normalizeSpotColorantName(effectiveSpotName) !== null
-      );
+      return this._resolveValidSpotColorantName(name, entry) !== null;
     }
     if (entry.kind === "tint") {
       const parentName = entry.parentName;
@@ -2028,20 +2031,14 @@ export class ColorResolver {
         typeof parentName !== "string" ||
         parentName.trim().length === 0 ||
         parentName !== parentName.trim() ||
-        FORBIDDEN_SWATCH_KEYS.has(parentName) ||
-        parentName === "default" ||
+        isForbiddenSwatchKey(parentName) ||
         SYSTEM_SWATCH_NAMES.has(parentName)
       ) {
         return false;
       }
       const parent = this._resolveEntry(parentName);
       if (!parent || parent.kind !== "base") return false;
-      const effectiveSpotName = resolveEffectiveSpotName(parent.spotName, parentName);
-      return (
-        parent.colorType === "spot" &&
-        parent.systemRole === undefined &&
-        normalizeSpotColorantName(effectiveSpotName) !== null
-      );
+      return this._resolveValidSpotColorantName(parentName, parent) !== null;
     }
     return this._validateMixedInkComponents(entry.components);
   }
@@ -2144,7 +2141,7 @@ export class ColorResolver {
    */
   has(name: string): boolean {
     const key = this._canonicalizeLookupName(name);
-    if (typeof key !== "string" || key === "default" || FORBIDDEN_SWATCH_KEYS.has(key)) {
+    if (isForbiddenSwatchKey(key)) {
       return false;
     }
     return Object.prototype.hasOwnProperty.call(this._colorSet, key) || SYSTEM_SWATCH_NAMES.has(key);
@@ -2157,9 +2154,7 @@ export class ColorResolver {
    * @throws 없음
    */
   keys(): string[] {
-    return Object.keys(this._colorSet).filter(
-      (key) => key !== "default" && !FORBIDDEN_SWATCH_KEYS.has(key),
-    );
+    return Object.keys(this._colorSet).filter((key) => !isForbiddenSwatchKey(key));
   }
 
   /**
@@ -2171,7 +2166,7 @@ export class ColorResolver {
    */
   rawEntry(name: string): ColorSwatchEntry | undefined {
     const key = this._canonicalizeLookupName(name);
-    if (typeof key !== "string" || key === "default" || FORBIDDEN_SWATCH_KEYS.has(key)) {
+    if (isForbiddenSwatchKey(key)) {
       return undefined;
     }
     if (SYSTEM_SWATCH_NAMES.has(key)) {
@@ -2208,6 +2203,20 @@ export function normalizeReservedLookupName(name: string): string {
     return trimmed;
   }
   return name;
+}
+
+/**
+ * 스와치 맵 키·참조 이름으로 절대 허용되지 않는 금지 키인지 판별하는 단일 SSOT.
+ *
+ * - 비문자열, 프로토타입 오염 키(`__proto__`, `constructor`, `prototype`),
+ *   예약 리터럴 `"default"` 및 앞뒤 공백 변형(`" default "`, `"\tdefault\n"`)을 모두 차단한다.
+ * - `ColorResolver.init()`, `keys()`, `has()`, `rawEntry()`, `_resolveEntry()`, `_assertReadyName()`
+ *   및 `document-normalize.ts`·`color-references.ts`·`ink-alias.ts`의 모든 스와치 키 필터가
+ *   이 단일 함수를 공유하여 적재·열거·조회 간 비대칭 회귀를 구조적으로 방지한다.
+ */
+export function isForbiddenSwatchKey(key: unknown): boolean {
+  if (typeof key !== "string") return true;
+  return FORBIDDEN_SWATCH_KEYS.has(key) || normalizeReservedLookupName(key) === "default";
 }
 
 /**

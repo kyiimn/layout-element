@@ -12,6 +12,7 @@ import {
 } from "../types";
 import {
   breakPlateAliasCycles,
+  isForbiddenSwatchKey,
   isPlainObjectRecord,
   isValidIdentifierString,
   isValidInkManagerKey,
@@ -63,7 +64,7 @@ export const isValidCustomSpotAliasSwatch = (
  * Allows exact PDF process colorants or valid PDF spot colorant names only.
  */
 export const isValidInkAliasTargetName = (name: string): boolean => {
-  if (FORBIDDEN_INK_KEYS.has(name) || name === "default") return false;
+  if (isForbiddenSwatchKey(name)) return false;
   if (!isValidIdentifierString(name)) return false;
   if (INVALID_ALIAS_TARGETS.has(name)) return false;
   return PDF_PROCESS_COLORANT_NAMES.has(name) || normalizeSpotColorantName(name) !== null;
@@ -84,6 +85,28 @@ export const isValidInkAliasTargetName = (name: string): boolean => {
  * // SpotA -> SpotB, SpotB.aliasTo === undefined
  * ```
  */
+const clearAliasToSafe = (
+  inks: Record<string, SpotInkOverride>,
+  key: string,
+  entry: SpotInkOverride,
+): SpotInkOverride => {
+  const desc = Object.getOwnPropertyDescriptor(entry, "aliasTo");
+  if (!Object.isFrozen(entry) && (!desc || desc.configurable)) {
+    delete entry.aliasTo;
+    return entry;
+  }
+  if (!Object.isFrozen(inks)) {
+    const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
+    if (!keyDesc || keyDesc.writable) {
+      const copy: SpotInkOverride = { ...entry };
+      delete copy.aliasTo;
+      inks[key] = copy;
+      return copy;
+    }
+  }
+  return entry;
+};
+
 export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void => {
   if (!isPlainObjectRecord(inks)) return;
   const plateToKey = new Map<string, string>();
@@ -110,7 +133,12 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
       canonicalEntries.set(plate, entry as SpotInkOverride);
     }
   }
-  breakPlateAliasCycles(canonicalEntries);
+  breakPlateAliasCycles(canonicalEntries, (plate, entry) => {
+    const key = plateToKey.get(plate);
+    if (key === undefined) return;
+    const nextEntry = clearAliasToSafe(inks, key, entry);
+    canonicalEntries.set(plate, nextEntry);
+  });
   // Pass 2: 섀도된 비정본 키(예: NFC 공존 시 NFD 키)는 정본 간선을 변이하지 않고
   // 자신의 직접 자기참조(self-plate)만 정리한다.
   for (const key of validKeys) {
@@ -120,7 +148,7 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     if (!isPlainObjectRecord(entry)) continue;
     const next = entry.aliasTo;
     if (typeof next === "string" && next !== "" && normalizeSpotPlateKey(next) === plate) {
-      delete entry.aliasTo;
+      clearAliasToSafe(inks, key, entry);
     }
   }
 };

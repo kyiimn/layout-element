@@ -29,6 +29,7 @@ import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
 import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
+import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
 import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
@@ -373,12 +374,16 @@ export class PageEngine {
     const pageNamed = this._data.styleName
       ? resolveNamedStyle(this._data.styleName, this.docDefaults.styles, "paragraph")?.textStyle
       : undefined;
-    return {
-      ...docNamed,
-      ...this.docDefaults.textStyle,
-      ...pageNamed,
-      ...this._data.textStyle,
-    };
+    let merged: TextStyle = {};
+    if (docNamed) merged = mergeCoupledTextColorLayer(merged, docNamed);
+    if (this.docDefaults.textStyle) {
+      merged = mergeCoupledTextColorLayer(merged, this.docDefaults.textStyle);
+    }
+    if (pageNamed) merged = mergeCoupledTextColorLayer(merged, pageNamed);
+    if (this._data.textStyle) {
+      merged = mergeCoupledTextColorLayer(merged, this._data.textStyle);
+    }
+    return merged;
   }
 
   // ── 개별 setter (dirty 표시만, layout() 호출 시 원자 반영) ──

@@ -719,4 +719,67 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     );
     expect(drift2.driftedDocumentIds).toEqual([]);
   });
+
+  it("P65-M-G (T2-03): single-pass mixedInkGroups NFC/NFD remap reaches 0 drift after synchronizeBookDocument", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const spotNfc = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: nfc,
+    };
+    const spotNfd = { ...spotNfc, spotName: nfd };
+    const src: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source",
+      colors: { [nfc]: spotNfc },
+      mixedInkGroups: [
+        {
+          id: "g1",
+          name: "G1",
+          inks: [
+            { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+            { name: nfc, type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+          ],
+        },
+      ],
+    };
+    const tgt: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target",
+      colors: { [nfd]: spotNfd },
+      mixedInkGroups: [
+        {
+          id: "g1",
+          name: "G1",
+          inks: [
+            { name: "Cyan", type: "process", initialPct: 10, repeat: 2, incrementPct: 5 },
+            { name: nfd, type: "spot", initialPct: 20, repeat: 2, incrementPct: 5 },
+          ],
+        },
+      ],
+    };
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const { document: synced } = synchronizeBookDocument(src, tgt, {
+      colors: true,
+    });
+    expect(synced.mixedInkGroups?.[0]?.inks[1]?.name).toBe(nfc);
+    const driftAfter = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", synced],
+      ]),
+      { colors: true },
+    );
+    expect(driftAfter.driftedDocumentIds).toEqual([]);
+  });
 });

@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E: Blocked cases (40 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G: Blocked cases (51 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -71,6 +71,17 @@ const mustFail = [
   "export const r = new Range();",
   "export const i = new Image();",
   "export function a() { const g = globalThis; return g.document; }",
+  'export const g = globalThis.globalThis["document"];',
+  "export const n = globalThis.globalThis.navigator;",
+  "export const i = new globalThis.self.Image();",
+  "export const { document: d } = globalThis.globalThis;",
+  "const g = globalThis || self; export const d = g.document;",
+  "export const { document: d } = globalThis ?? {};",
+  "export const { document: d } = (0, globalThis);",
+  'export const d = Reflect.get(globalThis, "document");',
+  "const { g } = { g: globalThis }; export const d = g.document;",
+  "for (const g of [globalThis]) { void g.document; }",
+  "export const p = new Path2D();",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -79,7 +90,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E: Allowed cases (16 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G: Allowed cases (19 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -97,6 +108,9 @@ const mustPass = [
   "export function a() { const g = globalThis; void g; } export function b(g: { document: number }) { return g.document; }",
   "const g = globalThis; export function b(g: { document: number }) { return g.document; }",
   "class Image {} export const img = new Image();",
+  'export const r = (localObj: Record<string, unknown>) => Reflect.get(localObj, "document");',
+  "export const ok1 = (localObj: { document: number }) => { const { g } = { g: localObj }; return g.document; };",
+  "export const ok2 = (localObj: { document: number }) => { for (const g of [localObj]) { void g.document; } };",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);
