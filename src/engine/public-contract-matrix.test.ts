@@ -5471,6 +5471,31 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         },
       });
       expect(() => replaceColorInDocumentData(docForReplace, "SpotA", "SpotB")).not.toThrow();
+
+      // 4) book-sync: synchronizeBookDocument densifies sparse mixed-ink components via remapSwatchColorRefs
+      const { synchronizeBookDocument } = await import("./book-sync");
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const sparseSyncComps = new Array<{ type: "spot"; name: string; tint: number }>(2);
+      sparseSyncComps[1] = { type: "spot", name: nfd, tint: 50 };
+      const srcBook = makeMinimalDoc({
+        id: "p692-bs-src",
+        colors: {
+          [nfc]: makeSpot(nfc),
+          MixSync: { kind: "mixed-ink", components: sparseSyncComps } as never,
+        },
+      });
+      const tgtBook = makeMinimalDoc({
+        id: "p692-bs-tgt",
+        colors: {
+          [nfd]: makeSpot(nfd),
+        },
+      });
+      const { document: syncedDoc } = synchronizeBookDocument(srcBook, tgtBook, { colors: true });
+      const syncedComps = (syncedDoc.colors?.MixSync as { components?: unknown[] } | undefined)?.components;
+      expect(Array.isArray(syncedComps)).toBe(true);
+      expect(syncedComps).not.toBe(sparseSyncComps);
+      expect(0 in syncedComps! && 1 in syncedComps!).toBe(true);
     });
 
     it("P69.2-M-B (R2): isPrototypePollutionKey blocks pollution keys while preserving non-swatch 'default' IDs and keys", async () => {
