@@ -1745,26 +1745,22 @@ describe("spot color DOM component regressions", () => {
     expect(host.querySelector("[data-footnote-area='rule-0']")).toBeNull();
   });
 
-  it("P59-M-G (T3-02, T3-04, T3-06): image colorizeTint=0 clears overprint, implicit [Black] outline stays visible, transparent footnote outline omitted", async () => {
+  it("P59-M-G (T3-02, T3-04, T3-06): image colorizeTint=0 clears overprint, implicit [Black] outline stays visible, transparent footnote outline omitted", () => {
     ColorRegistry.getInstance().init({
       ...colorSet,
       CyanProc: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
       NoneTint: { kind: "tint", parentName: "[None]", tint: 50 },
     });
     // T3-02: image.element.ts colorizeTint setter syncs host data-overprint
-    const docEl = await mountDocument();
-    const img = docEl.querySelector("#image-dom") as LayoutImageElement | null;
-    if (img) {
-      img.colorizeColor = "CyanProc";
-      img.colorizeOverprint = true;
-      img.colorizeTint = 50;
-      expect(img.getAttribute("data-overprint")).toBe("true");
-      img.colorizeTint = 0;
-      expect(img.hasAttribute("data-overprint")).toBe(false);
-      img.colorizeTint = 50;
-      expect(img.getAttribute("data-overprint")).toBe("true");
-    }
-    docEl.remove();
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.colorizeColor = "CyanProc";
+    img.colorizeOverprint = true;
+    img.colorizeTint = 50;
+    expect(img.getAttribute("data-overprint")).toBe("true");
+    img.colorizeTint = 0;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+    img.colorizeTint = 50;
+    expect(img.getAttribute("data-overprint")).toBe("true");
 
     // T3-04: implicit [Black] outline in optimistic inline overrides
     const span = document.createElement("span");
