@@ -1,8 +1,8 @@
 import { ColorRegistry } from "@/resource";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, SYSTEM_SWATCH_PAPER } from "@/types";
 
 /**
- * 색상 이름이 명시적으로 존재하고 `[None]`이 아닐 때만 overprint 활성 여부를 반환한다.
+ * 색상 이름이 명시적으로 존재하고 `[None]`/`[Paper]`가 아닐 때만 overprint 활성 여부를 반환한다.
  */
 export const isVisibleColorOverprint = (
   colorName: string | undefined,
@@ -11,7 +11,7 @@ export const isVisibleColorOverprint = (
 ): boolean => {
   if (overprint !== true || typeof colorName !== "string") return false;
   const trimmed = colorName.trim();
-  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE) return false;
+  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === SYSTEM_SWATCH_PAPER) return false;
   if (resolvedCssColor === "transparent") return false;
   return true;
 };
@@ -23,10 +23,11 @@ export const isTextFillOverprintActive = (
   colorName: string | undefined,
   overprint: boolean | undefined,
   resolvedCssColor?: string,
-): boolean =>
-  overprint === true &&
-  colorName?.trim() !== SYSTEM_SWATCH_NONE &&
-  resolvedCssColor !== "transparent";
+): boolean => {
+  if (overprint !== true || resolvedCssColor === "transparent") return false;
+  const trimmed = colorName?.trim();
+  return trimmed !== SYSTEM_SWATCH_NONE && trimmed !== SYSTEM_SWATCH_PAPER;
+};
 
 /**
  * 색상 이름을 CSS hex로 해석한다 — DOM 표면(각주 glyph 렌더·노트 커밋 DOM 커서 등)이

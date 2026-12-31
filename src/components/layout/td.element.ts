@@ -9,7 +9,7 @@ import {
   SYSTEM_SWATCH_NONE,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -295,6 +295,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._diagonalTint === next) return;
     this._diagonalTint = next;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
 
@@ -655,8 +656,9 @@ export class LayoutTableCellElement extends HTMLElement {
     }
 
     const colorRegistry = ColorRegistry.getInstance();
-    const resolvedBgCss = this._backgroundColor && this._backgroundColor.trim() !== SYSTEM_SWATCH_NONE
-      ? colorRegistry.getCSSColor(this._backgroundColor.trim(), this._backgroundTint)
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
       : 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const bg = backgroundNone
@@ -716,7 +718,8 @@ export class LayoutTableCellElement extends HTMLElement {
     const widthPx = width * ppm;
     const heightPx = height * ppm;
 
-    const cssColor = ColorRegistry.getInstance().getCSSColor(this._diagonalColor, this._diagonalTint);
+    const cssColor = resolveOptionalCssColor(this._diagonalColor, this._diagonalTint);
+    if (!cssColor || cssColor === 'transparent') return;
     const widthPxBorder = Math.max(1, Math.ceil(this._diagonalWidth * ppm));
 
     for (const dir of this._diagonals) {

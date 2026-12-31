@@ -31,6 +31,7 @@ import type {
   TextStyle,
 } from "@/types";
 import {
+  MAX_DEVICEN_CHANNELS,
   PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
 } from "@/types";
@@ -790,7 +791,7 @@ const cleanupMixedInksAfterReplacement = (
     components = mergeMixedComponents(components, colors);
     const hasSpot = components.some((comp) => comp.type === "spot");
 
-    if (components.length === 0 || !hasSpot) {
+    if (components.length === 0 || !hasSpot || components.length > MAX_DEVICEN_CHANNELS) {
       degenerateKeys.add(mixedKey);
       delete colors[mixedKey];
       continue;
@@ -1205,14 +1206,16 @@ export const renameColorInDocumentData = (
         "linkedExternal" in rawFrom &&
         rawFrom.linkedExternal === true &&
         (!("spotName" in rawFrom) || rawFrom.spotName === undefined || rawFrom.spotName === "");
+      const canPreserveFromAsSpotName =
+        isLinkedExternalWithoutSpotName && normalizeSpotColorantName(from) !== null;
       if (!isValidInkManagerKey(to)) {
         throw new Error(`Invalid spot target swatch name "${to}"`);
       }
-      if (!fromNorm.spotName && !isLinkedExternalWithoutSpotName && normalizeSpotColorantName(to) === null) {
+      if (!fromNorm.spotName && !canPreserveFromAsSpotName && normalizeSpotColorantName(to) === null) {
         throw new Error(`Invalid spot target swatch name "${to}"`);
       }
       const targetKeyPlate = normalizeSpotPlateKey(to);
-      const targetEffectiveSpotName = fromNorm.spotName ?? (isLinkedExternalWithoutSpotName ? from : to);
+      const targetEffectiveSpotName = fromNorm.spotName ?? (canPreserveFromAsSpotName ? from : to);
       const targetPlateKey = normalizeSpotPlateKey(targetEffectiveSpotName);
       for (const [existingKey, existingRaw] of Object.entries(doc.colors)) {
         if (existingKey === from || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
@@ -1254,6 +1257,7 @@ export const renameColorInDocumentData = (
       && renamedEntry.kind === "base"
       && renamedEntry.linkedExternal === true
       && (renamedEntry.spotName === undefined || renamedEntry.spotName === "")
+      && normalizeSpotColorantName(from) !== null
     ) {
       renamedEntry.spotName = from;
     }

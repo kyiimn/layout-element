@@ -563,7 +563,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     if (colors !== undefined) {
       this._colors = Object.keys(colors).length > 0 ? colors : undefined;
-      void ColorRegistry.getInstance().init(colors);
+      void ColorRegistry.getInstance().init(colors).catch(() => {});
     }
     if (options !== undefined && 'mixedInkGroups' in options) {
       this._mixedInkGroups = options.mixedInkGroups !== undefined && options.mixedInkGroups.length > 0
@@ -604,8 +604,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     for (const el of this.querySelectorAll('x-layout-text-frame')) {
       (el as LayoutTextFrameElement).refreshStyleResources();
     }
-    for (const el of this.querySelectorAll('x-layout-frame, x-layout-table, x-layout-td')) {
+    for (const el of this.querySelectorAll('x-layout-frame, x-layout-td')) {
       (el as unknown as { layout?: () => void }).layout?.();
+    }
+    for (const el of this.querySelectorAll('x-layout-table')) {
+      const tbl = el as unknown as { refreshStyleResources?: () => void; layout?: () => void };
+      if (typeof tbl.refreshStyleResources === 'function') tbl.refreshStyleResources();
+      else tbl.layout?.();
     }
     for (const el of this.querySelectorAll('x-layout-image')) {
       const img = el as unknown as { refreshStyleResources?: () => void; render?: () => Promise<void> };

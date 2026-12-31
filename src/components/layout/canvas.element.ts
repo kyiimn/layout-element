@@ -26,6 +26,7 @@ import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
+import { resolveOptionalCssColor } from "@/utils";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -61,14 +62,24 @@ const resolveCanvasRunPaint = (
     ? resolveTextRunPaintColor(inline, ts, fallbackStyle, kind, inherit)
     : resolveTextRunPaintColor(inline, ts, inherit, kind);
 
+const resolveCanvasColorSafe = (
+  colorRegistry: ColorRegistry,
+  name: string,
+  tint: number | undefined,
+): string => {
+  const trimmed = name.trim();
+  const effective = trimmed !== '' ? trimmed : SYSTEM_SWATCH_BLACK;
+  try {
+    return colorRegistry.getCSSColor(effective, tint);
+  } catch {
+    return resolveOptionalCssColor(effective, tint) ?? 'transparent';
+  }
+};
+
 const resolveCanvasPaintCss = (
   colorRegistry: ColorRegistry,
   paint: { name: string; tint: number },
-): string =>
-  colorRegistry.getCSSColor(
-    paint.name !== '' ? paint.name : SYSTEM_SWATCH_BLACK,
-    paint.tint,
-  );
+): string => resolveCanvasColorSafe(colorRegistry, paint.name, paint.tint);
 
 /** 걸침 돌출 bleed (mm) — 행두/행말 돌출량 상한 근사(글자 폭 ≤ 라인 폭 전제). */
 const HANG_BLEED_MM = 20;
@@ -564,13 +575,17 @@ export class LayoutCanvasElement extends HTMLElement {
     const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const fontSizeMm = cmd.fontSizeMm;
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
-    if (!hasFill && !hasOutline) return;
-    const cssColor = hasFill
+    const rawFillCss = paintedColor.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
+    const hasFill = rawFillCss !== 'transparent';
+    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
+    const rawOutlineCss = ol > 0 && outlinePaint !== null && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
+      ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
+      : 'transparent';
+    const hasOutline = rawOutlineCss !== 'transparent';
+    if (!hasFill && !hasOutline) return;
+    const cssColor = rawFillCss;
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
@@ -669,13 +684,17 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const hasFill = paintedColor.name !== SYSTEM_SWATCH_NONE;
-    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const hasOutline = ol > 0 && outlinePaint !== null && outlinePaint.name !== SYSTEM_SWATCH_NONE;
-    if (!hasFill && !hasOutline) return;
-    const cssColor = hasFill
+    const rawFillCss = paintedColor.name.trim() !== SYSTEM_SWATCH_NONE
       ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
+    const hasFill = rawFillCss !== 'transparent';
+    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
+    const rawOutlineCss = ol > 0 && outlinePaint !== null && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
+      ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
+      : 'transparent';
+    const hasOutline = rawOutlineCss !== 'transparent';
+    if (!hasFill && !hasOutline) return;
+    const cssColor = rawFillCss;
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
@@ -774,9 +793,10 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
-    if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
-    const effectiveColorName = cmd.colorName !== '' ? cmd.colorName : SYSTEM_SWATCH_BLACK;
-    const cssColor = colorRegistry.getCSSColor(effectiveColorName, cmd.tint);
+    const trimmed = cmd.colorName.trim();
+    if (trimmed === SYSTEM_SWATCH_NONE) return;
+    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.tint);
+    if (!cssColor || cssColor === 'transparent') return;
     ctx.save();
     ctx.strokeStyle = cssColor;
     ctx.lineWidth = Math.max(0.5, cmd.weightMm * ppm);
@@ -798,9 +818,10 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
-    if (cmd.colorName === SYSTEM_SWATCH_NONE) return;
-    const effectiveColorName = cmd.colorName !== '' ? cmd.colorName : SYSTEM_SWATCH_BLACK;
-    const cssColor = colorRegistry.getCSSColor(effectiveColorName, cmd.colorTint);
+    const trimmed = cmd.colorName.trim();
+    if (trimmed === SYSTEM_SWATCH_NONE) return;
+    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.colorTint);
+    if (!cssColor || cssColor === 'transparent') return;
     ctx.save();
     ctx.fillStyle = cssColor;
     ctx.fillRect(

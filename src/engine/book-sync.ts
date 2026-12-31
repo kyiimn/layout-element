@@ -37,7 +37,8 @@ import {
   mergeMixedComponents,
   remapDocumentColorNamesInPlace,
 } from "./color-references";
-import { isValidMixedInkSpotComponent, normalizeSpotPlateKey } from "./color-resolver";
+import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
+import { clampTintPercent } from "./tint";
 import {
   sanitizeInkManagerScalars,
   sanitizeMixedInkGroupInks,
@@ -227,6 +228,38 @@ export const resolveBookStyleSourceId = (book: BookData): string | null =>
     ? book.styleSourceDocumentId
     : (book.documents[0]?.id ?? null);
 
+const canonicalizeSyncSwatch = (raw: unknown): CMYKColorSet[string] => {
+  const cloned = clone(raw) as CMYKColorSet[string];
+  if (raw === null || typeof raw !== "object") return cloned;
+  try {
+    return sanitizeSwatchForSerialization(cloned);
+  } catch {
+    return cloned;
+  }
+};
+
+const TINT_STYLE_KEYS = [
+  "colorTint",
+  "outlineColorTint",
+  "underlineColorTint",
+  "breaklineColorTint",
+] as const;
+
+const canonicalizeSyncStyle = <T extends NamedStyleDefinition>(style: T): T => {
+  const cloned = clone(style);
+  const ts = cloned.textStyle;
+  if (ts && typeof ts === "object") {
+    const rec = ts as Record<string, unknown>;
+    for (const k of TINT_STYLE_KEYS) {
+      if (rec[k] !== undefined) {
+        const clamped = clampTintPercent(rec[k] as number);
+        rec[k] = Object.is(clamped, -0) ? 0 : clamped;
+      }
+    }
+  }
+  return cloned;
+};
+
 const planNamedStyles = (
   source: NamedStyles | undefined,
   target: NamedStyles | undefined,
@@ -246,14 +279,14 @@ const planNamedStyles = (
     const idx = next.findIndex(
       (t) => t.name === sourceStyle.name && isCharacterStyle(t) === character,
     );
-    const incoming = clone(sourceStyle);
+    const incoming = canonicalizeSyncStyle(sourceStyle);
     if (idx < 0) {
       next.push(incoming);
       events.push({ category, kind: "added", key });
       continue;
     }
     const existing = next[idx];
-    if (existing !== undefined && areStructuredValuesEqual(existing, incoming)) {
+    if (existing !== undefined && areStructuredValuesEqual(canonicalizeSyncStyle(existing), incoming)) {
       events.push({ category, kind: "unchanged", key });
     } else {
       next[idx] = incoming;
@@ -312,7 +345,11 @@ const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
   options: BookSyncOptions,
-): BookSyncPlanOutcome<CMYKColorSet> & { deletedMixedKeys?: ReadonlySet<string>; demotedSpotKeys?: ReadonlySet<string> } => {
+): BookSyncPlanOutcome<CMYKColorSet> & {
+  deletedMixedKeys?: ReadonlySet<string>;
+  demotedSpotKeys?: ReadonlySet<string>;
+  nfcRemapMap?: ReadonlyMap<string, string>;
+} => {
   if (options.colors === false || !source) return { events: [], next: target };
   const names = Object.keys(source);
   if (names.length === 0) return { events: [], next: target };
@@ -325,11 +362,13 @@ const planColors = (
     }
   }
   const demotedSpotKeys = new Set<string>();
+  const demotedBaseKeys = new Set<string>();
+  const nfcRemapMap = new Map<string, string>();
   for (const name of names) {
     if (FORBIDDEN_INK_KEYS.has(name)) continue;
     const sourceColor = source[name];
     if (sourceColor === undefined) continue;
-    const incoming = clone(sourceColor);
+    const incoming = canonicalizeSyncSwatch(sourceColor);
     const incomingNorm = tryNormalizeSwatchEntry(incoming);
     if (
       incomingNorm?.kind === "base" &&
@@ -351,7 +390,7 @@ const planColors = (
           const existingIsNfc = existingKey === existingKey.normalize("NFC");
           if (incomingIsNfc && !existingIsNfc) {
             delete next[existingKey];
-            demotedSpotKeys.add(existingKey);
+            nfcRemapMap.set(existingKey, name);
           } else {
             // Keep existing NFC key and drop NFD duplicate from source
             events.push({ category: "colors", kind: "unchanged", key: existingKey });
@@ -378,7 +417,7 @@ const planColors = (
     if (existing === undefined) {
       next[name] = incoming;
       events.push({ category: "colors", kind: "added", key: name });
-    } else if (areStructuredValuesEqual(existing, incoming)) {
+    } else if (areStructuredValuesEqual(canonicalizeSyncSwatch(existing), incoming)) {
       events.push({ category: "colors", kind: "unchanged", key: name });
     } else {
       const prevNorm = tryNormalizeSwatchEntry(existing);
@@ -394,11 +433,39 @@ const planColors = (
       if (wasCustomSpotBase && !isStillCustomSpotBase) {
         demotedSpotKeys.add(name);
       }
+      const wasAnyBase =
+        prevNorm?.kind === "base" &&
+        prevNorm.systemRole !== "none" &&
+        prevNorm.systemRole !== "paper";
+      const isStillTintParentBase =
+        nextNorm?.kind === "base" &&
+        nextNorm.systemRole !== "none" &&
+        nextNorm.systemRole !== "paper";
+      if (wasAnyBase && !isStillTintParentBase) {
+        demotedBaseKeys.add(name);
+      }
       next[name] = incoming;
       events.push({ category: "colors", kind: "updated", key: name });
     }
   }
-  const invalidatedKeys = new Set<string>(demotedSpotKeys);
+  if (nfcRemapMap.size > 0) {
+    for (const [entryKey, entry] of Object.entries(next)) {
+      if (FORBIDDEN_INK_KEYS.has(entryKey) || !entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      if (rec.kind === "tint" && typeof rec.parentName === "string") {
+        const mapped = nfcRemapMap.get(rec.parentName);
+        if (mapped !== undefined) rec.parentName = mapped;
+      } else if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
+        for (const comp of rec.components) {
+          if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
+            const mapped = nfcRemapMap.get(comp.name);
+            if (mapped !== undefined) comp.name = mapped;
+          }
+        }
+      }
+    }
+  }
+  const invalidatedKeys = new Set<string>([...demotedSpotKeys, ...demotedBaseKeys]);
   const deletedMixedKeys = new Set<string>();
   const recordedUpdatedMixed = new Set<string>();
   let changed = invalidatedKeys.size > 0;
@@ -482,6 +549,7 @@ const planColors = (
     next: nextColors,
     ...(deletedMixedKeys.size > 0 ? { deletedMixedKeys } : {}),
     ...(demotedSpotKeys.size > 0 ? { demotedSpotKeys } : {}),
+    ...(nfcRemapMap.size > 0 ? { nfcRemapMap } : {}),
   };
 };
 
@@ -939,6 +1007,33 @@ export const synchronizeBookDocument = (
   const colors = recordOutcome(colorsOutcome);
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
+  if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
+    const nfcMap = colorsOutcome.nfcRemapMap;
+    remapDocumentColorNamesInPlace(working, (name) => nfcMap.get(name) ?? name);
+    if (targetInkManagerSnapshot && isPlainObjectRecord(targetInkManagerSnapshot.inks)) {
+      const remappedInks: Record<string, SpotInkOverride> = {};
+      for (const [k, v] of Object.entries(targetInkManagerSnapshot.inks)) {
+        const mappedKey = nfcMap.get(k) ?? k;
+        const entry = clone(v);
+        if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
+          entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;
+        }
+        remappedInks[mappedKey] = entry;
+      }
+      targetInkManagerSnapshot.inks = remappedInks;
+    }
+    if (Array.isArray(working.mixedInkGroups)) {
+      for (const group of working.mixedInkGroups) {
+        if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+        for (const ink of group.inks) {
+          if (ink && typeof ink === "object" && ink.type === "spot" && typeof ink.name === "string") {
+            const mapped = nfcMap.get(ink.name);
+            if (mapped !== undefined) ink.name = mapped;
+          }
+        }
+      }
+    }
+  }
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
     remapDocumentColorNamesInPlace(working, (name) =>

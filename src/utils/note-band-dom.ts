@@ -140,8 +140,9 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           deco.colorOverprint,
           inheritedDefaultPaint,
         );
-        if (decoPaint.name === SYSTEM_SWATCH_NONE) continue;
+        if (decoPaint.name.trim() === SYSTEM_SWATCH_NONE) continue;
         const decoCssColor = resolveCssColorName(decoPaint.name, decoPaint.tint);
+        if (decoCssColor === "transparent") continue;
         const decoEl = document.createElement("div");
         if (isVisibleColorOverprint(decoPaint.name === "" ? "[Black]" : decoPaint.name, decoPaint.overprint, decoCssColor)) {
           decoEl.setAttribute("data-overprint", "true");

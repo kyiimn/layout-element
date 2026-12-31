@@ -16,6 +16,7 @@ import {
 } from "./footnote-layout";
 import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import { DEFAULT_COLOR_CMYK } from "./color-resolver";
+import { clampTintPercent } from "./tint";
 import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
@@ -168,6 +169,78 @@ export class TableCellEngine {
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
     if (value !== undefined) next.backgroundOpacity = value;
     else delete next.backgroundOpacity;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellBackgroundTint(): number | undefined { return this._cellData?.backgroundTint; }
+  set cellBackgroundTint(value: number | undefined) {
+    const nextVal = value !== undefined && Number.isFinite(value) ? clampTintPercent(value) : undefined;
+    if (this._cellData?.backgroundTint === nextVal) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (nextVal !== undefined) next.backgroundTint = nextVal;
+    else delete next.backgroundTint;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellBackgroundOverprint(): boolean | undefined { return this._cellData?.backgroundOverprint; }
+  set cellBackgroundOverprint(value: boolean | undefined) {
+    if (this._cellData?.backgroundOverprint === value) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.backgroundOverprint = value;
+    else delete next.backgroundOverprint;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellDiagonals(): TableCellData['diagonals'] { return this._cellData?.diagonals; }
+  set cellDiagonals(value: TableCellData['diagonals']) {
+    if (this._cellData?.diagonals === value) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.diagonals = [...value];
+    else delete next.diagonals;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellDiagonalColor(): string | undefined { return this._cellData?.diagonalColor; }
+  set cellDiagonalColor(value: string | undefined) {
+    if (this._cellData?.diagonalColor === value) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.diagonalColor = value;
+    else delete next.diagonalColor;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellDiagonalTint(): number | undefined { return this._cellData?.diagonalTint; }
+  set cellDiagonalTint(value: number | undefined) {
+    const nextVal = value !== undefined && Number.isFinite(value) ? clampTintPercent(value) : undefined;
+    if (this._cellData?.diagonalTint === nextVal) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (nextVal !== undefined) next.diagonalTint = nextVal;
+    else delete next.diagonalTint;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellDiagonalOverprint(): boolean | undefined { return this._cellData?.diagonalOverprint; }
+  set cellDiagonalOverprint(value: boolean | undefined) {
+    if (this._cellData?.diagonalOverprint === value) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.diagonalOverprint = value;
+    else delete next.diagonalOverprint;
+    this._cellData = next;
+    this._dirty = true;
+  }
+
+  get cellDiagonalWidth(): number | undefined { return this._cellData?.diagonalWidth; }
+  set cellDiagonalWidth(value: number | undefined) {
+    if (this._cellData?.diagonalWidth === value) return;
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.diagonalWidth = value;
+    else delete next.diagonalWidth;
     this._cellData = next;
     this._dirty = true;
   }
@@ -1059,7 +1132,8 @@ export class TableEngine {
         const cellAbsRect = cellEngine.absRect;
 
         const diagonals: PrintPostDiagonal[] = [];
-        if (cellData?.diagonals && cellData.diagonals.length > 0 && firstNonEmptyColorName(cellData.diagonalColor)) {
+        const diagWidth = cellData?.diagonalWidth ?? 0.1;
+        if (cellData?.diagonals && cellData.diagonals.length > 0 && diagWidth > 0 && firstNonEmptyColorName(cellData.diagonalColor)) {
           const diagonalColor = firstNonEmptyColorName(cellData.diagonalColor);
           const diagColor = colorRegistry && diagonalColor !== undefined
             ? colorRegistry.get(diagonalColor)
@@ -1072,7 +1146,6 @@ export class TableEngine {
                 ...(inkManager !== undefined ? { inkManager } : {}),
               })
             : undefined;
-          const diagWidth = cellData.diagonalWidth ?? 0.1;
 
           // 대각선 끝점을 보더 안쪽 가장자리로 보정한다 (EDITING_TABLE.md 9.4 정렬 규칙).
           // 셀 경계(absLeft/absTop/absRight/absBottom)에서 보더 두께만큼 안쪽으로 당긴다.

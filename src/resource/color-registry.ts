@@ -212,7 +212,13 @@ export class ColorRegistry {
     return this._resolver.get(name);
   }
 
-  /** RGB-CMYK 색상 쌍 배열 반환 */
+  /**
+   * RGB-CMYK 색상 쌍 배열 반환 (레거시 하위 호환 API).
+   *
+   * 주의: `[None]`은 흰색 RGB 폴백을, `cmyk` 캐시가 없는 Lab 전용 별색은
+   * `(Lab sRGB, K100 CMYK)` 호환 쌍을 반환한다. 신규 코드는
+   * `getCSSColor()` 또는 `getPrintColorSpec()`을 사용해야 한다.
+   */
   get colorMap(): ColorMap[] {
     if (!this.ready) throw new Error('color map is not ready');
     const entries: ColorMap[] = this._resolver.keys().map((key) => {

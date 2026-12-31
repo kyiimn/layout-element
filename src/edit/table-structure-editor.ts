@@ -262,17 +262,30 @@ export class TableStructureEditor {
     this._applyNewData({ ...currentData, colWidths: normalizedWidths, children: newRows });
   }
 
+  private _copyCellStyle(srcTd: TableCellData): Partial<TableCellData> {
+    return {
+      backgroundColor: srcTd.backgroundColor,
+      backgroundOpacity: srcTd.backgroundOpacity,
+      ...(srcTd.backgroundTint !== undefined ? { backgroundTint: srcTd.backgroundTint } : {}),
+      ...(srcTd.backgroundOverprint !== undefined ? { backgroundOverprint: srcTd.backgroundOverprint } : {}),
+      ...(srcTd.diagonals !== undefined ? { diagonals: [...srcTd.diagonals] } : {}),
+      ...(srcTd.diagonalColor !== undefined ? { diagonalColor: srcTd.diagonalColor } : {}),
+      ...(srcTd.diagonalTint !== undefined ? { diagonalTint: srcTd.diagonalTint } : {}),
+      ...(srcTd.diagonalOverprint !== undefined ? { diagonalOverprint: srcTd.diagonalOverprint } : {}),
+      ...(srcTd.diagonalWidth !== undefined ? { diagonalWidth: srcTd.diagonalWidth } : {}),
+      paddingTop: srcTd.paddingTop,
+      paddingRight: srcTd.paddingRight,
+      paddingBottom: srcTd.paddingBottom,
+      paddingLeft: srcTd.paddingLeft,
+    };
+  }
+
   private _cloneCell(refTd: TableCellData): TableCellData {
     return {
       type: 'td',
       colspan: 1,
       rowspan: 1,
-      backgroundColor: refTd.backgroundColor,
-      backgroundOpacity: refTd.backgroundOpacity,
-      paddingTop: refTd.paddingTop,
-      paddingRight: refTd.paddingRight,
-      paddingBottom: refTd.paddingBottom,
-      paddingLeft: refTd.paddingLeft,
+      ...this._copyCellStyle(refTd),
       children: [this._createEmptyFrame()],
     };
   }
@@ -392,12 +405,7 @@ export class TableStructureEditor {
             type: 'td',
             colspan: srcTd.colspan,
             rowspan: 1,
-            backgroundColor: srcTd.backgroundColor,
-            backgroundOpacity: srcTd.backgroundOpacity,
-            paddingTop: srcTd.paddingTop,
-            paddingRight: srcTd.paddingRight,
-            paddingBottom: srcTd.paddingBottom,
-            paddingLeft: srcTd.paddingLeft,
+            ...this._copyCellStyle(srcTd),
             children: [this._createEmptyFrame()],
           });
           logicalCol += cs;

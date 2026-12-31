@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -718,8 +718,9 @@ export class LayoutFrameElement extends HTMLElement {
       : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    const resolvedBgCss = this._backgroundColor && this._backgroundColor !== '[None]'
-      ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint)
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const resolvedBgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
       : 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const backgroundCss = this._shape === 'ellipse' || this._shape === 'line' || backgroundNone
@@ -762,7 +763,7 @@ export class LayoutFrameElement extends HTMLElement {
       : undefined;
     const hasActiveHostOverprint =
       this._shape === 'line'
-        ? isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp)
+        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp))
         : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCssForOp))
           || (hasVisibleBorder && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp));
     if (hasActiveHostOverprint) {
@@ -1027,14 +1028,16 @@ export class LayoutFrameElement extends HTMLElement {
    * @throws 없음
    */
   private _hasVisibleBorderColor(): boolean {
+    const trimmed = this.borderColor?.trim() ?? '';
     if (
-      !this.borderColor ||
-      this.borderColor === SYSTEM_SWATCH_NONE ||
+      !trimmed ||
+      trimmed === SYSTEM_SWATCH_NONE ||
       (this._borderStyle as string) === 'none'
     ) {
       return false;
     }
-    return resolveCssColorName(this.borderColor, this._borderTint) !== 'transparent';
+    const css = resolveOptionalCssColor(trimmed, this._borderTint);
+    return css !== undefined && css !== 'transparent';
   }
 
   private _renderEllipseOverlay(): void {
@@ -1067,10 +1070,14 @@ export class LayoutFrameElement extends HTMLElement {
           this.borderLeftWidth,
           0,
         );
+    const bgCss = resolveOptionalCssColor(this._backgroundColor, this._backgroundTint);
+    const borderCss = resolveOptionalCssColor(this.borderColor, this._borderTint);
     const hasBorder = this._hasVisibleBorderColor() && strokeMm > 0;
-    const hasBackground = !!this._backgroundColor
-      && this._backgroundColor !== '[None]'
-      && colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint) !== 'transparent';
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const hasBackground = trimmedBg !== ''
+      && trimmedBg !== SYSTEM_SWATCH_NONE
+      && bgCss !== undefined
+      && bgCss !== 'transparent';
 
     // `border` 속성은 placeholder 외곽선 CSS(`:not([border])`)의 입력 계약이다 —
     // rect/rounded 경로와 동일하게 타원에서도 유지해, 타원 프레임에 직사각형
@@ -1122,10 +1129,10 @@ export class LayoutFrameElement extends HTMLElement {
       const bg = makeEllipse(cx, cy);
       bg.setAttribute(
         'fill',
-        colorRegistry.getCSSColor(this._backgroundColor!, this._backgroundTint) +
+        (bgCss ?? 'transparent') +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
-      if (isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint)) {
+      if (isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss)) {
         bg.setAttribute('data-overprint', 'true');
       }
       svg.appendChild(bg);
@@ -1139,7 +1146,7 @@ export class LayoutFrameElement extends HTMLElement {
       if (rx > 0 && ry > 0) {
         const stroke = makeEllipse(rx, ry);
         stroke.setAttribute('fill', 'none');
-        stroke.setAttribute('stroke', colorRegistry.getCSSColor(this.borderColor!, this._borderTint));
+        stroke.setAttribute('stroke', borderCss ?? 'transparent');
         stroke.setAttribute('stroke-width', String(tpx));
         stroke.setAttribute('stroke-linecap', 'butt');
         const style = this.borderStyle || DEFAULT_BORDER_STYLE;
@@ -1200,9 +1207,8 @@ export class LayoutFrameElement extends HTMLElement {
       return;
     }
 
-    const colorRegistry = ColorRegistry.getInstance();
     const resolved = resolveLineStyle(this._lineStyle);
-    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor, resolved.strokeTint);
+    const cssColor = resolveOptionalCssColor(resolved.strokeColor, resolved.strokeTint) ?? 'transparent';
     const cy = hMm / 2;
 
     if (this._lineOverlayEl) {
@@ -1243,7 +1249,7 @@ export class LayoutFrameElement extends HTMLElement {
     const endPrim = computeArrowheadGeometry(resolved.endArrow, resolved.strokeWidth, resolved.arrowScale, wMm, cy, 1);
     const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
 
-    const lineVisible = resolved.strokeColor !== SYSTEM_SWATCH_NONE && cssColor !== 'transparent';
+    const lineVisible = resolved.strokeWidth > 0 && resolved.strokeColor.trim() !== SYSTEM_SWATCH_NONE && cssColor !== 'transparent';
     const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor);
 
     // 3. 선 본체 스트로크
@@ -1410,7 +1416,7 @@ export class LayoutFrameElement extends HTMLElement {
         zIndex: String(Z_INDEX_FRAME_BORDER),
       };
       const borderInsideStyle: Partial<CSSStyleDeclaration> = {
-        borderColor: colorRegistry.getCSSColor(this.borderColor, this._borderTint),
+        borderColor: resolveOptionalCssColor(this.borderColor, this._borderTint) ?? 'transparent',
         borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
         borderWidth: '0',
       };
@@ -1600,7 +1606,7 @@ export class LayoutFrameElement extends HTMLElement {
   private _renderRoundedBorder(
     effectiveRadii: ResolvedCornerRadii,
     ppm: number,
-    colorRegistry: ColorRegistry,
+    _colorRegistry: ColorRegistry,
   ): void {
     // 둥근 경로에서는 직선 4분할 테두리 div를 제거한다.
     for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
@@ -1632,7 +1638,7 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: String(Z_INDEX_FRAME_BORDER),
       borderRadius: toCssBorderRadiusMm(effectiveRadii),
       borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
-      borderColor: colorRegistry.getCSSColor(this.borderColor, this._borderTint),
+      borderColor: resolveOptionalCssColor(this.borderColor, this._borderTint) ?? 'transparent',
       borderTopWidth: `${Math.ceil(this.borderTopWidth * ppm)}px`,
       borderRightWidth: `${Math.ceil(this.borderRightWidth * ppm)}px`,
       borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,

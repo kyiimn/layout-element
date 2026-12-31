@@ -621,6 +621,10 @@ export class TextFrameEngine {
   private _prefixCache: {
     caretOffset: number;
     hash: string;
+    effTextStyleRef: TextStyle;
+    effParagraphStyleRef: ParagraphStyle;
+    stylesRef: readonly NamedStyleDefinition[] | undefined;
+    paragraphsRef: ParagraphBlockStyle[] | undefined;
     columnContents: TextLineData[][];
     startColumnIdx: number;
     startBlockIdx: number;
@@ -2520,7 +2524,13 @@ export class TextFrameEngine {
     ) {
       const cachedCaret = this._prefixCache.caretOffset;
       const prefixHash = this._computePrefixHash(cachedCaret);
-      if (this._prefixCache.hash === prefixHash) {
+      if (
+        this._prefixCache.hash === prefixHash &&
+        this._prefixCache.effTextStyleRef === this.effectiveTextStyle &&
+        this._prefixCache.effParagraphStyleRef === this.effectiveParagraphStyle &&
+        this._prefixCache.stylesRef === this._namedStyles &&
+        this._prefixCache.paragraphsRef === this._paragraphs
+      ) {
         this._applyPrefixCache(caretOffset);
         this._caretHint = undefined;
         return;
@@ -3034,6 +3044,10 @@ export class TextFrameEngine {
     this._prefixCache = {
       caretOffset,
       hash: this._computePrefixHash(caretOffset),
+      effTextStyleRef: this.effectiveTextStyle,
+      effParagraphStyleRef: this.effectiveParagraphStyle,
+      stylesRef: this._namedStyles,
+      paragraphsRef: this._paragraphs,
       columnContents: this._columnContents.slice(0, prefixColumnCount),
       startColumnIdx: prefixColumnCount,
       startBlockIdx: pos.blockIdx,

@@ -249,9 +249,10 @@ function mergeDeviceNColorantEntry(
   const existingIndex = indexByKey.get(key);
   if (existingIndex !== undefined) {
     const existing = list[existingIndex]!;
-    const prevTint = existing.tint;
-    existing.tint = combineSubtractiveTintPercent(prevTint, incoming.tint);
-    if (prevTint === 0 && incoming.tint > 0) {
+    const prevTint = clampTintPercent(existing.tint);
+    const incomingTint = clampTintPercent(incoming.tint);
+    existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
+    if (prevTint === 0 && incomingTint > 0) {
       if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
       else delete existing.alternate;
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
@@ -570,9 +571,9 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
           );
         }
       } else {
-        if (SYSTEM_SWATCH_NAMES.has(name) || normalizeSpotColorantName(name) === null) {
+        if (SYSTEM_SWATCH_NAMES.has(name)) {
           throw new RangeError(
-            `Mixed-ink spot component must be a valid non-reserved spot name, got "${name}"`,
+            `Mixed-ink spot component must not be a system swatch, got "${name}"`,
           );
         }
         const plateKey = normalizeSpotPlateKey(name);
@@ -963,7 +964,34 @@ export class ColorResolver {
    * @throws 없음
    */
   init(colorSet: CMYKColorSet): void {
-    this._colorSet = isPlainObjectRecord(colorSet) ? colorSet : {};
+    if (isPlainObjectRecord(colorSet)) {
+      const snapshot: CMYKColorSet = Object.create(null);
+      for (const [k, v] of Object.entries(colorSet)) {
+        if (FORBIDDEN_SWATCH_KEYS.has(k)) continue;
+        if (isPlainObjectRecord(v)) {
+          const hasNonEnum = Object.getOwnPropertyNames(v).some(
+            (pk) => !Object.prototype.propertyIsEnumerable.call(v, pk),
+          );
+          if (hasNonEnum) {
+            snapshot[k] = Object.create(
+              Object.getPrototypeOf(v),
+              Object.getOwnPropertyDescriptors(v),
+            ) as ColorSwatchEntry;
+          } else {
+            try {
+              snapshot[k] = structuredClone(v);
+            } catch {
+              snapshot[k] = v;
+            }
+          }
+        } else {
+          snapshot[k] = v;
+        }
+      }
+      this._colorSet = snapshot;
+    } else {
+      this._colorSet = Object.create(null);
+    }
     this._normalizedCache = new Map();
     this._defaultColor = { ...DEFAULT_COLOR_CMYK };
     this._ready = true;
@@ -1081,7 +1109,9 @@ export class ColorResolver {
       const isValidSpot =
         swatch.colorType === "spot" &&
         normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name)) !== null;
-      if (!isValidSpot) {
+      const isProcessLabWithoutCmyk =
+        swatch.colorType === "process" && !hasValidCmyk(swatch.cmyk);
+      if (!isValidSpot && !isProcessLabWithoutCmyk) {
         return hasValidCmyk(swatch.cmyk)
           ? cmykToRgb(swatch.cmyk)
           : cmykToRgb(this._defaultColor);
@@ -1345,19 +1375,27 @@ export class ColorResolver {
       convertToProcess?: boolean;
       aliasTo?: string;
       solidity?: number;
+      isNfc: boolean;
     }>();
     if (rawInks) {
       for (const [key, rawVal] of Object.entries(rawInks)) {
         if (!isValidInkManagerKey(key) || !isPlainObjectRecord(rawVal)) {
           continue;
         }
-        const entry: { convertToProcess?: boolean; aliasTo?: string; solidity?: number } = {};
+        const plateKey = normalizeSpotPlateKey(key);
+        const isNfc = key === key.normalize("NFC");
+        const prev = overrideByPlate.get(plateKey);
+        if (prev !== undefined) {
+          // NFC 우선, 동일 NFC/NFD 동률이면 선착순(first-wins)으로 결정론적 유지
+          if (!isNfc || prev.isNfc) continue;
+        }
+        const entry: { convertToProcess?: boolean; aliasTo?: string; solidity?: number; isNfc: boolean } = { isNfc };
         if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
         if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
         if (typeof rawVal.solidity === "number" && Number.isFinite(rawVal.solidity)) {
           entry.solidity = Math.max(0, Math.min(1, rawVal.solidity));
         }
-        overrideByPlate.set(normalizeSpotPlateKey(key), entry);
+        overrideByPlate.set(plateKey, entry);
       }
     }
 
@@ -1406,12 +1444,18 @@ export class ColorResolver {
       tintPct: number,
     ): [number, number, number, number] => {
       const factor = clampTintPercent(tintPct) / 100;
-      if (alt?.model === "cmyk") {
+      const cmykSource =
+        alt?.model === "cmyk"
+          ? alt.cmyk
+          : alt?.model === "lab" && hasValidCmyk(alt.fallbackCmyk)
+            ? alt.fallbackCmyk
+            : undefined;
+      if (cmykSource !== undefined) {
         return [
-          (Math.max(0, Math.min(255, alt.cmyk.c)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, alt.cmyk.m)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, alt.cmyk.y)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, alt.cmyk.k)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, cmykSource.c)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, cmykSource.m)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, cmykSource.y)) / 255) * factor * 100,
+          (Math.max(0, Math.min(255, cmykSource.k)) / 255) * factor * 100,
         ];
       }
       let rgb = { r: 0, g: 0, b: 0 };
@@ -1456,9 +1500,17 @@ export class ColorResolver {
     if (spec.kind === "spot") {
       const action = resolveSpotAction(spec.spotName);
       if (action.targetProcessPlate !== undefined) {
+        const cmyk = singlePlateCmyk(action.targetProcessPlate, spec.tint);
+        if (
+          action.targetProcessPlate === "Black" &&
+          spec.overprint === undefined &&
+          options.overprint === undefined
+        ) {
+          return this._resolveProcessSpec(cmyk, 100, options);
+        }
         return {
           kind: "process",
-          cmyk: singlePlateCmyk(action.targetProcessPlate, spec.tint),
+          cmyk,
           ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
           ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
         };
@@ -1516,21 +1568,40 @@ export class ColorResolver {
         });
       }
     }
-    if (!merged.some((c) => c.type === "spot")) {
-      const cmyk: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
+    const foldAllToProcess = (): PrintColorSpec => {
+      const proc: [number, number, number, number] = [0, 0, 0, 0];
+      const addProc = (idx: 0 | 1 | 2 | 3, pct: number): void => {
+        proc[idx] = combineSubtractiveTintPercent(proc[idx], pct);
+      };
       for (const col of merged) {
-        const v = Math.min(255, Math.round((col.tint / 100) * 255));
-        if (col.name === "Cyan") cmyk.c = v;
-        else if (col.name === "Magenta") cmyk.m = v;
-        else if (col.name === "Yellow") cmyk.y = v;
-        else if (col.name === "Black") cmyk.k = v;
+        if (col.type === "process") {
+          if (col.name === "Cyan") addProc(0, col.tint);
+          else if (col.name === "Magenta") addProc(1, col.tint);
+          else if (col.name === "Yellow") addProc(2, col.tint);
+          else if (col.name === "Black") addProc(3, col.tint);
+        } else {
+          const [c, m, y, k] = alternateToProcessPercents(col.alternate, col.tint);
+          if (c > 0) addProc(0, c);
+          if (m > 0) addProc(1, m);
+          if (y > 0) addProc(2, y);
+          if (k > 0) addProc(3, k);
+        }
       }
       return {
         kind: "process",
-        cmyk,
+        cmyk: {
+          c: Math.min(255, Math.round((proc[0] / 100) * 255)),
+          m: Math.min(255, Math.round((proc[1] / 100) * 255)),
+          y: Math.min(255, Math.round((proc[2] / 100) * 255)),
+          k: Math.min(255, Math.round((proc[3] / 100) * 255)),
+        },
         ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
         ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
       };
+    };
+
+    if (!merged.some((c) => c.type === "spot") || merged.length > MAX_DEVICEN_CHANNELS) {
+      return foldAllToProcess();
     }
     return {
       ...spec,
@@ -1849,6 +1920,13 @@ export class ColorResolver {
     return this._validateMixedInkComponents(entry.components);
   }
 
+  /**
+   * 화면/인쇄 4-Way 관용 구조 가드.
+   *
+   * 엄격 스키마 검증(`_validateMixedInkComponents` / `isSpot`)과 달리,
+   * WU-P18-01 호환 계약에 따라 개별 비-plain(예: `null`) 원소는 skip 하되
+   * 배열·채널 상한(1~16)·희소 구멍·중복 정규화 스와치 키만 구조적으로 차단한다.
+   */
   private _hasValidMixedInkStructure(components: unknown): components is MixedInkColorSwatch["components"] {
     if (!Array.isArray(components)) return false;
     const componentCount = components.length;

@@ -17,7 +17,6 @@ import {
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
-import { ColorRegistry } from "@/resource";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
 import {
   genUUID,
@@ -27,6 +26,7 @@ import {
   strokeDasharrayForBorderStyle,
   resolveTextFramePpm,
   isVisibleColorOverprint,
+  resolveOptionalCssColor,
 } from "@/utils";
 import {
   resolveNoteHitFromClientPoint,
@@ -321,6 +321,13 @@ export class LayoutTableElement extends HTMLElement {
     }
   }
 
+  /** 스타일/색상 리소스 변경 시 레이아웃과 각주 영역을 함께 갱신한다. */
+  public refreshStyleResources(): void {
+    if (!this.isConnected) return;
+    this.layout();
+    this._renderFootnoteAreas();
+  }
+
   async render(): Promise<void> {
     if (!this.isConnected) return;
     for (const tr of this.items) {
@@ -598,7 +605,6 @@ export class LayoutTableElement extends HTMLElement {
 
   private _renderBorderLayer(svg: SVGSVGElement, segments: BorderSegment[]): void {
     const ppm = this._getPpm();
-    const colorRegistry = ColorRegistry.getInstance();
     const grid = this._gridResolution;
     if (!grid) return;
     const rowCount = grid.rowCount;
@@ -610,11 +616,13 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      if (seg.color.trim() === SYSTEM_SWATCH_NONE) continue;
+      const trimmedSegColor = seg.color.trim();
+      if (trimmedSegColor === SYSTEM_SWATCH_NONE) continue;
       const widthPx = Math.ceil(seg.width * ppm);
       if (widthPx <= 0) continue;
-      const resolvedSegColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;
-      const cssColor = colorRegistry.getCSSColor(resolvedSegColor, seg.tint);
+      const resolvedSegColor = trimmedSegColor !== '' ? trimmedSegColor : SYSTEM_SWATCH_BLACK;
+      const cssColor = resolveOptionalCssColor(resolvedSegColor, seg.tint);
+      if (!cssColor || cssColor === 'transparent') continue;
       const segOverprintActive = isVisibleColorOverprint(resolvedSegColor, seg.overprint, cssColor);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;

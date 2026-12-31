@@ -123,7 +123,6 @@ import {
   NumericInlineMetricField,
 } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
-import { ColorRegistry } from "@/resource/color-registry";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { areParagraphFieldValuesEqual, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { normalizeListLevel } from "@/engine/list-numbering";
@@ -2970,7 +2969,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.top = `${(rect.y - absTop) * ppm}px`;
       deco.style.width = `${rect.width * ppm}px`;
       deco.style.height = `${rect.height * ppm}px`;
-      const isTransparent = rect.color === 'transparent';
       deco.style.backgroundColor = rect.color !== ''
         ? rect.color
         : 'currentColor';
@@ -2982,7 +2980,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (isTextFillOverprintActive(parentColorName, rect.colorOverprint, parentColorCss)) {
           deco.setAttribute('data-overprint', 'true');
         }
-      } else if (!isTransparent && rect.colorOverprint === true) {
+      } else if (isTextFillOverprintActive(rect.color, rect.colorOverprint, rect.color)) {
         deco.setAttribute('data-overprint', 'true');
       }
       overlay.appendChild(deco);
@@ -3393,11 +3391,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillCss = fillPaint.name.trim() !== '' && fillPaint.name !== '[None]'
-      ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
+    const fillCss = fillPaint.name.trim() !== '' && fillPaint.name.trim() !== '[None]'
+      ? resolveOptionalCssColor(fillPaint.name, fillPaint.tint)
       : undefined;
-    const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== '' && outlinePaint.name !== '[None]'
-      ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
+    const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== '' && outlinePaint.name.trim() !== '[None]'
+      ? resolveOptionalCssColor(outlinePaint.name, outlinePaint.tint)
       : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss);
     const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss);
@@ -3425,9 +3423,19 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
     if (hasColorOverride) {
-      span.style.color = fillPaint.name.trim() !== ""
-        ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
-        : "";
+      span.style.color = fillCss ?? "";
+    }
+    const hasOutlineOverride =
+      inlineStyle.outline !== undefined ||
+      inlineStyle.outlineColor !== undefined ||
+      inlineStyle.outlineColorTint !== undefined ||
+      inlineStyle.outlineColorOverprint !== undefined;
+    if (hasOutlineOverride) {
+      const fs = inlineStyle.fontSize ?? model?.fontSize ?? 0;
+      span.style.webkitTextStroke =
+        outlineEm > 0 && fs > 0 && outlineCss !== undefined && outlineCss !== 'transparent'
+          ? `${outlineEm * fs}mm ${outlineCss}`
+          : '';
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {
       span.style.fontSize = `${inlineStyle.fontSize}mm`;
@@ -3517,7 +3525,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (existing) existing.remove();
         continue;
       }
-      const cssColor = resolveOptionalCssColor(colorName, colorTint) ?? '';
+      const trimmedColorName = typeof colorName === 'string' ? colorName.trim() : '';
+      const resolvedCss = resolveOptionalCssColor(trimmedColorName, colorTint);
+      const cssColor = trimmedColorName === '' ? 'currentColor' : (resolvedCss ?? '');
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');
@@ -3530,7 +3540,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (isTextFillOverprintActive(colorName, colorOverprint, cssColor || undefined)) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(colorName, colorOverprint, resolvedCss)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;

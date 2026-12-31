@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
+import { isTextFillOverprintActive, isVisibleColorOverprint } from "@/utils/css-color";
+import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { TextEditController } from "@/edit/text-edit-controller";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import type { LayoutDocumentElement } from "./document.element";
@@ -1076,7 +1078,7 @@ describe("spot color DOM component regressions", () => {
       { direction: "horizontal", lineIndex: 0, x: 0, y: 0, length: 50, width: 1, color: "BrokenMixed", tint: 100, overprint: true, style: "solid" },
     ]);
     const line = svg.querySelector("line");
-    expect(line?.hasAttribute("data-overprint")).toBe(false);
+    expect(line).toBeNull();
     docEl.remove();
   });
 
@@ -1309,5 +1311,109 @@ describe("spot color DOM component regressions", () => {
     const deco = overlayHost.querySelector("[data-composition-deco]");
     expect(deco).not.toBeNull();
     expect(deco?.hasAttribute("data-overprint")).toBe(false);
+  });
+
+  it("P56-M-G (1A-08, 1C-11/12): [Paper] blocks overprint & TableStructureEditor preserves 7 spot cell fields", () => {
+    expect(isVisibleColorOverprint("[Paper]", true)).toBe(false);
+    expect(isTextFillOverprintActive("[Paper]", true)).toBe(false);
+
+    const fakeEditor = Object.create(TableStructureEditor.prototype) as {
+      _createEmptyFrame: () => Record<string, unknown>;
+      _cloneCell: (ref: Record<string, unknown>) => Record<string, unknown>;
+    };
+    fakeEditor._createEmptyFrame = () => ({ id: "f", type: "frame" });
+    const cloned = fakeEditor._cloneCell({
+      type: "td",
+      backgroundColor: "SpotA",
+      backgroundTint: 40,
+      backgroundOverprint: true,
+      diagonals: ["tl-br"],
+      diagonalColor: "SpotB",
+      diagonalTint: 60,
+      diagonalOverprint: true,
+      diagonalWidth: 0.5,
+    });
+    expect(cloned.backgroundTint).toBe(40);
+    expect(cloned.backgroundOverprint).toBe(true);
+    expect(cloned.diagonals).toEqual(["tl-br"]);
+    expect(cloned.diagonalColor).toBe("SpotB");
+    expect(cloned.diagonalTint).toBe(60);
+    expect(cloned.diagonalOverprint).toBe(true);
+    expect(cloned.diagonalWidth).toBe(0.5);
+  });
+
+  it("P56-M-H / M-I / M-J (P2B-02, 1C-13, 1C-15, 1C-18, P2B-04): BrokenMixed skip, optimistic outline, diagonalTint overprint, table refreshStyleResources", async () => {
+    const docEl = await mountDocument();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
+    });
+
+    // 1C-13: _applyOptimisticInlineOverrides sets webkitTextStroke
+    const controller = Object.create(TextEditController.prototype) as {
+      _textFrame: { model: { effectiveTextStyle: Record<string, unknown>; declaredTextStyle: Record<string, unknown>; inheritStyle: Record<string, unknown>; fontSize: number } };
+      _applyOptimisticInlineOverrides(span: HTMLSpanElement, style: TextInlineStyle | undefined, model: unknown): void;
+      _applyOptimisticDecorations(span: HTMLSpanElement, style: TextInlineStyle | undefined, model: unknown, lineMaxFontSize: number): void;
+    };
+    controller._textFrame = {
+      model: { effectiveTextStyle: {}, declaredTextStyle: {}, inheritStyle: {}, fontSize: 5 },
+    };
+    const span = document.createElement("span");
+    controller._applyOptimisticInlineOverrides(
+      span,
+      { outline: 0.1, outlineColor: "SpotA", outlineColorTint: 100 },
+      controller._textFrame.model,
+    );
+    expect(span.style.webkitTextStroke).toContain("0.5mm");
+
+    // 1C-15: _applyOptimisticDecorations empty colorName uses currentColor
+    controller._applyOptimisticDecorations(
+      span,
+      { underline: true, underlineColor: "" },
+      controller._textFrame.model,
+      5,
+    );
+    const optDeco = span.querySelector('div[data-deco-key="opt-underline"]') as HTMLDivElement | null;
+    expect(optDeco?.style.backgroundColor.toLowerCase()).toBe("currentcolor");
+
+    // 1C-18: td.diagonalTint syncs data-overprint
+    const td = document.createElement("x-layout-td") as LayoutTableCellElement;
+    td.diagonals = ["tl-br"];
+    td.diagonalWidth = 0.5;
+    td.diagonalColor = "SpotA";
+    td.diagonalOverprint = true;
+    td.diagonalTint = 50;
+    expect(td.getAttribute("data-overprint")).toBe("true");
+    td.diagonalColor = "BrokenMixed";
+    td.diagonalTint = 100;
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    // P2B-02: note-band-dom skips BrokenMixed transparent decoration
+    const noteHost = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host: noteHost,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: null,
+          blocks: [
+            {
+              yMm: 0,
+              decos: [{ xMm: 0, yMm: 0, widthMm: 10, heightMm: 0.2, colorName: "BrokenMixed", colorTint: 100, colorOverprint: true }],
+              glyphs: [],
+            },
+          ],
+        },
+      ],
+      fnEffText: {},
+      glyphTopRelativeToBlock: true,
+    } as unknown as Parameters<typeof renderFootnoteAreasToDom>[0]);
+    expect(noteHost.querySelectorAll("[data-overprint]").length).toBe(0);
+
+    // P2B-04: table exposes refreshStyleResources
+    const tbl = document.createElement("x-layout-table") as HTMLElement & { refreshStyleResources?: () => void };
+    expect(typeof tbl.refreshStyleResources).toBe("function");
+    docEl.remove();
   });
 });

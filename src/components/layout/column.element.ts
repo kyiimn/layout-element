@@ -821,13 +821,15 @@ export class LayoutColumnElement extends HTMLElement {
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       const fs = inlineStyle.fontSize ?? this.model!.fontSize;
-      if (outlineEm > 0 && outlinePaint.name !== SYSTEM_SWATCH_NONE) {
-        const outlineColorKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+      if (outlineEm > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE) {
+        const outlineColorKey = outlinePaint.name.trim() !== '' ? outlinePaint.name.trim() : SYSTEM_SWATCH_BLACK;
         const outlineCssColor = ColorRegistry.getInstance().getCSSColor(
           outlineColorKey,
           outlinePaint.tint,
         );
-        charEl.style.webkitTextStroke = `${outlineEm * fs}mm ${outlineCssColor}`;
+        charEl.style.webkitTextStroke = outlineCssColor !== 'transparent'
+          ? `${outlineEm * fs}mm ${outlineCssColor}`
+          : '';
       } else {
         charEl.style.webkitTextStroke = '';
       }

@@ -1813,7 +1813,15 @@ export class FrameEngine {
 
     const trimmedBorder = typeof this._data.borderColor === "string" ? this._data.borderColor.trim() : "";
     const trimmedBg = typeof this._data.backgroundColor === "string" ? this._data.backgroundColor.trim() : "";
-    const borderColorSpec = trimmedBorder !== "" && canEmitSpec
+    const hasVisibleBorder =
+      (this._data.borderStyle as string) !== "none" &&
+      (this._data.shape === "ellipse"
+        ? this.effectiveEllipseStrokeWidthMm > 0
+        : (this._data.borderTopWidth ?? 0) > 0 ||
+          (this._data.borderRightWidth ?? 0) > 0 ||
+          (this._data.borderBottomWidth ?? 0) > 0 ||
+          (this._data.borderLeftWidth ?? 0) > 0);
+    const borderColorSpec = hasVisibleBorder && trimmedBorder !== "" && canEmitSpec
       ? colorRegistry!.getPrintColorSpec(trimmedBorder, {
           ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
           ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
