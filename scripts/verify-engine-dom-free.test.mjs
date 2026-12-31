@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E: Blocked cases (38 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E: Blocked cases (40 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -69,6 +69,8 @@ const mustFail = [
   "export const h = history.length;",
   "export const n = navigator;",
   "export const r = new Range();",
+  "export const i = new Image();",
+  "export function a() { const g = globalThis; return g.document; }",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -77,7 +79,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E: Allowed cases (13 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E: Allowed cases (16 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -92,6 +94,9 @@ const mustPass = [
   "export const fn = (location: string) => location.trim();",
   "export interface IndexLocation { location: number; range: string; }",
   "export const pickCfg = (cfg: { history: number[]; screen: number }) => cfg.history.length + cfg.screen;",
+  "export function a() { const g = globalThis; void g; } export function b(g: { document: number }) { return g.document; }",
+  "const g = globalThis; export function b(g: { document: number }) { return g.document; }",
+  "class Image {} export const img = new Image();",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

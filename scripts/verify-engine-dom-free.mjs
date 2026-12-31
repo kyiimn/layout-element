@@ -315,17 +315,31 @@ for (const file of files) {
     console.error(`  ✗ ${rel}:${lineNo} — ${label}  →  ${text}`);
   };
 
-  const globalObjectAliases = new Set();
   const scopeStack = [];
-  const isLocallyBound = (name) => scopeStack.some((scope) => scope.has(name));
+  const isLocallyBound = (name) => scopeStack.some((scope) => scope.bindings.has(name));
+
+  const recordGlobalAlias = (name) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].globalAliases.add(name);
+        return;
+      }
+    }
+    if (scopeStack.length > 0) {
+      scopeStack[scopeStack.length - 1].globalAliases.add(name);
+    }
+  };
 
   const isForbiddenGlobalObjectBase = (expr) => {
     if (!expr) return false;
     const u = unwrapExpression(expr);
-    return (
-      ts.isIdentifier(u) &&
-      (FORBIDDEN_GLOBAL_OBJECT_BASES.has(u.text) || globalObjectAliases.has(u.text))
-    );
+    if (!ts.isIdentifier(u)) return false;
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.globalAliases.has(u.text)) return true;
+      if (scope.bindings.has(u.text)) return false;
+    }
+    return FORBIDDEN_GLOBAL_OBJECT_BASES.has(u.text);
   };
 
   const formatGlobalBaseLabel = (expr) => {
@@ -357,9 +371,9 @@ for (const file of files) {
   const visit = (node) => {
     const pushedScope = isScopeNode(node);
     if (pushedScope) {
-      const scope = new Set();
-      populateScopeBindings(node, scope);
-      scopeStack.push(scope);
+      const bindings = new Set();
+      populateScopeBindings(node, bindings);
+      scopeStack.push({ bindings, globalAliases: new Set() });
     }
 
     if (
@@ -368,7 +382,7 @@ for (const file of files) {
       node.initializer &&
       isForbiddenGlobalObjectBase(node.initializer)
     ) {
-      globalObjectAliases.add(node.name.text);
+      recordGlobalAlias(node.name.text);
     }
 
     if (ts.isPropertyAccessExpression(node)) {
@@ -411,7 +425,7 @@ for (const file of files) {
     ) {
       const left = unwrapExpression(node.left);
       if (ts.isIdentifier(left) && isForbiddenGlobalObjectBase(node.right)) {
-        globalObjectAliases.add(left.text);
+        recordGlobalAlias(left.text);
       } else if (ts.isObjectLiteralExpression(left)) {
         checkGlobalObjectDestructure(left, node.right);
       }
@@ -433,11 +447,6 @@ for (const file of files) {
             checkGlobalObjectDestructure(lhs, globalElem);
           }
         }
-      }
-    } else if (ts.isNewExpression(node)) {
-      const expr = unwrapExpression(node.expression);
-      if (ts.isIdentifier(expr) && expr.text === 'Image') {
-        report(node, 'new Image');
       }
     } else if (ts.isIdentifier(node)) {
       if (FORBIDDEN_IDENTIFIERS.has(node.text)) {
