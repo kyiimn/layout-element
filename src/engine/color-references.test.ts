@@ -1581,5 +1581,35 @@ describe("P50 matrix B: color-references input guards, transitive DAG cycles, cl
     for (const k of [...bodyExpected, ...catExpected]) {
       expect(allSeen.has(k), `missing all key ${k}`).toBe(true);
     }
+
+    // Legacy doc.children branch (no doc.pages)
+    const legacyDoc = {
+      children: [
+        {
+          id: "f-legacy",
+          type: "frame",
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: 50,
+          height: 50,
+          backgroundColor: "B_LegacyChildren",
+          children: [],
+        } as unknown as FrameData,
+      ],
+    } as unknown as DocumentData;
+    const legacySeen = new Set<string>();
+    visitDocumentColorSlots(
+      legacyDoc,
+      (name) => {
+        legacySeen.add(name);
+        return name;
+      },
+      undefined,
+      true,
+      false,
+      "body",
+    );
+    expect(legacySeen.has("B_LegacyChildren")).toBe(true);
   });
 });

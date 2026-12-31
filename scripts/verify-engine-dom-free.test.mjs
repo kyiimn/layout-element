@@ -16,15 +16,20 @@ function runCheck(code) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return true;
-  } catch {
-    return false;
+    return { ok: true, status: 0, stderr: "" };
+  } catch (err) {
+    const e = err;
+    return {
+      ok: false,
+      status: e?.status ?? -1,
+      stderr: String(e?.stderr ?? ""),
+    };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-// P63.1-M-F: Blocked cases (10 total)
+// P63.1-M-F: Blocked cases (14 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -36,9 +41,16 @@ const mustFail = [
   'export const g = globalThis["document" as const];',
   "export const ce = customElements;",
   "export const sel = getSelection();",
+  "export const { document: d } = globalThis;",
+  "const { window: w } = self;",
+  "const { navigator: n } = globalThis;",
+  "export const img = new globalThis.Image();",
 ];
 for (const snippet of mustFail) {
-  assert.equal(runCheck(snippet), false, `Expected violation for: ${snippet}`);
+  const res = runCheck(snippet);
+  assert.equal(res.ok, false, `Expected violation for: ${snippet}`);
+  assert.equal(res.status, 1, `Expected exit status 1 for: ${snippet} (got ${res.status}: ${res.stderr})`);
+  assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
 // P63.1-M-F: Allowed cases (5 total, 0 false positives)
@@ -50,7 +62,8 @@ const mustPass = [
   "export const xs = (data: { items?: number[] }) => data?.items;",
 ];
 for (const snippet of mustPass) {
-  assert.equal(runCheck(snippet), true, `Unexpected violation for: ${snippet}`);
+  const res = runCheck(snippet);
+  assert.equal(res.ok, true, `Unexpected violation for: ${snippet}\n${res.stderr}`);
 }
 
 console.log(`✓ verify-engine-dom-free.test.mjs PASS (${mustFail.length} blocked, ${mustPass.length} allowed)`);

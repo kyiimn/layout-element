@@ -4588,6 +4588,14 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         { isEntryValid: isValid, preserveInvalidSurvivingFallback: true },
       );
       expect(fallback[nfc]).toEqual({});
+
+      // Blank aliasTo alongside valid sibling field strips aliasTo and preserves sibling field
+      const coexisting = remapInkOverridesMap(
+        { [nfc]: { aliasTo: "   ", convertToProcess: true }, [nfd]: { solidity: 0.2 } },
+        mapFn,
+        { isEntryValid: isValid },
+      );
+      expect(coexisting[nfc]).toEqual({ convertToProcess: true });
     });
   });
 });

@@ -221,10 +221,27 @@ for (const file of files) {
       ) {
         report(node, `${base.text}[${JSON.stringify(arg.text)}]`);
       }
+    } else if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isIdentifier(init) && FORBIDDEN_GLOBAL_OBJECT_BASES.has(init.text)) {
+        for (const el of node.name.elements) {
+          const propName = el.propertyName ?? el.name;
+          if (ts.isIdentifier(propName) && FORBIDDEN_GLOBAL_PROPS.has(propName.text)) {
+            report(el, `${init.text}.${propName.text} (destructure)`);
+          }
+        }
+      }
     } else if (ts.isNewExpression(node)) {
       const expr = unwrapExpression(node.expression);
       if (ts.isIdentifier(expr) && expr.text === 'Image') {
         report(node, 'new Image');
+      } else if (
+        ts.isPropertyAccessExpression(expr) &&
+        ts.isIdentifier(unwrapExpression(expr.expression)) &&
+        FORBIDDEN_GLOBAL_OBJECT_BASES.has(unwrapExpression(expr.expression).text) &&
+        expr.name.text === 'Image'
+      ) {
+        report(node, `new ${unwrapExpression(expr.expression).text}.Image`);
       }
     } else if (ts.isIdentifier(node)) {
       if (FORBIDDEN_IDENTIFIERS.has(node.text)) {
