@@ -2980,7 +2980,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (isTextFillOverprintActive(parentColorName, rect.colorOverprint, parentColorCss)) {
           deco.setAttribute('data-overprint', 'true');
         }
-      } else if (isTextFillOverprintActive(rect.color, rect.colorOverprint, rect.color)) {
+      } else if (isTextFillOverprintActive(rect.colorName ?? rect.color, rect.colorOverprint, rect.color)) {
         deco.setAttribute('data-overprint', 'true');
       }
       overlay.appendChild(deco);

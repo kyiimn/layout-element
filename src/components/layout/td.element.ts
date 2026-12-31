@@ -9,7 +9,7 @@ import {
   SYSTEM_SWATCH_NONE,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveOptionalCssColor } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -684,12 +684,14 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const bgCss = this._backgroundColor
-      ? resolveCssColorName(this._backgroundColor, this._backgroundTint)
-      : undefined;
-    const diagCss = this._diagonalColor
-      ? resolveCssColorName(this._diagonalColor, this._diagonalTint)
-      : undefined;
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const bgCss = trimmedBg !== '' && trimmedBg !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedBg, this._backgroundTint) ?? 'transparent')
+      : 'transparent';
+    const trimmedDiag = this._diagonalColor?.trim() ?? '';
+    const diagCss = trimmedDiag !== '' && trimmedDiag !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedDiag, this._diagonalTint) ?? 'transparent')
+      : 'transparent';
     const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;
     const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss);
     const diagActive =

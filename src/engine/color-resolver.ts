@@ -940,6 +940,47 @@ const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
   return { model: "cmyk", cmyk: safeCmyk };
 };
 
+const cloneSwatchSnapshot = (
+  value: unknown,
+  seen: WeakMap<object, unknown> = new WeakMap(),
+): unknown => {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const arr = new Array<unknown>(value.length);
+    seen.set(value, arr);
+    for (let i = 0; i < value.length; i += 1) {
+      if (i in value) {
+        arr[i] = cloneSwatchSnapshot(value[i], seen);
+      }
+    }
+    return arr;
+  }
+  if (isPlainObjectRecord(value)) {
+    const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(value));
+    seen.set(value, out);
+    for (const pk of Object.getOwnPropertyNames(value)) {
+      if (FORBIDDEN_SWATCH_KEYS.has(pk)) continue;
+      const desc = Object.getOwnPropertyDescriptor(value, pk);
+      if (!desc) continue;
+      if ("value" in desc) {
+        Object.defineProperty(out, pk, {
+          ...desc,
+          value: cloneSwatchSnapshot(desc.value, seen),
+        });
+      } else {
+        Object.defineProperty(out, pk, desc);
+      }
+    }
+    return out;
+  }
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+};
+
 /**
  * `ColorRegistryEngineImpl`과 `ColorRegistry`가 공유하는 색상 해석기.
  *
@@ -968,25 +1009,7 @@ export class ColorResolver {
       const snapshot: CMYKColorSet = Object.create(null);
       for (const [k, v] of Object.entries(colorSet)) {
         if (FORBIDDEN_SWATCH_KEYS.has(k)) continue;
-        if (isPlainObjectRecord(v)) {
-          const hasNonEnum = Object.getOwnPropertyNames(v).some(
-            (pk) => !Object.prototype.propertyIsEnumerable.call(v, pk),
-          );
-          if (hasNonEnum) {
-            snapshot[k] = Object.create(
-              Object.getPrototypeOf(v),
-              Object.getOwnPropertyDescriptors(v),
-            ) as ColorSwatchEntry;
-          } else {
-            try {
-              snapshot[k] = structuredClone(v);
-            } catch {
-              snapshot[k] = v;
-            }
-          }
-        } else {
-          snapshot[k] = v;
-        }
+        snapshot[k] = cloneSwatchSnapshot(v) as ColorSwatchEntry;
       }
       this._colorSet = snapshot;
     } else {

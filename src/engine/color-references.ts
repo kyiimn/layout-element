@@ -1228,7 +1228,7 @@ export const renameColorInDocumentData = (
           if (normalizeSpotPlateKey(existingKey) === targetKeyPlate) {
             throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
           }
-          if (!fromNorm.spotName && !isLinkedExternalWithoutSpotName) {
+          if (!fromNorm.spotName && !canPreserveFromAsSpotName) {
             const existingEffective = resolveEffectiveSpotName(existingNorm.spotName, existingKey);
             if (existingEffective !== undefined && normalizeSpotPlateKey(existingEffective) === targetPlateKey) {
               throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);

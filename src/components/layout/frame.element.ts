@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveOptionalCssColor } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -752,20 +752,19 @@ export class LayoutFrameElement extends HTMLElement {
     const resolvedLineForOp = this._shape === 'line'
       ? resolveLineStyle(this._lineStyle)
       : undefined;
-    const resolvedLineCssForOp = resolvedLineForOp
-      ? resolveCssColorName(resolvedLineForOp.strokeColor, resolvedLineForOp.strokeTint)
-      : undefined;
-    const resolvedBgCssForOp = this._backgroundColor
-      ? resolveCssColorName(this._backgroundColor, this._backgroundTint)
-      : undefined;
-    const resolvedBorderCssForOp = this._borderColor
-      ? resolveCssColorName(this._borderColor, this._borderTint)
-      : undefined;
+    const trimmedLineStrokeForOp = resolvedLineForOp?.strokeColor?.trim() ?? '';
+    const resolvedLineCssForOp = trimmedLineStrokeForOp !== '' && trimmedLineStrokeForOp !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedLineStrokeForOp, resolvedLineForOp?.strokeTint) ?? 'transparent')
+      : 'transparent';
+    const trimmedBorderForOp = this._borderColor?.trim() ?? '';
+    const resolvedBorderCssForOp = trimmedBorderForOp !== '' && trimmedBorderForOp !== SYSTEM_SWATCH_NONE
+      ? (resolveOptionalCssColor(trimmedBorderForOp, this._borderTint) ?? 'transparent')
+      : 'transparent';
     const hasActiveHostOverprint =
       this._shape === 'line'
         ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp))
-        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCssForOp))
-          || (hasVisibleBorder && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp));
+        : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss))
+          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp));
     if (hasActiveHostOverprint) {
       this.setAttribute('data-overprint', 'true');
     } else {

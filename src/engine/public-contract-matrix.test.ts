@@ -61,6 +61,8 @@ import {
 } from "./color-references";
 import { DocumentEngine } from "./document-engine";
 import { PageEngine } from "./page-engine";
+import { TableCellEngine } from "./table-engine";
+import { TextFrameEngine } from "./text-frame-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
 import { normalizeDocumentData } from "./document-normalize";
@@ -2229,6 +2231,282 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       const { document: syncedDemote } = synchronizeBookDocument(srcDemote, tgtDemote, { colors: true });
       expect(syncedDemote.colors?.TintProcA).toBeUndefined();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Patch 56.1 (WU-P56.1-06): Matrix F + Matrix B/C/D/E edge regressions
+  // ---------------------------------------------------------------------------
+  describe("Patch 56.1 — Matrix F & R56-01/02/04/1A-05/1A-11", () => {
+    it("P56.1-M-B (R56-04, 1A-11): deep-clones non-enum swatches and keeps positive-tint metadata over 0%-leading alias", () => {
+      const nonEnumSpot: Record<string, unknown> = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "NonEnumSpot",
+      };
+      Object.defineProperty(nonEnumSpot, "hiddenTag", { value: 1, enumerable: false });
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        NonEnumSpot: nonEnumSpot as ColorSwatchEntry,
+        AliasLead0: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "SharedMeta",
+          solidity: 0.1,
+        },
+        AliasReal50: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+          spotName: "SharedMeta",
+          solidity: 0.85,
+        },
+        Mix050: {
+          kind: "mixed-ink",
+          components: [
+            { name: "AliasLead0", type: "spot", tint: 0 },
+            { name: "AliasReal50", type: "spot", tint: 50 },
+          ],
+        },
+      });
+      // Mutate nested cmyk object on original non-enumerable swatch
+      (nonEnumSpot.cmyk as { m: number }).m = 0;
+      expect(resolver.get("NonEnumSpot").m).toBe(255);
+      expect(resolver.getCSSColor("NonEnumSpot")).toBe("#FF00FF");
+
+      // 1A-11: 0% leading metadata replaced by 50% positive metadata
+      const merged = resolver.getPrintColorSpec("Mix050");
+      expect(merged.kind).toBe("devicen");
+      if (merged.kind === "devicen") {
+        expect(merged.colorants[0]).toMatchObject({ name: "SharedMeta", tint: 50, solidity: 0.85 });
+      }
+    });
+
+    it("P56.1-M-C (1A-05): NFC inkManager key wins in both [nfc, nfd] and [nfd, nfc] insertion orders", () => {
+      const nfc = "\uD310\uD1A4";
+      const nfd = nfc.normalize("NFD");
+      const resolver = new ColorResolver();
+      resolver.init({ ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) });
+
+      const spec1 = resolver.getPrintColorSpec(nfc, {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { [nfc]: { convertToProcess: true }, [nfd]: { convertToProcess: false } } },
+      });
+      const spec2 = resolver.getPrintColorSpec(nfc, {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { [nfd]: { convertToProcess: false }, [nfc]: { convertToProcess: true } } },
+      });
+      expect(spec1.kind).toBe("process");
+      expect(spec2.kind).toBe("process");
+    });
+
+    it("P56.1-M-D (R56-01, P2A-07): rejects linkedExternal invalid-key rename colliding with another swatch spotName", () => {
+      const collidingDoc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          "Brand/Red": {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 255, k: 0 },
+            linkedExternal: true,
+          },
+          Other: {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 255, m: 0, y: 0, k: 0 },
+            spotName: "BrandRedSafe",
+          },
+        },
+      });
+      expect(() => renameColorInDocumentData(collidingDoc, "Brand/Red", "BrandRedSafe")).toThrow(
+        /colliding spot plate/,
+      );
+
+      // Valid linkedExternal spotName preservation still works
+      const validExt = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          "PANTONE 185 C": {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 255, k: 0 },
+            linkedExternal: true,
+          },
+        },
+      });
+      const renamedValid = renameColorInDocumentData(validExt, "PANTONE 185 C", "BrandAlias");
+      const entry = renamedValid.colors?.BrandAlias as { spotName?: string } | undefined;
+      expect(entry?.spotName).toBe("PANTONE 185 C");
+    });
+
+    it("P56.1-M-E (R56-02): detectBookSyncDrift and synchronizeBookDocument are symmetric under NFD->NFC remap without mutating target", () => {
+      const nfc = "\uAC00";
+      const nfd = nfc.normalize("NFD");
+      const src = makeMinimalDoc({
+        id: "s-nfc",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+        inkManager: { inks: { [nfc]: { convertToProcess: true } } },
+        mixedInkGroups: [
+          { id: "g1", name: "G1", inks: [{ name: nfc, type: "spot", initialPct: 10, repeat: 1, incrementPct: 10 }] },
+        ],
+      });
+      const tgt = makeMinimalDoc({
+        id: "t-nfd",
+        colors: { ...createDefaultSystemSwatches(), [nfd]: makeSpot(nfd) },
+        inkManager: { inks: { [nfd]: { convertToProcess: true } } },
+        mixedInkGroups: [
+          { id: "g1", name: "G1", inks: [{ name: nfd, type: "spot", initialPct: 10, repeat: 1, incrementPct: 10 }] },
+        ],
+      });
+      const tgtSnap = JSON.stringify(tgt);
+      const book = {
+        id: "b-r5602",
+        name: "B",
+        styleSourceDocumentId: "s-nfc",
+        documents: [
+          { id: "s-nfc", title: "s", sourceRef: "s.json" },
+          { id: "t-nfd", title: "t", sourceRef: "t.json" },
+        ],
+      };
+      const drift = detectBookSyncDrift(book, new Map([["s-nfc", src], ["t-nfd", tgt]]), { colors: true });
+      const inkDrift = drift.documents[0]?.items.filter((i) => i.key === "inkManager") ?? [];
+      expect(inkDrift.length).toBe(0);
+      // target must not be mutated by detectBookSyncDrift
+      expect(JSON.stringify(tgt)).toBe(tgtSnap);
+
+      const { document: synced, report } = synchronizeBookDocument(src, tgt, { colors: true });
+      expect(report.unchanged).toContain("color:inkManager");
+      expect(synced.mixedInkGroups?.[0]?.inks?.[0]?.name).toBe(nfc);
+    });
+
+    it("P56.1-M-F (1B-04, P2B-03, 1B-03): TableCellEngine 7 props, FrameEngine/TableEngine 0-width guards, TextFrameEngine _prefixCache gate", () => {
+      // 1B-04: TableCellEngine 7 spot/diagonal getters & setters
+      const cell = new TableCellEngine();
+      cell._markClean();
+      expect(cell.dirty).toBe(false);
+      cell.cellBackgroundTint = 120;
+      expect(cell.cellBackgroundTint).toBe(100);
+      expect(cell.dirty).toBe(true);
+      cell.cellBackgroundTint = -10;
+      expect(cell.cellBackgroundTint).toBe(0);
+      cell.cellBackgroundOverprint = true;
+      expect(cell.cellBackgroundOverprint).toBe(true);
+      const dirs: Array<"tl-br" | "tr-bl"> = ["tl-br"];
+      cell.cellDiagonals = dirs;
+      dirs.push("tr-bl");
+      expect(cell.cellDiagonals).toEqual(["tl-br"]);
+      cell.cellDiagonalColor = "SpotA";
+      expect(cell.cellDiagonalColor).toBe("SpotA");
+      cell.cellDiagonalTint = 150;
+      expect(cell.cellDiagonalTint).toBe(100);
+      cell.cellDiagonalOverprint = true;
+      expect(cell.cellDiagonalOverprint).toBe(true);
+      cell.cellDiagonalWidth = 0.5;
+      expect(cell.cellDiagonalWidth).toBe(0.5);
+
+      // P2B-03: FrameEngine borderStyle='none' suppresses borderColorSpec while preserving legacy color
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") });
+      const fontEng = FontLoaderEngineImpl.create();
+      const pageData = {
+        id: "p1",
+        pageNumber: 1,
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            id: "f-p561",
+            type: "frame",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: 20,
+            height: 10,
+            borderColor: "SpotA",
+            borderOverprint: true,
+            borderStyle: "none",
+            borderTopWidth: 1,
+          },
+          {
+            id: "t-p561",
+            type: "table",
+            left: 0,
+            top: 20,
+            width: 20,
+            height: 10,
+            colWidths: [20],
+            rowHeights: [10],
+            children: [
+              {
+                type: "tr",
+                children: [
+                  {
+                    type: "td",
+                    diagonals: ["tl-br"],
+                    diagonalColor: "SpotA",
+                    diagonalWidth: 0,
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const docData = {
+        id: "d-p561",
+        width: 100,
+        height: 100,
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") },
+        pages: [pageData],
+      };
+      const docEng = DocumentEngine.create(docData as never, fontEng, colorEng);
+      const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+      pe.layout(pageData.children as never);
+      docEng.adoptPageEngines([pe]);
+      docEng.layout();
+      const post = pe.printPostData;
+      const framePost = post.find((item) => item.data.id === "f-p561");
+      expect(framePost).toBeDefined();
+      expect(framePost?.colorSpec).toBeUndefined();
+      expect(framePost?.color).toBeDefined();
+
+      // P2B-03: TableEngine diagonalWidth: 0 omits diagonal print entry
+      const tblPost = post.find((item) => item.diagonals !== undefined);
+      expect(tblPost?.diagonals?.length ?? 0).toBe(0);
+
+      // 1B-03: TextFrameEngine _prefixCache stores style/paragraph refs for invalidation
+      const tfEngine = TextFrameEngine.create({
+        id: "tf-p561",
+        type: "text-frame",
+        content: "hello",
+        column: [20],
+        gap: [],
+        textStyle: { fontSize: 4 },
+        paragraphStyle: {},
+      } as never);
+      const internal = tfEngine as unknown as {
+        _prefixCache: {
+          effTextStyleRef?: unknown;
+          effParagraphStyleRef?: unknown;
+          stylesRef?: unknown;
+          paragraphsRef?: unknown;
+        } | null;
+      };
+      expect(internal._prefixCache).toBeNull();
     });
   });
 });

@@ -1416,4 +1416,185 @@ describe("spot color DOM component regressions", () => {
     expect(typeof tbl.refreshStyleResources).toBe("function");
     docEl.remove();
   });
+
+  it("P56.1-M-G (1C-11/12): TableStructureEditor._insertRow copies all 7 spot/diagonal fields and omits undefined", () => {
+    const applied: Array<Record<string, unknown>> = [];
+    const fakeEditor = Object.create(TableStructureEditor.prototype) as {
+      _tableEl: {
+        data: Record<string, unknown>;
+        gridResolution: { rowCount: number; colCount: number; rowHeights: number[]; placements: Array<Record<string, unknown>> };
+      };
+      _getFocusRow: () => number;
+      _createEmptyFrame: () => Record<string, unknown>;
+      _createEmptyCell: () => Record<string, unknown>;
+      _applyNewData: (next: Record<string, unknown>) => void;
+      _insertRow: (insertIdx: number) => void;
+    };
+    const row0 = {
+      type: "tr",
+      children: [
+        {
+          type: "td",
+          colspan: 1,
+          rowspan: 1,
+          backgroundColor: "SpotA",
+          backgroundTint: 35,
+          backgroundOverprint: true,
+          diagonals: ["tl-br"],
+          diagonalColor: "SpotB",
+          diagonalTint: 65,
+          diagonalOverprint: true,
+          diagonalWidth: 0.4,
+          children: [],
+        },
+        {
+          type: "td",
+          colspan: 1,
+          rowspan: 1,
+          backgroundColor: "SpotA",
+          children: [],
+        },
+      ],
+    };
+    fakeEditor._tableEl = {
+      data: { id: "t", type: "table", colWidths: [10, 10], rowHeights: [10], children: [row0] },
+      gridResolution: {
+        rowCount: 1,
+        colCount: 2,
+        rowHeights: [10],
+        placements: [
+          { gridRow: 0, gridCol: 0, spanRows: 1, spanCols: 1, cell: row0.children[0] },
+          { gridRow: 0, gridCol: 1, spanRows: 1, spanCols: 1, cell: row0.children[1] },
+        ],
+      },
+    };
+    fakeEditor._getFocusRow = () => 0;
+    fakeEditor._createEmptyFrame = () => ({ id: "f", type: "frame" });
+    fakeEditor._createEmptyCell = () => ({ type: "td", children: [{ id: "f", type: "frame" }] });
+    fakeEditor._getFocusRow = () => 0;
+    fakeEditor._applyNewData = (next) => applied.push(next);
+    fakeEditor._insertRow(1);
+    const inserted = (applied[0]?.children as Array<{ children: Array<Record<string, unknown>> }>)[1]!.children;
+    expect(inserted[0]?.backgroundTint).toBe(35);
+    expect(inserted[0]?.backgroundOverprint).toBe(true);
+    expect(inserted[0]?.diagonals).toEqual(["tl-br"]);
+    expect(inserted[0]?.diagonalColor).toBe("SpotB");
+    expect(inserted[0]?.diagonalTint).toBe(65);
+    expect(inserted[0]?.diagonalOverprint).toBe(true);
+    expect(inserted[0]?.diagonalWidth).toBe(0.4);
+    expect("backgroundTint" in inserted[1]!).toBe(false);
+    expect("diagonalColor" in inserted[1]!).toBe(false);
+  });
+
+  it("P56.1-M-H (R56-03, 1C-01..09): 'default' colors never crash or set host data-overprint on frame/td; column throws on 'default'", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame missing");
+
+    // rect with 'default' bg & border overprint
+    frame.shape = "rect";
+    frame.backgroundColor = "default";
+    frame.backgroundOverprint = true;
+    frame.borderColor = "default";
+    frame.borderOverprint = true;
+    frame.borderTopWidth = 1;
+    frame.borderStyle = "solid";
+    expect(() => frame.layout()).not.toThrow();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+
+    // line with 'default' stroke overprint
+    frame.shape = "line";
+    frame.lineStyle = { strokeColor: "default", strokeWidth: 1, strokeOverprint: true };
+    expect(() => frame.layout()).not.toThrow();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+
+    // P56.1-M-I (P2B-03): resolveLineStyle clamps strokeWidth 0 -> MIN_LINE_STROKE_WIDTH_MM (0.05mm),
+    // so visible line stays consistent (SVG line + data-overprint both present); [None] suppresses both.
+    frame.lineStyle = { strokeColor: "SpotA", strokeWidth: 0, strokeOverprint: true };
+    frame.layout();
+    const lineSvg = frame.shadowRoot?.querySelector('svg[data-line-overlay]');
+    const visibleLines = lineSvg?.querySelectorAll('line[stroke]:not([stroke="transparent"])').length ?? 0;
+    expect(frame.hasAttribute("data-overprint")).toBe(visibleLines > 0);
+    frame.lineStyle = { strokeColor: "[None]", strokeWidth: 1, strokeOverprint: true };
+    frame.layout();
+    expect(frame.hasAttribute("data-overprint")).toBe(false);
+    expect(frame.shadowRoot?.querySelectorAll('svg[data-line-overlay] line[stroke]:not([stroke="transparent"])').length ?? 0).toBe(0);
+
+    // td with 'default' bg & diagonal overprint
+    const td = docEl.querySelector("x-layout-td") as LayoutTableCellElement | null;
+    if (!td) throw new Error("td missing");
+    td.backgroundColor = "default";
+    td.backgroundOverprint = true;
+    td.diagonals = ["tl-br"];
+    td.diagonalColor = "default";
+    td.diagonalOverprint = true;
+    td.diagonalWidth = 0.5;
+    expect(() => td.layout()).not.toThrow();
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    // column contract: ColorRegistry.getCSSColor('default') still throws
+    expect(() => ColorRegistry.getInstance().getCSSColor("default")).toThrow();
+    docEl.remove();
+  });
+
+  it("P56.1-M-J (R56-05, 1C-20, P2B-04): IME overlay blocks [Paper] overprint; updateStyleResources guards init reject and refreshes table", async () => {
+    const docEl = await mountDocument();
+    // R56-05: _renderCompositionOverlay checks rect.colorName === '[Paper]'
+    const overlayHost = document.createElement("div");
+    let testRect = {
+      kind: "underline",
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 0.2,
+      color: "#ffffff",
+      colorName: "[Paper]",
+      colorTint: 100,
+      colorOverprint: true,
+    };
+    const fakeController = Object.create(TextEditController.prototype) as {
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _getMapperPpm: () => number;
+      _textFrame: {
+        engine: {
+          data: { parentAbsRect: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: () => Array<typeof testRect>;
+        };
+        model: { isThreadtextFrame: boolean; contentFrom: number; effectiveTextStyle: Record<string, unknown> };
+      };
+      _compositionOverlayEl: HTMLElement | null;
+      _compositionUnderlineApplied: boolean;
+      _ensureCompositionOverlayEl: () => void;
+      _renderCompositionOverlay: () => void;
+    };
+    fakeController._textInput = { compositionStartOffset: 0, compositionData: "a" };
+    fakeController._getMapperPpm = () => 1;
+    fakeController._textFrame = {
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [testRect],
+      },
+      model: { isThreadtextFrame: false, contentFrom: 0, effectiveTextStyle: {} },
+    };
+    fakeController._compositionOverlayEl = overlayHost;
+    fakeController._compositionUnderlineApplied = false;
+    fakeController._ensureCompositionOverlayEl = () => {};
+    fakeController._renderCompositionOverlay();
+    expect(overlayHost.querySelector("[data-composition-deco]")?.hasAttribute("data-overprint")).toBe(false);
+
+    // Same path with SpotA enables data-overprint
+    testRect = { ...testRect, color: "#ff0000", colorName: "SpotA" };
+    fakeController._renderCompositionOverlay();
+    expect(overlayHost.querySelector("[data-composition-deco]")?.getAttribute("data-overprint")).toBe("true");
+
+    // 1C-20 & P2B-04: updateStyleResources swallows init rejection & invokes table.refreshStyleResources()
+    const table = docEl.querySelector("#table-dom") as (HTMLElement & { refreshStyleResources: () => void }) | null;
+    if (!table) throw new Error("table missing");
+    const refreshSpy = vi.spyOn(table, "refreshStyleResources");
+    vi.spyOn(ColorRegistry.getInstance(), "init").mockRejectedValueOnce(new Error("boom"));
+    expect(() => docEl.updateStyleResources(undefined, colorSet)).not.toThrow();
+    await Promise.resolve();
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    docEl.remove();
+  });
 });

@@ -954,6 +954,49 @@ const planOptionsObject = <T extends object>(
   return { events: [{ category, kind: "updated", key }], next: clone(source) };
 };
 
+const remapInkManagerByNfcMap = (
+  inkManager: InkManagerConfig | undefined,
+  nfcMap: ReadonlyMap<string, string> | undefined,
+): InkManagerConfig | undefined => {
+  if (!inkManager || !nfcMap || nfcMap.size === 0 || !isPlainObjectRecord(inkManager.inks)) {
+    return inkManager;
+  }
+  const cloned = clone(inkManager);
+  const remappedInks: Record<string, SpotInkOverride> = {};
+  for (const [k, v] of Object.entries(cloned.inks ?? {})) {
+    const mappedKey = nfcMap.get(k) ?? k;
+    const entry = clone(v);
+    if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
+      entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;
+    }
+    if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey) || k === mappedKey) {
+      remappedInks[mappedKey] = entry;
+    }
+  }
+  cloned.inks = remappedInks;
+  return cloned;
+};
+
+const remapMixedInkGroupsByNfcMap = (
+  groups: readonly MixedInkGroupDef[] | undefined,
+  nfcMap: ReadonlyMap<string, string> | undefined,
+): MixedInkGroupDef[] | undefined => {
+  if (!Array.isArray(groups) || !nfcMap || nfcMap.size === 0) {
+    return groups as MixedInkGroupDef[] | undefined;
+  }
+  const cloned = clone(groups) as MixedInkGroupDef[];
+  for (const group of cloned) {
+    if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+    for (const ink of group.inks) {
+      if (ink && typeof ink === "object" && ink.type === "spot" && typeof ink.name === "string") {
+        const mapped = nfcMap.get(ink.name);
+        if (mapped !== undefined) ink.name = mapped;
+      }
+    }
+  }
+  return cloned;
+};
+
 /**
  * 스타일 소스 문서의 스타일·색상·마스터·목차 스타일·상호참조 형식·목록·각주/미주
  * 옵션을 대상 문서로 비파괴 동기화한다.
@@ -1002,7 +1045,6 @@ export const synchronizeBookDocument = (
   if (styles !== undefined) working.styles = styles;
   else delete working.styles;
 
-  const targetInkManagerSnapshot = target.inkManager !== undefined ? clone(target.inkManager) : undefined;
   const colorsOutcome = planColors(source.colors, working.colors, options);
   const colors = recordOutcome(colorsOutcome);
   if (colors !== undefined) working.colors = colors;
@@ -1010,30 +1052,16 @@ export const synchronizeBookDocument = (
   if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
     const nfcMap = colorsOutcome.nfcRemapMap;
     remapDocumentColorNamesInPlace(working, (name) => nfcMap.get(name) ?? name);
-    if (targetInkManagerSnapshot && isPlainObjectRecord(targetInkManagerSnapshot.inks)) {
-      const remappedInks: Record<string, SpotInkOverride> = {};
-      for (const [k, v] of Object.entries(targetInkManagerSnapshot.inks)) {
-        const mappedKey = nfcMap.get(k) ?? k;
-        const entry = clone(v);
-        if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
-          entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;
-        }
-        remappedInks[mappedKey] = entry;
-      }
-      targetInkManagerSnapshot.inks = remappedInks;
-    }
-    if (Array.isArray(working.mixedInkGroups)) {
-      for (const group of working.mixedInkGroups) {
-        if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
-        for (const ink of group.inks) {
-          if (ink && typeof ink === "object" && ink.type === "spot" && typeof ink.name === "string") {
-            const mapped = nfcMap.get(ink.name);
-            if (mapped !== undefined) ink.name = mapped;
-          }
-        }
-      }
-    }
   }
+  const targetInkManagerSnapshot = remapInkManagerByNfcMap(
+    target.inkManager !== undefined ? clone(target.inkManager) : undefined,
+    colorsOutcome.nfcRemapMap,
+  );
+  const remappedMixedInkGroups = remapMixedInkGroupsByNfcMap(
+    working.mixedInkGroups,
+    colorsOutcome.nfcRemapMap,
+  );
+  if (remappedMixedInkGroups !== undefined) working.mixedInkGroups = remappedMixedInkGroups;
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
     remapDocumentColorNamesInPlace(working, (name) =>
@@ -1189,13 +1217,21 @@ const planDocumentSyncEvents = (
 ): BookSyncPlanEvent[] => {
   const colorsOutcome = planColors(source.colors, target.colors, options);
   const validColorNames = buildValidColorNames(colorsOutcome.next);
+  const targetMixedInkGroupsForPlan = remapMixedInkGroupsByNfcMap(
+    target.mixedInkGroups,
+    colorsOutcome.nfcRemapMap,
+  );
+  const targetInkManagerForPlan = remapInkManagerByNfcMap(
+    target.inkManager,
+    colorsOutcome.nfcRemapMap,
+  );
   return [
   ...planNamedStyles(source.styles, target.styles, options).events,
   ...colorsOutcome.events,
-  ...planMixedInkGroups(source.mixedInkGroups, target.mixedInkGroups, options, colorsOutcome.next).events,
+  ...planMixedInkGroups(source.mixedInkGroups, targetMixedInkGroupsForPlan, options, colorsOutcome.next).events,
   ...planInkManager(
     source.inkManager,
-    target.inkManager,
+    targetInkManagerForPlan,
     options,
     validColorNames,
     colorsOutcome.next,
