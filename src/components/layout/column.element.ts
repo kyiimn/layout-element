@@ -475,7 +475,8 @@ export class LayoutColumnElement extends HTMLElement {
         decoEl.style.pointerEvents = 'none';
         partEl.appendChild(decoEl);
       }
-      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint, rect.color, rect.colorTint)) decoEl.setAttribute('data-overprint', 'true');
+      const decoColorName = typeof rect.colorName === 'string' && rect.colorName.trim() === '' ? '' : rect.colorName;
+      if (isTextFillOverprintActive(decoColorName, rect.colorOverprint, rect.color, rect.colorTint)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;

@@ -147,38 +147,67 @@ const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => 
  * // documents → [{ id: 'doc-1', ... }], styleSourceDocumentId → 'doc-1'
  * ```
  */
+const safeReadProp = <T>(obj: unknown, key: string): T | undefined => {
+  if (obj === null || obj === undefined || typeof obj !== "object") return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key] as T | undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const normalizeBookData = (raw: BookData): BookData => {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return { id: "", name: "", documents: [] };
+  }
   const seenIds = new Set<string>();
   const documents: BookDocumentEntry[] = [];
-  for (const entry of Array.isArray(raw.documents) ? raw.documents : []) {
-    if (typeof entry?.id !== "string" || entry.id.length === 0) continue;
-    if (seenIds.has(entry.id)) continue;
-    seenIds.add(entry.id);
+  const rawDocs = safeReadProp<unknown>(raw, "documents");
+  for (const entry of Array.isArray(rawDocs) ? rawDocs : []) {
+    if (entry === null || entry === undefined || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const entryId = safeReadProp<unknown>(entry, "id");
+    if (typeof entryId !== "string" || entryId.length === 0) continue;
+    if (seenIds.has(entryId)) continue;
+    seenIds.add(entryId);
+    const title = safeReadProp<unknown>(entry, "title");
+    const sourceRef = safeReadProp<unknown>(entry, "sourceRef");
+    const numbering = safeReadProp<BookDocumentEntry["numbering"]>(entry, "numbering");
+    const cachedPageRange = safeReadProp<BookDocumentEntry["cachedPageRange"]>(entry, "cachedPageRange");
+    const cachedListSeeds = safeReadProp<BookDocumentEntry["cachedListSeeds"]>(entry, "cachedListSeeds");
+    const cachedNoteSeeds = safeReadProp<BookDocumentEntry["cachedNoteSeeds"]>(entry, "cachedNoteSeeds");
     documents.push(
       normalizeDocumentEntry({
-        id: entry.id,
-        title: typeof entry.title === "string" ? entry.title : "",
-        sourceRef: typeof entry.sourceRef === "string" ? entry.sourceRef : "",
-        ...(entry.numbering !== undefined && { numbering: entry.numbering }),
-        ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
-        ...(entry.cachedListSeeds !== undefined && { cachedListSeeds: entry.cachedListSeeds }),
-        ...(entry.cachedNoteSeeds !== undefined && { cachedNoteSeeds: entry.cachedNoteSeeds }),
+        id: entryId,
+        title: typeof title === "string" ? title : "",
+        sourceRef: typeof sourceRef === "string" ? sourceRef : "",
+        ...(numbering !== undefined && { numbering }),
+        ...(cachedPageRange !== undefined && { cachedPageRange }),
+        ...(cachedListSeeds !== undefined && { cachedListSeeds }),
+        ...(cachedNoteSeeds !== undefined && { cachedNoteSeeds }),
       }),
     );
   }
 
-  const requestedSourceId = raw.styleSourceDocumentId;
+  const rawRequestedSourceId = safeReadProp<unknown>(raw, "styleSourceDocumentId");
+  const requestedSourceId = typeof rawRequestedSourceId === "string" ? rawRequestedSourceId : undefined;
   const styleSourceDocumentId =
     requestedSourceId !== undefined && seenIds.has(requestedSourceId)
       ? requestedSourceId
       : documents[0]?.id;
 
-  const numberingOptions = normalizeNumberingOptions(raw.numberingOptions);
-  const syncOptions = normalizeSyncOptions(raw.syncOptions);
+  const numberingOptions = normalizeNumberingOptions(
+    safeReadProp<BookData["numberingOptions"]>(raw, "numberingOptions"),
+  );
+  const syncOptions = normalizeSyncOptions(
+    safeReadProp<BookData["syncOptions"]>(raw, "syncOptions"),
+  );
+
+  const rawId = safeReadProp<unknown>(raw, "id");
+  const rawName = safeReadProp<unknown>(raw, "name");
 
   return {
-    id: raw.id,
-    name: raw.name,
+    id: typeof rawId === "string" ? rawId : "",
+    name: typeof rawName === "string" ? rawName : "",
     documents,
     ...(styleSourceDocumentId !== undefined && { styleSourceDocumentId }),
     ...(numberingOptions !== undefined && { numberingOptions }),

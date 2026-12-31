@@ -1088,9 +1088,10 @@ export class TableEngine {
         this._gridResolution.colWidths,
       );
       for (const seg of segments) {
-        const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
         const rawSegColor =
           typeof seg.color === "string" && seg.color.trim() !== "" ? seg.color : SYSTEM_SWATCH_BLACK;
+        if (isSkippableShapePaintColorName(rawSegColor)) continue;
+        const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
         const edgeColorSpec = resolveOptionalPrintColorSpec(colorRegistry, rawSegColor, {
           ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
           ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),

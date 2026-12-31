@@ -1,3 +1,4 @@
+import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
@@ -95,8 +96,10 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         gArea.rule.overprint,
         inheritedDefaultPaint,
       );
-      if (gArea.rule.weightMm > 0 && rulePaint.name !== SYSTEM_SWATCH_NONE) {
-        const ruleColorKey = rulePaint.name === "" ? "[Black]" : rulePaint.name;
+      const trimmedRuleColor = rulePaint.name.trim();
+      const skipRule = trimmedRuleColor !== "" && isSkippableShapePaintColorName(rulePaint.name);
+      if (gArea.rule.weightMm > 0 && !skipRule) {
+        const ruleColorKey = trimmedRuleColor === "" ? SYSTEM_SWATCH_BLACK : rulePaint.name;
         const ruleCssColor = resolveCssColorName(rulePaint.name, rulePaint.tint);
         // WU-P58-09 (C-05): decoEl(line 145) 및 columnRule과 대칭 — transparent 해석 시 빈 DOM 노드 생략
         if (ruleCssColor !== "transparent") {
@@ -152,7 +155,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         const decoCssColor = resolveCssColorName(decoPaint.name, decoPaint.tint);
         if (decoCssColor === "transparent") continue;
         const decoEl = document.createElement("div");
-        if (isVisibleColorOverprint(decoPaint.name === "" ? "[Black]" : decoPaint.name, decoPaint.overprint, decoCssColor, decoPaint.tint)) {
+        if (isVisibleColorOverprint(decoPaint.name.trim() === "" ? SYSTEM_SWATCH_BLACK : decoPaint.name, decoPaint.overprint, decoCssColor, decoPaint.tint)) {
           decoEl.setAttribute("data-overprint", "true");
         }
         decoEl.style.position = "absolute";
@@ -181,7 +184,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           "color",
           fallbackInheritStyle,
         );
-        const hasFill = fillPaint.name !== SYSTEM_SWATCH_NONE;
+        const hasFill = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE;
         const fillCssColor = hasFill
           ? resolveCssColorName(fillPaint.name, fillPaint.tint)
           : "transparent";

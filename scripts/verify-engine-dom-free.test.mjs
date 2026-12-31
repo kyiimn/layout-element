@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Blocked cases (69 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G: Blocked cases (79 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -100,6 +100,16 @@ const mustFail = [
   'export const fn2 = new Function("return 1");',
   'export const m = import("../utils/css-color");',
   "for (const k in { a: globalThis }) { void k; }",
+  "const g = globalThis; for (const k in { g }) { void k; }",
+  "for (const k in globalThis) { void k; }",
+  "const g = globalThis; export const vs1 = Object.values({ g });",
+  "export const vs2 = Object.values({ ...globalThis });",
+  "export const vs3 = Object.values(globalThis);",
+  'export const vs4 = Object["values"]({ a: globalThis });',
+  'export const a1 = Object["assign"]({}, globalThis);',
+  "export const ds = Object.getOwnPropertyDescriptors(globalThis);",
+  "export const es = Object.entries({ a: globalThis });",
+  'export const rd = Reflect.getOwnPropertyDescriptor(globalThis, "document");',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -108,7 +118,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F: Allowed cases (28 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G: Allowed cases (30 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -138,6 +148,8 @@ const mustPass = [
   'const k = "label"; export const ok9 = (obj: Record<string, string>) => obj[k];',
   'export const ok10 = (localObj: Record<string, unknown>) => Object.getOwnPropertyDescriptor(localObj, "document");',
   "export const ok11 = (localObj: { a: number }) => Object.values(localObj);",
+  "export const ok12 = () => Object.values({ a: 1 });",
+  "export const ok13 = (obj: Record<string, number>) => Object.entries(obj);",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

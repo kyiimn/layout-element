@@ -56,7 +56,8 @@ const GAMUT_EPSILON = 1e-4;
  * @returns Clamped value in [0, 1].
  * @throws This function does not throw.
  */
-const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
+const clamp01 = (value: number): number =>
+  Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
 
 /**
  * Clamps a numeric value to the inclusive [0, 255] byte interval.

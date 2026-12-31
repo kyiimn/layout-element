@@ -229,11 +229,24 @@ const isCharacterStyle = (style: NamedStyleDefinition): boolean => style.type ==
  * resolveBookStyleSourceId({ documents: [] });                         // null
  * ```
  */
-export const resolveBookStyleSourceId = (book: BookData): string | null =>
-  book.styleSourceDocumentId !== undefined &&
-  book.documents.some((d) => d.id === book.styleSourceDocumentId)
-    ? book.styleSourceDocumentId
-    : (book.documents[0]?.id ?? null);
+export const resolveBookStyleSourceId = (book: BookData): string | null => {
+  if (book === null || book === undefined || typeof book !== "object" || Array.isArray(book)) {
+    return null;
+  }
+  try {
+    const docs = Array.isArray(book.documents) ? book.documents : [];
+    const validDocs = docs.filter(
+      (d) => d !== null && typeof d === "object" && typeof d.id === "string",
+    );
+    const requested = book.styleSourceDocumentId;
+    if (typeof requested === "string" && validDocs.some((d) => d.id === requested)) {
+      return requested;
+    }
+    return validDocs[0]?.id ?? null;
+  } catch {
+    return null;
+  }
+};
 
 const canonicalizeSyncSwatch = (raw: unknown): CMYKColorSet[string] => {
   const cloned = clone(raw) as CMYKColorSet[string];
@@ -805,10 +818,24 @@ const planInkManager = (
   const key = "inkManager";
   const isAdded = target === undefined;
   let targetHadInvalidEntries = false;
-  const mergedInks: Record<string, SpotInkOverride> = {};
-  const isInvalidatedInkKey = (inkName: string): boolean =>
-    Boolean(deletedMixedKeys?.has(inkName) || demotedSpotKeys?.has(inkName));
+  const deletedMixedPlateKeys = deletedMixedKeys
+    ? new Set(Array.from(deletedMixedKeys, (k) => normalizeSpotPlateKey(k)))
+    : undefined;
+  const demotedSpotPlateKeys = demotedSpotKeys
+    ? new Set(Array.from(demotedSpotKeys, (k) => normalizeSpotPlateKey(k)))
+    : undefined;
+  const validPlateKeys = validColorNames
+    ? new Set(Array.from(validColorNames, (k) => normalizeSpotPlateKey(k)))
+    : undefined;
+  const definedPlateKeys = definedColors
+    ? new Set(Object.keys(definedColors).map((k) => normalizeSpotPlateKey(k)))
+    : undefined;
+  const isInvalidatedInkKey = (inkName: string): boolean => {
+    const pKey = normalizeSpotPlateKey(inkName);
+    return Boolean(deletedMixedPlateKeys?.has(pKey) || demotedSpotPlateKeys?.has(pKey));
+  };
 
+  const mergedByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
@@ -817,10 +844,21 @@ const planInkManager = (
       continue;
     }
     const cleaned = sanitizeSpotInkOverride(rawValue);
-    if (cleaned !== undefined) {
-      mergedInks[inkName] = cleaned;
-    } else {
+    if (cleaned === undefined) {
       targetHadInvalidEntries = true;
+      continue;
+    }
+    const plateKey = normalizeSpotPlateKey(inkName);
+    const existing = mergedByPlate.get(plateKey);
+    if (existing !== undefined) {
+      targetHadInvalidEntries = true;
+      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
+        mergedByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
+      } else {
+        mergedByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
+      }
+    } else {
+      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
     }
   }
   for (const [inkName, rawValue] of Object.entries(
@@ -829,12 +867,23 @@ const planInkManager = (
     if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) continue;
     const cleaned = sanitizeSpotInkOverride(rawValue);
     if (cleaned === undefined) continue;
-    const previous = Object.prototype.hasOwnProperty.call(mergedInks, inkName)
-      ? mergedInks[inkName]
-      : undefined;
-    mergedInks[inkName] = previous !== undefined ? { ...previous, ...cleaned } : cleaned;
+    const plateKey = normalizeSpotPlateKey(inkName);
+    const existing = mergedByPlate.get(plateKey);
+    if (existing !== undefined) {
+      const winnerKey = compareSpotPlateKeys(inkName, existing.key) < 0 ? inkName : existing.key;
+      mergedByPlate.set(plateKey, { key: winnerKey, entry: { ...existing.entry, ...cleaned } });
+    } else {
+      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
+    }
   }
-  if (validColorNames !== undefined) {
+  const mergedInks: Record<string, SpotInkOverride> = {};
+  const sortedEntries = Array.from(mergedByPlate.values()).sort((a, b) =>
+    compareSpotPlateKeys(a.key, b.key),
+  );
+  for (const { key: inkKey, entry } of sortedEntries) {
+    mergedInks[inkKey] = entry;
+  }
+  if (validPlateKeys !== undefined) {
     let changed = true;
     while (changed) {
       changed = false;
@@ -846,16 +895,15 @@ const planInkManager = (
             changed = true;
             continue;
           }
-          const isExplicitlyDefinedInColors =
-            definedColors !== undefined
-            && Object.prototype.hasOwnProperty.call(definedColors, aliasTo);
+          const aliasPlate = normalizeSpotPlateKey(aliasTo);
+          const isExplicitlyDefinedInColors = Boolean(definedPlateKeys?.has(aliasPlate));
           const isAllowedAlias =
-            !deletedMixedKeys?.has(aliasTo)
-            && !demotedSpotKeys?.has(aliasTo)
+            !deletedMixedPlateKeys?.has(aliasPlate)
+            && !demotedSpotPlateKeys?.has(aliasPlate)
             && (
               PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
               || !isExplicitlyDefinedInColors
-              || validColorNames.has(aliasTo)
+              || validPlateKeys.has(aliasPlate)
             );
           if (!isAllowedAlias) {
             delete entry.aliasTo;

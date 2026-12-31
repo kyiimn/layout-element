@@ -2977,12 +2977,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number } } } | null)
           ?.model?.effectiveTextStyle;
         const rawParentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color : '';
-        const parentColorCss = resolveOptionalCssColor(rawParentColorName, tfStyle?.colorTint);
-        if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, tfStyle?.colorTint)) {
+        const effectiveTint = rect.colorTint ?? tfStyle?.colorTint;
+        const parentColorCss = resolveTextFillCssColor(rawParentColorName, effectiveTint);
+        if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, effectiveTint)) {
           deco.setAttribute('data-overprint', 'true');
         }
-      } else if (isTextFillOverprintActive(rect.colorName ?? rect.color, rect.colorOverprint, rect.color, rect.colorTint)) {
-        deco.setAttribute('data-overprint', 'true');
+      } else {
+        const markerColorName = typeof rect.colorName === 'string' ? rect.colorName : '';
+        if (isTextFillOverprintActive(markerColorName, rect.colorOverprint, rect.color, rect.colorTint)) {
+          deco.setAttribute('data-overprint', 'true');
+        }
       }
       overlay.appendChild(deco);
     }
@@ -3547,7 +3551,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const effectiveDecoColorName = hasExplicitColorName ? rawColorName : fillPaint.name;
       const effectiveDecoCss = hasExplicitColorName
         ? resolvedCss
-        : resolveTextFillCssColor(effectiveDecoColorName, fillPaint.tint);
+        : resolveTextFillCssColor(effectiveDecoColorName, colorTint);
       const isHiddenDeco =
         effectiveDecoColorName.trim() === SYSTEM_SWATCH_NONE || effectiveDecoCss === 'transparent';
       let decoEl = existing;
@@ -3562,7 +3566,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, hasExplicitColorName ? colorTint : fillPaint.tint)) {
+      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, colorTint)) {
         decoEl.setAttribute('data-overprint', 'true');
       } else {
         decoEl.removeAttribute('data-overprint');

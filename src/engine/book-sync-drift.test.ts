@@ -898,4 +898,42 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     );
     expect(driftAfter.driftedDocumentIds).toEqual([]);
   });
+
+  it("P68-M-E (planInkManager): merges orphan NFD target and NFC source inkManager keys to canonical NFC with 0 drift", () => {
+    const nfc = "Spot\u00e9";
+    const nfd = "Spot\u0065\u0301";
+    const src: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source",
+      colors: {},
+      inkManager: { inks: { [nfc]: { solidity: 0.9 } } },
+    };
+    const tgt: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target",
+      colors: {},
+      inkManager: { inks: { [nfd]: { solidity: 0.4, convertToProcess: true } } },
+    };
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+
+    const { document: synced } = synchronizeBookDocument(src, tgt, { colors: true });
+    expect(synced.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9, convertToProcess: true });
+    expect(Object.prototype.hasOwnProperty.call(synced.inkManager?.inks ?? {}, nfd)).toBe(false);
+
+    const driftAfter = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", synced],
+      ]),
+      { colors: true },
+    );
+    expect(driftAfter.driftedDocumentIds).toEqual([]);
+  });
 });

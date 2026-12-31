@@ -1888,8 +1888,7 @@ export class ColorResolver {
     suppressAutoOverprint = false,
   ): PrintColorSpec {
     const scaled = scaleCmyk(cmyk, effectiveTint);
-    const isZeroInkProcess =
-      scaled.c === 0 && scaled.m === 0 && scaled.y === 0 && scaled.k === 0;
+    const isZeroInkProcess = isZeroInkPrintColorSpec({ kind: "process", cmyk: scaled });
 
     let overprint = options.overprint;
     let overprintMode: 0 | 1 | undefined;
@@ -2013,7 +2012,7 @@ export class ColorResolver {
       return this._resolveProcessSpec(cmyk, 100, options, true);
     }
 
-    const allZeroTint = colorants.length === 0 || colorants.every((c) => c.tint <= 0);
+    const allZeroTint = isZeroInkPrintColorSpec({ kind: "devicen", colorants });
     const effectiveOverprint = options.overprint === true && allZeroTint ? undefined : options.overprint;
     let overprintMode: 0 | 1 | undefined;
     if (effectiveOverprint === true) {
@@ -2311,12 +2310,23 @@ export function resolveOptionalPrintCmyk(
  * - `devicen`: 모든 colorant의 `tint <= 0` (또는 빈 배열)
  * - `WU-P58-05` / `WU-P59-02` vanishing overprint 차단 계약의 Print·DOM 공용 기준이다.
  */
+const isZeroOrNonFiniteInkAmount = (value: number): boolean =>
+  !Number.isFinite(value) || value <= 0;
+
 export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
   if (spec.kind === "process") {
-    return spec.cmyk.c === 0 && spec.cmyk.m === 0 && spec.cmyk.y === 0 && spec.cmyk.k === 0;
+    return (
+      isZeroOrNonFiniteInkAmount(spec.cmyk.c) &&
+      isZeroOrNonFiniteInkAmount(spec.cmyk.m) &&
+      isZeroOrNonFiniteInkAmount(spec.cmyk.y) &&
+      isZeroOrNonFiniteInkAmount(spec.cmyk.k)
+    );
   }
   if (spec.kind === "devicen") {
-    return spec.colorants.length === 0 || spec.colorants.every((c) => c.tint <= 0);
+    return (
+      spec.colorants.length === 0 ||
+      spec.colorants.every((c) => isZeroOrNonFiniteInkAmount(c.tint))
+    );
   }
   return false;
 }
@@ -2357,8 +2367,9 @@ export function resolveTextPrintColorSpec(
 
 /**
  * 텍스트 계열 페인트의 레거시 CMYK 값을 단일 SSOT로 해석한다.
- * - `colorName`이 빈 문자열이거나 `"default"`(공백 패딩 포함)이면 `fallback`을 반환한다.
- * - `colorRegistry`가 없거나 미준비 상태이면 `{ ...fallback }` 폴백을 반환한다.
+ * - `resolveTextPrintColorSpec`과 동일하게 `normalizeTextPrintColorName`을 공유하여
+ *   빈/공백 문자열 및 `"default"`(공백 패딩 포함)를 `[Black]`으로 일관 조회한다.
+ * - `colorRegistry`가 없거나 미준비 상태일 때만 `{ ...fallback }` 폴백을 반환한다.
  */
 export function resolveTextPrintCmyk(
   colorRegistry: { ready?: boolean; get?: ColorResolver["get"] } | null | undefined,
@@ -2372,12 +2383,5 @@ export function resolveTextPrintCmyk(
   ) {
     return { ...fallback };
   }
-  if (typeof colorName !== "string" || colorName.trim() === "") {
-    return { ...fallback };
-  }
-  const normalized = normalizeReservedLookupName(colorName);
-  if (normalized === "default") {
-    return { ...fallback };
-  }
-  return colorRegistry.get(normalized);
+  return colorRegistry.get(normalizeTextPrintColorName(colorName));
 }

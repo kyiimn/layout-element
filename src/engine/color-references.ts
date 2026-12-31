@@ -699,8 +699,10 @@ export const decomposeProcessSwatch = (
   componentTint: number,
 ): MixedInkComponent[] => {
   if (swatch.cmyk === undefined) return [];
+  const safeComponentTint = Number.isFinite(componentTint) ? clampTintPercent(componentTint) : 0;
   const channelTint = (channel: number, channelName: string): MixedInkComponent[] => {
-    const scaled = componentTint * (Math.max(0, Math.min(255, channel)) / 255);
+    const safeChannel = Number.isFinite(channel) ? Math.max(0, Math.min(255, channel)) : 0;
+    const scaled = clampTintPercent(safeComponentTint * (safeChannel / 255));
     return scaled > 0 ? [{ name: channelName, type: "process", tint: scaled }] : [];
   };
   return [

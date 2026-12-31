@@ -74,13 +74,13 @@ import { PageEngine } from "./page-engine";
 import { TableCellEngine } from "./table-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
-import { detectBookSyncDrift, synchronizeBookDocument } from "./book-sync";
+import { detectBookSyncDrift, resolveBookStyleSourceId, synchronizeBookDocument } from "./book-sync";
 import { updateMasterPage } from "./master-ops";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { normalizeDocumentData } from "./document-normalize";
+import { isLegacyDocumentData, normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
 import { isTextFillOverprintActive, isVisibleColorOverprint, normalizeLookupColorName, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
@@ -5075,6 +5075,118 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         },
       });
       expect(res3.kind).toBe("process");
+    });
+  });
+
+  describe("Patch 68 — Public Contract Matrix (P68-M-A..E)", () => {
+    it("P68-M-B: resolveTextPrintCmyk and resolveTextPrintColorSpec converge even with non-Black fallback", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 }, spotName: "SpotA" },
+      });
+      const nonBlackFallback = { c: 0, m: 255, y: 255, k: 0 };
+
+      for (const variant of ["", "   ", "default", " default ", "[Black]"]) {
+        expect(resolveTextPrintCmyk(resolver, variant, nonBlackFallback)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+        const spec = resolveTextPrintColorSpec(resolver, variant);
+        expect(spec?.kind).toBe("process");
+        if (spec?.kind === "process") {
+          expect(spec.cmyk).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+        }
+      }
+      expect(resolveTextPrintCmyk(resolver, "SpotA", nonBlackFallback)).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+      expect(resolveTextPrintColorSpec(resolver, "SpotA")?.kind).toBe("spot");
+
+      // Unready registry falls back to non-Black fallback
+      expect(resolveTextPrintCmyk(undefined, "default", nonBlackFallback)).toEqual(nonBlackFallback);
+      expect(resolveTextPrintCmyk({ ready: false, get: resolver.get.bind(resolver) }, "", nonBlackFallback)).toEqual(nonBlackFallback);
+    });
+
+    it("P68-M-C: isZeroInkPrintColorSpec guards NaN/negative/0 while preserving spot/registration tint 0, and decomposeProcessSwatch clamps Infinity", () => {
+      expect(isZeroInkPrintColorSpec({ kind: "process", cmyk: { c: Number.NaN, m: -1, y: 0, k: 0 } })).toBe(true);
+      expect(isZeroInkPrintColorSpec({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 0 } })).toBe(true);
+      expect(isZeroInkPrintColorSpec({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 1 } })).toBe(false);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: [{ name: "SpotA", type: "spot", tint: Number.NaN }] })).toBe(true);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: [{ name: "SpotA", type: "spot", tint: -5 }] })).toBe(true);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: [] })).toBe(true);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: [{ name: "SpotA", type: "spot", tint: 1 }] })).toBe(false);
+      // Spot and registration keep false per WU-P59-02
+      expect(isZeroInkPrintColorSpec({ kind: "spot", spotName: "SpotA", tint: 0, alternate: { model: "cmyk", cmyk: { c: 0, m: 0, y: 0, k: 255 } } })).toBe(false);
+      expect(isZeroInkPrintColorSpec({ kind: "registration", tint: 0 })).toBe(false);
+
+      // decomposeProcessSwatch clamps Infinity channel and Infinity componentTint
+      const decomposed = decomposeProcessSwatch(
+        { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: Number.POSITIVE_INFINITY, m: Number.NaN, y: -10, k: 127.5 } },
+        Number.POSITIVE_INFINITY,
+      );
+      for (const comp of decomposed) {
+        expect(Number.isFinite(comp.tint)).toBe(true);
+        expect(comp.tint).toBeGreaterThanOrEqual(0);
+        expect(comp.tint).toBeLessThanOrEqual(100);
+      }
+
+      // cmykToRgb with NaN does not produce NaN via clamp01
+      const rgb = cmykToRgb({ c: Number.NaN, m: 0, y: 0, k: 0 });
+      expect(Number.isFinite(rgb.r) && Number.isFinite(rgb.g) && Number.isFinite(rgb.b)).toBe(true);
+    });
+
+    it("P68-M-D: @throws-free entrypoints handle null/primitives/arrays/throwing getters and sanitize malformed arrays", () => {
+      const badValues: unknown[] = [null, undefined, 123, "x", []];
+      for (const bad of badValues) {
+        expect(() => normalizeDocumentData(bad as never)).not.toThrow();
+        expect(isLegacyDocumentData(bad as never)).toBe(false);
+        expect(() => normalizeBookData(bad as never)).not.toThrow();
+        expect(resolveBookStyleSourceId(bad as never)).toBeNull();
+      }
+
+      const throwingDoc: Record<string, unknown> = { id: "t-lockups", pages: [] };
+      Object.defineProperty(throwingDoc, "lockups", {
+        enumerable: true,
+        get() {
+          throw new Error("lockups boom");
+        },
+      });
+      expect(() => normalizeDocumentData(throwingDoc as never)).not.toThrow();
+      expect(() => isLegacyDocumentData(throwingDoc as never)).not.toThrow();
+
+      const throwingBook: Record<string, unknown> = { documents: [] };
+      Object.defineProperty(throwingBook, "id", { enumerable: true, get() { throw new Error("id boom"); } });
+      Object.defineProperty(throwingBook, "documents", { enumerable: true, get() { throw new Error("docs boom"); } });
+      expect(() => normalizeBookData(throwingBook as never)).not.toThrow();
+      expect(resolveBookStyleSourceId(throwingBook as never)).toBeNull();
+
+      const normalized = normalizeDocumentData(
+        makeMinimalDoc({
+          id: "p68-arrays",
+          indexTopics: [{ levels: [123 as unknown as string] }],
+          indexOptions: { levelStyleNames: [123 as unknown as string, null as unknown as string] },
+          tableStories: [null as unknown as { id: string; frameIds: string[] }, { id: "ts1", frameIds: [123 as unknown as string] }],
+        } as never),
+      );
+      expect(normalized.indexTopics).toEqual([{ levels: [""] }]);
+      expect(normalized.indexOptions).toBeUndefined();
+      expect(normalized.tableStories).toBeUndefined();
+    });
+
+    it("P68-M-E (normalizeInkManager): drops NFD aliasTo referencing a dropped NFC swatch", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const norm = normalizeDocumentData(
+        makeMinimalDoc({
+          id: "p68-norm-ink",
+          colors: {
+            [nfc]: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+            SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 }, spotName: "SpotA" },
+          },
+          inkManager: {
+            inks: {
+              SpotA: { aliasTo: nfd, solidity: 0.7 },
+            },
+          },
+        }),
+      );
+      expect(norm.inkManager?.inks?.SpotA?.aliasTo).toBeUndefined();
+      expect(norm.inkManager?.inks?.SpotA?.solidity).toBe(0.7);
     });
   });
 });

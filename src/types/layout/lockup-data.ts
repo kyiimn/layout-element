@@ -68,6 +68,7 @@ export const collectFrameLocations = (pages: readonly PageData[]): Map<string, F
     }
   };
   for (const page of pages) {
+    if (!page || typeof page !== 'object') continue;
     const pageId = typeof page.id === 'string' && page.id.length > 0 ? page.id : undefined;
     visit(page.children, pageId, []);
   }

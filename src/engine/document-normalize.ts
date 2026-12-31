@@ -1384,6 +1384,18 @@ const normalizeInkManager = (
   const candidate = raw as Partial<InkManagerConfig>;
   const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
   if (isPlainObjectRecord(candidate.inks)) {
+    const droppedPlateKeys = droppedColorKeys
+      ? new Set(Array.from(droppedColorKeys, (k) => normalizeSpotPlateKey(k)))
+      : undefined;
+    const colorEntriesByPlate = new Map<string, { key: string; entry: CMYKColorSet[string] }>();
+    if (colors !== undefined) {
+      for (const { name: cKey, entry: cEntry } of orderEntriesNfcFirst(Object.entries(colors))) {
+        const pKey = normalizeSpotPlateKey(cKey);
+        if (!colorEntriesByPlate.has(pKey)) {
+          colorEntriesByPlate.set(pKey, { key: cKey, entry: cEntry });
+        }
+      }
+    }
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     const seenInkPlates = new Set<string>();
     for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(Object.entries(candidate.inks))) {
@@ -1396,14 +1408,17 @@ const normalizeInkManager = (
         && !isSameInkPlate(key, sanitized.aliasTo)
           ? sanitized.aliasTo
           : undefined;
+      const rawAliasPlateKey = rawAliasTo !== undefined ? normalizeSpotPlateKey(rawAliasTo) : undefined;
+      const matchedColor = rawAliasPlateKey !== undefined ? colorEntriesByPlate.get(rawAliasPlateKey) : undefined;
       const aliasTo =
         rawAliasTo !== undefined
-        && !droppedColorKeys?.has(rawAliasTo)
+        && rawAliasPlateKey !== undefined
+        && (!droppedPlateKeys?.has(rawAliasPlateKey) || matchedColor !== undefined)
         && (
           PDF_PROCESS_COLORANT_NAMES.has(rawAliasTo)
           || colors === undefined
-          || !Object.prototype.hasOwnProperty.call(colors, rawAliasTo)
-          || isValidCustomSpotAliasSwatch(rawAliasTo, colors[rawAliasTo])
+          || matchedColor === undefined
+          || isValidCustomSpotAliasSwatch(matchedColor.key, matchedColor.entry)
         )
           ? rawAliasTo
           : undefined;
@@ -1467,6 +1482,9 @@ const normalizeInkManager = (
  * ```
  */
 export const normalizeDocumentData = (raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData => {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return { pages: [], pageStart: "right", spreadPages: 1 } as unknown as Required<Pick<DocumentData, "pages">> & DocumentData;
+  }
   // slotMode는 omit-when-default — 'positional'만 보존하고 'page-number'는 방출하지 않는다.
   let rawSlotMode: DocumentData["slotMode"];
   let rawWithoutSlotMode: Omit<DocumentData, "slotMode">;
@@ -1475,7 +1493,11 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     rawSlotMode = slotMode;
     rawWithoutSlotMode = rest;
   } catch {
-    const safeRaw = clonePlainFallback(raw) as Record<string, unknown>;
+    const cloned = clonePlainFallback(raw);
+    const safeRaw: Record<string, unknown> =
+      cloned !== null && typeof cloned === "object" && !Array.isArray(cloned)
+        ? (cloned as Record<string, unknown>)
+        : {};
     rawSlotMode = safeRaw.slotMode as DocumentData["slotMode"];
     delete safeRaw.slotMode;
     rawWithoutSlotMode = safeRaw as Omit<DocumentData, "slotMode">;
@@ -1591,7 +1613,8 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
           .map((topic) => {
             const rawLevels = Array.isArray(topic.levels) ? topic.levels : [];
             const cleanLevels = rawLevels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
-            const levels = (cleanLevels.length > 0 ? cleanLevels : [rawLevels[0] ?? ""]) as [string, string?, string?, string?];
+            const firstFallback = typeof rawLevels[0] === "string" ? rawLevels[0] : "";
+            const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
             const next = { ...topic, levels };
             if (Array.isArray(topic.sortBy)) {
               const cleanSort = topic.sortBy.map((s) => (typeof s === "string" && s.length > 0 ? s : undefined));
@@ -1628,8 +1651,15 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       const cleaned = { ...opt } as Record<string, unknown>;
       if (cleaned.replaceExisting === true) delete cleaned.replaceExisting;
       if (cleaned.includeHiddenEntries === false) delete cleaned.includeHiddenEntries;
-      if (Array.isArray(cleaned.levelStyleNames) && cleaned.levelStyleNames.every((v) => v === undefined)) {
-        delete cleaned.levelStyleNames;
+      if (Array.isArray(cleaned.levelStyleNames)) {
+        const cleanLevelStyles = cleaned.levelStyleNames.map((v) =>
+          typeof v === "string" && v.length > 0 ? v : undefined,
+        );
+        if (cleanLevelStyles.every((v) => v === undefined)) {
+          delete cleaned.levelStyleNames;
+        } else {
+          cleaned.levelStyleNames = cleanLevelStyles;
+        }
       }
       if (Object.keys(cleaned).length === 0) {
         delete base[optKey];
@@ -1714,9 +1744,15 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     if (!Array.isArray(base.tableStories)) {
       delete base.tableStories;
     } else {
-      const validStories = base.tableStories.filter(
-        (s) => s && Array.isArray(s.frameIds) && s.frameIds.length > 0,
-      );
+      const validStories = base.tableStories
+        .filter((s): s is NonNullable<DocumentData["tableStories"]>[number] =>
+          s !== null && typeof s === "object" && !Array.isArray(s) && Array.isArray(s.frameIds),
+        )
+        .map((s) => ({
+          ...s,
+          frameIds: s.frameIds.filter((id): id is string => typeof id === "string" && id.length > 0),
+        }))
+        .filter((s) => s.frameIds.length > 0);
       if (validStories.length === 0) {
         delete base.tableStories;
       } else {
@@ -1729,7 +1765,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const pages = base.pages;
   const locations = collectFrameLocations(pages);
-  const rawLockups: unknown = raw.lockups;
+  const rawLockups: unknown = rawWithoutSlotMode.lockups;
   const hasLockupMetadata = rawLockups !== undefined
     || [...locations.values()].some((entry) =>
       entry.frame.lockupId !== undefined || 'lockupId' in entry.frame);
@@ -1758,5 +1794,12 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
  * @returns 레거시 형태이면 true
  */
 export const isLegacyDocumentData = (raw: DocumentData): boolean => {
-  return raw.pages === undefined && raw.children !== undefined;
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return false;
+  }
+  try {
+    return raw.pages === undefined && raw.children !== undefined;
+  } catch {
+    return false;
+  }
 }

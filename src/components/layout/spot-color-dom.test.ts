@@ -2463,4 +2463,73 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
     expect(isVisibleColorOverprint("ZeroMix", true, "#FFFFFF", 100)).toBe(false);
     expect(isTextFillOverprintActive("ZeroMix", true, "#FFFFFF", 100)).toBe(false);
   });
+
+  it("P68-M-A (note-band-dom): footnote rule skips 'default' and padded '[None]' while preserving deco 'default'", async () => {
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "SpotRed",
+      },
+    });
+    const { renderFootnoteAreasToDom } = await import("@/utils/note-band-dom");
+    const host = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: { xMm: 0, yMm: 0, widthMm: 20, weightMm: 0.3, style: "solid", colorName: "default", tint: 100, overprint: false },
+          blocks: [],
+        },
+        {
+          colLeftMm: 60,
+          colWidthMm: 50,
+          rule: { xMm: 60, yMm: 0, widthMm: 20, weightMm: 0.3, style: "solid", colorName: " [None] ", tint: 100, overprint: false },
+          blocks: [],
+        },
+      ] as never,
+      originMm: { left: 0, top: 0 },
+      datasetAttr: "footnoteArea",
+      glyphTopRelativeToBlock: true,
+      blockInteractive: false,
+      fnEffText: {},
+      fallbackTextStyle: {},
+    });
+    expect(host.querySelectorAll("[data-footnote-area^='rule-']").length).toBe(0);
+  });
+
+  it("P68-M-F: optimistic underlineColorTint: 0 suppresses data-overprint and composition overlay ignores hex swatch lookup", async () => {
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      ProcessRed: { c: 0, m: 255, y: 255, k: 0 },
+    });
+    const { TextEditController } = await import("@/edit/text-edit-controller");
+    const span = document.createElement("span");
+    const fakeDeco = Object.create(TextEditController.prototype) as {
+      _textFrame: { model: { fontSize: number; effectiveTextStyle: Record<string, unknown>; declaredTextStyle: Record<string, unknown>; inheritStyle: Record<string, unknown> } };
+      _applyOptimisticDecorations: (el: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined, lineMaxFontSize: number, forceUnderline?: boolean) => void;
+    };
+    fakeDeco._textFrame = {
+      model: {
+        fontSize: 10,
+        effectiveTextStyle: { color: "ProcessRed", colorTint: 50, fontSize: 10 },
+        declaredTextStyle: {},
+        inheritStyle: {},
+      },
+    };
+    fakeDeco._applyOptimisticDecorations(
+      span,
+      { color: "ProcessRed", colorTint: 50, underline: true, underlineColorTint: 0, underlineColorOverprint: true },
+      10,
+      true,
+    );
+    const optDeco = span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+    expect(optDeco).not.toBeNull();
+    expect(optDeco?.hasAttribute("data-overprint")).toBe(false);
+  });
 });

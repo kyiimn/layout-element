@@ -200,6 +200,42 @@ function extractStaticString(expr, scopeStack) {
   return undefined;
 }
 
+const OBJECT_CONTAINER_METHODS = new Set(['assign', 'values', 'entries', 'keys', 'create']);
+const OBJECT_DESCRIPTOR_METHODS = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors']);
+const OBJECT_EXTRACT_METHODS = new Set(['values', 'entries', 'keys']);
+const REFLECT_ACCESS_METHODS = new Set(['get', 'getOwnPropertyDescriptor']);
+
+function matchStaticMemberCall(callee, objName, methodNames, scopeStack) {
+  if (!callee) return null;
+  const c = unwrapExpression(callee);
+  if (ts.isPropertyAccessExpression(c)) {
+    const base = unwrapExpression(c.expression);
+    if (ts.isIdentifier(base) && base.text === objName && methodNames.has(c.name.text)) {
+      return c.name.text;
+    }
+    return null;
+  }
+  if (ts.isElementAccessExpression(c)) {
+    const base = unwrapExpression(c.expression);
+    const method = extractStaticString(c.argumentExpression, scopeStack);
+    if (ts.isIdentifier(base) && base.text === objName && method !== undefined && methodNames.has(method)) {
+      return method;
+    }
+    return null;
+  }
+  return null;
+}
+
+function getObjectLiteralValueExprs(obj) {
+  const out = [];
+  for (const p of obj.properties) {
+    if (ts.isPropertyAssignment(p)) out.push(p.initializer);
+    else if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
+    else if (ts.isSpreadAssignment(p)) out.push(p.expression);
+  }
+  return out;
+}
+
 function extractStaticPropertyName(nameNode, scopeStack) {
   if (!nameNode) return undefined;
   if (ts.isIdentifier(nameNode)) return nameNode.text;
@@ -398,14 +434,30 @@ for (const file of files) {
       );
     }
     if (ts.isCallExpression(u)) {
-      const callee = unwrapExpression(u.expression);
-      const isObjectAssign =
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'Object' &&
-        callee.name.text === 'assign';
-      if (isObjectAssign) {
+      const assignMethod = matchStaticMemberCall(u.expression, 'Object', new Set(['assign']), scopeStack);
+      if (assignMethod !== null) {
         return u.arguments.some((arg) => isForbiddenGlobalObjectBase(arg));
+      }
+    }
+    return false;
+  };
+
+  const containsForbiddenGlobalExpr = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (isForbiddenGlobalObjectBase(u)) return true;
+    if (ts.isObjectLiteralExpression(u)) {
+      return getObjectLiteralValueExprs(u).some(containsForbiddenGlobalExpr);
+    }
+    if (ts.isArrayLiteralExpression(u)) {
+      return u.elements.some((el) =>
+        containsForbiddenGlobalExpr(ts.isSpreadElement(el) ? el.expression : el),
+      );
+    }
+    if (ts.isCallExpression(u)) {
+      const method = matchStaticMemberCall(u.expression, 'Object', OBJECT_CONTAINER_METHODS, scopeStack);
+      if (method !== null) {
+        return u.arguments.some((arg) => containsForbiddenGlobalExpr(arg));
       }
     }
     return false;
@@ -413,22 +465,27 @@ for (const file of files) {
 
   const extractStaticArrayElements = (expr) => {
     const u = unwrapExpression(expr);
-    if (ts.isArrayLiteralExpression(u)) return u.elements;
-    if (ts.isCallExpression(u)) {
-      const callee = unwrapExpression(u.expression);
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'Object' &&
-        u.arguments.length >= 1
-      ) {
-        const arg0 = unwrapExpression(u.arguments[0]);
-        if (callee.name.text === 'values' && ts.isObjectLiteralExpression(arg0)) {
-          return arg0.properties
-            .filter((p) => ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p))
-            .map((p) => (ts.isPropertyAssignment(p) ? p.initializer : p.name));
+    if (ts.isArrayLiteralExpression(u)) {
+      const out = [];
+      for (const el of u.elements) {
+        if (ts.isSpreadElement(el)) {
+          const nested = extractStaticArrayElements(el.expression);
+          if (nested) out.push(...nested);
+          else out.push(el.expression);
+        } else {
+          out.push(el);
         }
-        if (callee.name.text === 'values' && isForbiddenGlobalObjectBase(arg0)) {
+      }
+      return out;
+    }
+    if (ts.isCallExpression(u)) {
+      const method = matchStaticMemberCall(u.expression, 'Object', new Set(['values', 'entries']), scopeStack);
+      if (method !== null && u.arguments.length >= 1) {
+        const arg0 = unwrapExpression(u.arguments[0]);
+        if (ts.isObjectLiteralExpression(arg0)) {
+          return getObjectLiteralValueExprs(arg0);
+        }
+        if (containsForbiddenGlobalExpr(arg0)) {
           return [arg0];
         }
       }
@@ -622,15 +679,8 @@ for (const file of files) {
       trackGlobalAliasesFromBinding(unwrapExpression(node.left), node.right);
     } else if (ts.isForInStatement(node)) {
       const iter = unwrapExpression(node.expression);
-      if (
-        ts.isObjectLiteralExpression(iter) &&
-        iter.properties.some(
-          (p) =>
-            (ts.isPropertyAssignment(p) && isForbiddenGlobalObjectBase(p.initializer)) ||
-            (ts.isSpreadAssignment(p) && isForbiddenGlobalObjectBase(p.expression)),
-        )
-      ) {
-        report(node, 'for-in over object containing global');
+      if (containsForbiddenGlobalExpr(iter)) {
+        report(node, 'for-in over global object or container');
       }
     } else if (ts.isForOfStatement(node)) {
       const elems = extractStaticArrayElements(node.expression);
@@ -674,60 +724,31 @@ for (const file of files) {
       ) {
         report(node, 'Function(...)');
       } else {
-        const isReflectGet =
-          (ts.isPropertyAccessExpression(callee) &&
-            ts.isIdentifier(unwrapExpression(callee.expression)) &&
-            unwrapExpression(callee.expression).text === 'Reflect' &&
-            callee.name.text === 'get') ||
-          (ts.isElementAccessExpression(callee) &&
-            ts.isIdentifier(unwrapExpression(callee.expression)) &&
-            unwrapExpression(callee.expression).text === 'Reflect' &&
-            extractStaticString(callee.argumentExpression, scopeStack) === 'get');
-        if (
-          isReflectGet &&
-          node.arguments.length >= 2 &&
-          isForbiddenGlobalObjectBase(node.arguments[0])
-        ) {
+        const reflectMethod = matchStaticMemberCall(callee, 'Reflect', REFLECT_ACCESS_METHODS, scopeStack);
+        if (reflectMethod !== null && node.arguments.length >= 2 && isForbiddenGlobalObjectBase(node.arguments[0])) {
           const key = extractStaticString(node.arguments[1], scopeStack);
           if (key !== undefined && FORBIDDEN_GLOBAL_PROPS.has(key)) {
-            report(node, `Reflect.get(global, ${JSON.stringify(key)})`);
+            report(node, `Reflect.${reflectMethod}(global, ${JSON.stringify(key)})`);
           }
         }
-        const isObjGetOwnPropDesc =
-          (ts.isPropertyAccessExpression(callee) &&
-            ts.isIdentifier(unwrapExpression(callee.expression)) &&
-            unwrapExpression(callee.expression).text === 'Object' &&
-            callee.name.text === 'getOwnPropertyDescriptor') ||
-          (ts.isElementAccessExpression(callee) &&
-            ts.isIdentifier(unwrapExpression(callee.expression)) &&
-            unwrapExpression(callee.expression).text === 'Object' &&
-            extractStaticString(callee.argumentExpression, scopeStack) === 'getOwnPropertyDescriptor');
-        if (
-          isObjGetOwnPropDesc &&
-          node.arguments.length >= 2 &&
-          isForbiddenGlobalObjectBase(node.arguments[0])
-        ) {
-          const key = extractStaticString(node.arguments[1], scopeStack);
-          if (key !== undefined && FORBIDDEN_GLOBAL_PROPS.has(key)) {
-            report(node, `Object.getOwnPropertyDescriptor(global, ${JSON.stringify(key)})`);
+        const objDescMethod = matchStaticMemberCall(callee, 'Object', OBJECT_DESCRIPTOR_METHODS, scopeStack);
+        if (objDescMethod !== null && node.arguments.length >= 1 && isForbiddenGlobalObjectBase(node.arguments[0])) {
+          if (objDescMethod === 'getOwnPropertyDescriptors') {
+            report(node, 'Object.getOwnPropertyDescriptors(global)');
+          } else if (node.arguments.length >= 2) {
+            const key = extractStaticString(node.arguments[1], scopeStack);
+            if (key !== undefined && FORBIDDEN_GLOBAL_PROPS.has(key)) {
+              report(node, `Object.getOwnPropertyDescriptor(global, ${JSON.stringify(key)})`);
+            }
           }
         }
-        const isObjValues =
-          ts.isPropertyAccessExpression(callee) &&
-          ts.isIdentifier(unwrapExpression(callee.expression)) &&
-          unwrapExpression(callee.expression).text === 'Object' &&
-          callee.name.text === 'values' &&
-          node.arguments.length >= 1;
-        if (isObjValues) {
-          const arg0 = unwrapExpression(node.arguments[0]);
-          if (
-            ts.isObjectLiteralExpression(arg0) &&
-            arg0.properties.some(
-              (p) => ts.isPropertyAssignment(p) && isForbiddenGlobalObjectBase(p.initializer),
-            )
-          ) {
-            report(node, 'Object.values({ ...global })');
-          }
+        const objExtractMethod = matchStaticMemberCall(callee, 'Object', OBJECT_EXTRACT_METHODS, scopeStack);
+        if (objExtractMethod !== null && node.arguments.length >= 1 && containsForbiddenGlobalExpr(node.arguments[0])) {
+          report(node, `Object.${objExtractMethod}({ ...global })`);
+        }
+        const objAssignMethod = matchStaticMemberCall(callee, 'Object', new Set(['assign']), scopeStack);
+        if (objAssignMethod !== null && node.arguments.some((arg) => containsForbiddenGlobalExpr(arg))) {
+          report(node, 'Object.assign(..., global)');
         }
       }
     } else if (ts.isIdentifier(node)) {
