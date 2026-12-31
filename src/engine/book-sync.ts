@@ -962,9 +962,10 @@ const remapInkManagerByNfcMap = (
     return inkManager;
   }
   const cloned = clone(inkManager);
-  const remappedInks: Record<string, SpotInkOverride> = {};
+  const remappedInks: Record<string, SpotInkOverride> = Object.create(null);
   for (const [k, v] of Object.entries(cloned.inks ?? {})) {
     const mappedKey = nfcMap.get(k) ?? k;
+    if (FORBIDDEN_INK_KEYS.has(k) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
     const entry = clone(v);
     if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
       entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;

@@ -2388,6 +2388,42 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(synced.mixedInkGroups?.[0]?.inks?.[0]?.name).toBe(nfc);
     });
 
+    it("P56.2-M-E (R56.1-01): remapInkManagerByNfcMap strips __proto__ without polluting prototype or dropping target inks", () => {
+      const nfc = "\uAC00";
+      const nfd = nfc.normalize("NFD");
+      const src = makeMinimalDoc({
+        id: "src-proto",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+        inkManager: { inks: { [nfc]: { convertToProcess: true } } },
+      });
+      const poisonedInks = JSON.parse(
+        `{"${nfd}":{"convertToProcess":true},"TargetOnly":{"solidity":0.7},"__proto__":{"convertToProcess":true}}`,
+      );
+      const tgt = makeMinimalDoc({
+        id: "tgt-proto",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfd]: makeSpot(nfd),
+          TargetOnly: makeSpot("TargetOnly"),
+        },
+        inkManager: { inks: poisonedInks },
+      });
+
+      const { document: synced } = synchronizeBookDocument(src, tgt, { colors: true });
+      expect(synced.inkManager?.inks?.[nfc]?.convertToProcess).toBe(true);
+      expect(synced.inkManager?.inks?.TargetOnly?.solidity).toBe(0.7);
+      expect(Object.prototype.hasOwnProperty.call(synced.inkManager?.inks ?? {}, "__proto__")).toBe(false);
+
+      const srcNoInk = makeMinimalDoc({
+        id: "src-no-ink",
+        colors: { ...createDefaultSystemSwatches(), [nfc]: makeSpot(nfc) },
+      });
+      const { document: syncedNoInk } = synchronizeBookDocument(srcNoInk, tgt, { colors: true });
+      const proto = Object.getPrototypeOf(syncedNoInk.inkManager?.inks ?? {});
+      expect(proto === null || proto === Object.prototype).toBe(true);
+      expect(syncedNoInk.inkManager?.inks?.TargetOnly?.solidity).toBe(0.7);
+    });
+
     it("P56.1-M-F (1B-04, P2B-03, 1B-03): TableCellEngine 7 props, FrameEngine/TableEngine 0-width guards, TextFrameEngine _prefixCache gate", () => {
       // 1B-04: TableCellEngine 7 spot/diagonal getters & setters
       const cell = new TableCellEngine();
