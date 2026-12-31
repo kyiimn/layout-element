@@ -1654,4 +1654,27 @@ describe("P50 matrix A: ColorResolver forbidden/non-string keys and non-enumerab
     expect(engine.has("default")).toBe(false);
     expect(() => engine.isSpot("default")).toThrow(/reserved name/);
   });
+
+  it("P69-M-G (WU-P69-08): _applyInkManagerOverridesToSpec resolves colliding NFC keys deterministically by UTF-16 order", () => {
+    const engine = new ColorResolver();
+    engine.init({
+      SPOT: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SPOT",
+      },
+    });
+    const spec1 = engine.getPrintColorSpec("SPOT", {
+      applyInkManagerOverrides: true,
+      inkManager: { inks: { spot: { solidity: 0.1 }, SPOT: { solidity: 0.9 } } },
+    });
+    const spec2 = engine.getPrintColorSpec("SPOT", {
+      applyInkManagerOverrides: true,
+      inkManager: { inks: { SPOT: { solidity: 0.9 }, spot: { solidity: 0.1 } } },
+    });
+    expect(spec1.kind === "spot" ? spec1.solidity : undefined).toBe(0.9);
+    expect(spec2.kind === "spot" ? spec2.solidity : undefined).toBe(0.9);
+  });
 });

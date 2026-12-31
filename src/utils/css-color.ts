@@ -38,10 +38,8 @@ const isNonOverprintableSwatch = (
   if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
     return true;
   }
-  if (lookupName === "default") {
-    return tint !== undefined && clampTintPercent(tint) === 0;
-  }
-  const effectiveLookup = lookupName === "" ? SYSTEM_SWATCH_BLACK : lookupName;
+  const effectiveLookup =
+    lookupName === "" || lookupName === "default" ? SYSTEM_SWATCH_BLACK : lookupName;
   try {
     const specOptions: PrintColorSpecOptions | undefined =
       tint !== undefined ||

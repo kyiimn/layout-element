@@ -46,6 +46,7 @@ import { normalizeOptionalTint } from "./tint";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
+  compareSpotPlateKeys,
   isForbiddenSwatchKey,
   isPlainObjectRecord,
   isValidIdentifierString,
@@ -204,18 +205,28 @@ const safeClonePlainData = <T>(value: T): T => {
   }
 };
 
+const mapDense = <T, R>(arr: readonly T[], fn: (value: T, index: number) => R): R[] => {
+  const out = new Array<R>(arr.length);
+  for (let i = 0; i < arr.length; i += 1) {
+    out[i] = fn(arr[i] as T, i);
+  }
+  return out;
+};
+
+const safeReadOwnProp = (obj: unknown, key: string): unknown => {
+  if (!obj || typeof obj !== "object") return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+};
+
 const orderEntriesNfcFirst = <T>(
   entries: readonly [string, T][],
 ): Array<{ name: string; entry: T }> =>
-  entries
-    .map(([name, entry], index) => ({
-      name,
-      entry,
-      index,
-      isNfc: name === name.normalize("NFC"),
-    }))
-    .sort((a, b) => (a.isNfc === b.isNfc ? a.index - b.index : a.isNfc ? -1 : 1))
-    .map(({ name, entry }) => ({ name, entry }));
+  mapDense(entries, ([name, entry]) => ({ name, entry }))
+    .sort((a, b) => compareSpotPlateKeys(a.name, b.name));
 
 const normalizeColorSetWithRemap = (
   raw: unknown,
@@ -662,7 +673,7 @@ const cleanParagraphBlocksColorDefaults = (
 ): ParagraphBlockStyle[] | undefined => {
   if (!blocks?.length) return blocks;
   let changed = false;
-  const next = blocks.map((block) => {
+  const next = mapDense(blocks, (block) => {
     if (!block || typeof block !== "object") return block;
     const cleanedText = block.textStyle ? cleanStyleColorDefaults(block.textStyle) : block.textStyle;
     const cleanedPara = block.paragraphStyle
@@ -699,7 +710,7 @@ const cleanInlineContentColorDefaults = (
 ): string | (string | TextInlineData)[] | undefined => {
   if (!Array.isArray(content)) return content;
   let changed = false;
-  const next = content.map((item) => {
+  const next = mapDense(content, (item) => {
     if (!item || typeof item !== "object" || item.textInlineStyle === undefined) return item;
     const cleaned = cleanStyleColorDefaults(item.textInlineStyle) as TextInlineStyle | undefined;
     if (cleaned === item.textInlineStyle) return item;
@@ -1072,7 +1083,7 @@ export const cleanMasterColorDefaults = (master: MasterPageData): MasterPageData
   const rawMasterParagraphStyle = (master as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
   const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
   const nextPages = Array.isArray(master.pages)
-    ? master.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
+    ? mapDense(master.pages, (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p))
     : master.pages;
   const pagesChanged =
     Array.isArray(nextPages) &&
@@ -1105,12 +1116,12 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
   const paragraphStyle = cleanParagraphStyleColorDefaults(page.paragraphStyle);
   let children = page.children;
   if (Array.isArray(page.children)) {
-    const nextChildren = page.children.map((c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c));
+    const nextChildren = mapDense(page.children, (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c));
     if (nextChildren.some((c, i) => c !== page.children![i])) children = nextChildren;
   }
   let stories = page.stories;
   if (Array.isArray(page.stories)) {
-    const nextStories = page.stories.map((st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
+    const nextStories = mapDense(page.stories, (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
     if (nextStories.some((st, i) => st !== page.stories![i])) stories = nextStories;
   }
   if (
@@ -1156,23 +1167,28 @@ const cleanNamedStyleColorDefaults = (def: NamedStyleDefinition): NamedStyleDefi
  * @throws 없음
  */
 const cleanDocumentColorDefaults = (base: DocumentData): void => {
-  base.textStyle = cleanStyleColorDefaults(base.textStyle, { stripDefaultTint: true }) as TextStyle;
+  if (base.textStyle !== undefined) {
+    const cleanedDocTextStyle = cleanStyleColorDefaults(base.textStyle, { stripDefaultTint: true }) as TextStyle;
+    if (cleanedDocTextStyle !== base.textStyle) {
+      base.textStyle = cleanedDocTextStyle;
+    }
+  }
   const cleanedDocParagraphStyle = cleanParagraphStyleColorDefaults(base.paragraphStyle);
   if (cleanedDocParagraphStyle !== base.paragraphStyle && cleanedDocParagraphStyle !== undefined) {
     base.paragraphStyle = cleanedDocParagraphStyle;
   }
 
   if (Array.isArray(base.styles)) {
-    const nextStyles = base.styles.map((st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st));
+    const nextStyles = mapDense(base.styles, (st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st));
     if (nextStyles.some((st, i) => st !== base.styles![i])) base.styles = nextStyles;
   }
   if (Array.isArray(base.pages)) {
-    const nextPages = base.pages.map((p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p));
+    const nextPages = mapDense(base.pages, (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p));
     if (nextPages.some((p, i) => p !== base.pages![i])) base.pages = nextPages;
   }
   if (Array.isArray(base.masters)) {
     let changed = false;
-    const nextMasters = base.masters.map((master) => {
+    const nextMasters = mapDense(base.masters, (master) => {
       const cleaned = cleanMasterColorDefaults(master);
       if (cleaned !== master) changed = true;
       return cleaned;
@@ -1180,26 +1196,32 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
     if (changed) base.masters = nextMasters;
   }
   if (Array.isArray(base.stories)) {
-    const nextStories = base.stories.map((st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
+    const nextStories = mapDense(base.stories, (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st));
     if (nextStories.some((st, i) => st !== base.stories![i])) base.stories = nextStories;
   }
   if (Array.isArray(base.footnotes)) {
-    const nextNotes = base.footnotes.map((n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
+    const nextNotes = mapDense(base.footnotes, (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
     if (nextNotes.some((n, i) => n !== base.footnotes![i])) base.footnotes = nextNotes;
   }
   if (Array.isArray(base.endnotes)) {
-    const nextNotes = base.endnotes.map((n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
+    const nextNotes = mapDense(base.endnotes, (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n));
     if (nextNotes.some((n, i) => n !== base.endnotes![i])) base.endnotes = nextNotes;
   }
-  if (base.footnoteOptions) {
-    base.footnoteOptions = cleanNoteOptionsColorDefaults(base.footnoteOptions);
+  if (base.footnoteOptions !== undefined) {
+    const cleanedFootnoteOptions = cleanNoteOptionsColorDefaults(base.footnoteOptions);
+    if (cleanedFootnoteOptions !== base.footnoteOptions) {
+      base.footnoteOptions = cleanedFootnoteOptions;
+    }
   }
-  if (base.endnoteOptions) {
-    base.endnoteOptions = cleanNoteOptionsColorDefaults(base.endnoteOptions);
+  if (base.endnoteOptions !== undefined) {
+    const cleanedEndnoteOptions = cleanNoteOptionsColorDefaults(base.endnoteOptions);
+    if (cleanedEndnoteOptions !== base.endnoteOptions) {
+      base.endnoteOptions = cleanedEndnoteOptions;
+    }
   }
   if (Array.isArray(base.tableStories)) {
     let changed = false;
-    const nextTableStories = base.tableStories.map((story) => {
+    const nextTableStories = mapDense(base.tableStories, (story) => {
       if (!story || typeof story !== "object" || !story.table) return story;
       const cleaned = cleanTableColorDefaults(story.table);
       if (cleaned === story.table) return story;
@@ -1503,7 +1525,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     rawWithoutSlotMode = safeRaw as Omit<DocumentData, "slotMode">;
   }
   const slotModeField = rawSlotMode === 'positional' ? ({ slotMode: 'positional' } as const) : {};
-  const safePages = rawWithoutSlotMode.pages;
+  const safePages = safeReadOwnProp(rawWithoutSlotMode, "pages") as DocumentData["pages"] | undefined;
   const base: Required<Pick<DocumentData, "pages">> & DocumentData = safePages !== undefined
     ? { ...rawWithoutSlotMode, ...slotModeField, pages: safePages, pageStart: rawWithoutSlotMode.pageStart ?? 'right', spreadPages: rawWithoutSlotMode.spreadPages ?? 1 } as Required<Pick<DocumentData, "pages">> & DocumentData
     : (() => {
@@ -1553,11 +1575,11 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   let inkManagerInput: unknown = rawWithoutSlotMode.inkManager;
   if (dedupedSpotRemap.size > 0) {
     if (Array.isArray(rawWithoutSlotMode.mixedInkGroups)) {
-      mixedInkGroupsInput = rawWithoutSlotMode.mixedInkGroups.map((group) => {
+      mixedInkGroupsInput = mapDense(rawWithoutSlotMode.mixedInkGroups, (group) => {
         if (!isPlainObjectRecord(group) || !Array.isArray(group.inks)) return group;
         return {
           ...group,
-          inks: group.inks.map((ink) =>
+          inks: mapDense(group.inks, (ink) =>
             isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string"
               ? { ...ink, name: remapName(ink.name) }
               : ink,
@@ -1611,23 +1633,27 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>)
           .filter((topic) => topic !== null && typeof topic === "object")
           .map((topic) => {
-            const rawLevels = Array.isArray(topic.levels) ? topic.levels : [];
+            const topicLevels = safeReadOwnProp(topic, "levels");
+            const rawLevels = Array.isArray(topicLevels) ? topicLevels : [];
             const cleanLevels = rawLevels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
             const firstFallback = typeof rawLevels[0] === "string" ? rawLevels[0] : "";
             const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
-            const next = { ...topic, levels };
-            if (Array.isArray(topic.sortBy)) {
-              const cleanSort = topic.sortBy.map((s) => (typeof s === "string" && s.length > 0 ? s : undefined));
+            const next: Record<string, unknown> = {};
+            for (const k of Object.keys(topic)) {
+              if (k === "levels" || k === "sortBy") continue;
+              const v = safeReadOwnProp(topic, k);
+              if (v !== undefined) next[k] = v;
+            }
+            next.levels = levels;
+            const topicSortBy = safeReadOwnProp(topic, "sortBy");
+            if (Array.isArray(topicSortBy)) {
+              const cleanSort = mapDense(topicSortBy, (s) => (typeof s === "string" && s.length > 0 ? s : undefined));
               while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
                 cleanSort.pop();
               }
               if (cleanSort.length > 0) {
                 next.sortBy = cleanSort as [string?, string?, string?, string?];
-              } else {
-                delete next.sortBy;
               }
-            } else {
-              delete next.sortBy;
             }
             return next;
           });
@@ -1652,7 +1678,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       if (cleaned.replaceExisting === true) delete cleaned.replaceExisting;
       if (cleaned.includeHiddenEntries === false) delete cleaned.includeHiddenEntries;
       if (Array.isArray(cleaned.levelStyleNames)) {
-        const cleanLevelStyles = cleaned.levelStyleNames.map((v) =>
+        const cleanLevelStyles = mapDense(cleaned.levelStyleNames, (v) =>
           typeof v === "string" && v.length > 0 ? v : undefined,
         );
         if (cleanLevelStyles.every((v) => v === undefined)) {
@@ -1746,12 +1772,19 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     } else {
       const validStories = base.tableStories
         .filter((s): s is NonNullable<DocumentData["tableStories"]>[number] =>
-          s !== null && typeof s === "object" && !Array.isArray(s) && Array.isArray(s.frameIds),
+          s !== null && typeof s === "object" && !Array.isArray(s) && Array.isArray(safeReadOwnProp(s, "frameIds")),
         )
-        .map((s) => ({
-          ...s,
-          frameIds: s.frameIds.filter((id): id is string => typeof id === "string" && id.length > 0),
-        }))
+        .map((s) => {
+          const rawFrameIds = safeReadOwnProp(s, "frameIds") as unknown[];
+          const out: Record<string, unknown> = {};
+          for (const k of Object.keys(s)) {
+            if (k === "frameIds") continue;
+            const v = safeReadOwnProp(s, k);
+            if (v !== undefined) out[k] = v;
+          }
+          out.frameIds = rawFrameIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+          return out as NonNullable<DocumentData["tableStories"]>[number];
+        })
         .filter((s) => s.frameIds.length > 0);
       if (validStories.length === 0) {
         delete base.tableStories;

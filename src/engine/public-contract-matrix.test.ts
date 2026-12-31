@@ -3446,8 +3446,12 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         );
       const a = build({ [lower]: { solidity: 0.2 }, [upper]: { solidity: 0.9 } });
       const b = build({ [upper]: { solidity: 0.9 }, [lower]: { solidity: 0.2 } });
-      expect(a.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
-      expect(b.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
+      // Patch 69 (WU-P69-08): orderEntriesNfcFirst uses compareSpotPlateKeys (NFC first, then UTF-16 ascending),
+      // so "CAFÉ" deterministically wins over "Café" and "café" regardless of insertion order.
+      expect(a.inkManager?.inks?.[upper]).toEqual({ solidity: 0.9 });
+      expect(b.inkManager?.inks?.[upper]).toEqual({ solidity: 0.9 });
+      expect(a.inkManager?.inks?.[nfc]).toBeUndefined();
+      expect(b.inkManager?.inks?.[nfc]).toBeUndefined();
     });
   });
 
@@ -5288,6 +5292,48 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       );
       expect(norm.inkManager?.inks?.SpotA?.aliasTo).toBeUndefined();
       expect(norm.inkManager?.inks?.SpotA?.solidity).toBe(0.7);
+    });
+  });
+
+  describe("Patch 69 — Public Contract Matrix (P69-M-E, F)", () => {
+    it("P69-M-E (WU-P69-05): isZeroInkPrintColorSpec and lockup-data tolerate null/malformed/sparse inputs", async () => {
+      const { collectFrameLocations, readParentChildOrder, rewritePages, reorderChildrenByOrder } = await import(
+        "@/types/layout/lockup-data"
+      );
+      expect(isZeroInkPrintColorSpec(null as never)).toBe(false);
+      expect(isZeroInkPrintColorSpec({ kind: "process", cmyk: null } as never)).toBe(false);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: "bad" } as never)).toBe(false);
+      expect(isZeroInkPrintColorSpec({ kind: "devicen", colorants: [null] } as never)).toBe(false);
+
+      expect(() => collectFrameLocations(null as never)).not.toThrow();
+      expect(collectFrameLocations(null as never).size).toBe(0);
+      expect(() => readParentChildOrder(null as never, new Map(), "p1")).not.toThrow();
+      expect(readParentChildOrder([null] as never, new Map(), "p1")).toBeUndefined();
+      expect(() => rewritePages(null as never, new Map([["f1", { type: "frame", id: "f1" } as never]]))).not.toThrow();
+      expect(() => reorderChildrenByOrder(null as never, "p1", ["a"])).not.toThrow();
+      expect(() => reorderChildrenByOrder([null] as never, "p1", null as never)).not.toThrow();
+    });
+
+    it("P69-M-F (WU-P69-07): normalizeDocumentData avoids undefined own-keys and handles sparse arrays densely", () => {
+      const docWithoutOptionalKeys = { id: "p69-no-undef", pages: [] };
+      const normalized = normalizeDocumentData(docWithoutOptionalKeys as never);
+      expect(Object.prototype.hasOwnProperty.call(normalized, "textStyle")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(normalized, "footnoteOptions")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(normalized, "endnoteOptions")).toBe(false);
+
+      const sparseSortBy = new Array<string | undefined>(3);
+      sparseSortBy[1] = "mid";
+      const sparseLevelStyles = new Array<string | undefined>(3);
+      sparseLevelStyles[1] = "H1";
+      const sparseNormalized = normalizeDocumentData(
+        makeMinimalDoc({
+          id: "p69-sparse",
+          indexTopics: [{ levels: ["A"], sortBy: sparseSortBy as never }],
+          indexOptions: { levelStyleNames: sparseLevelStyles as never },
+        } as never),
+      );
+      expect(sparseNormalized.indexTopics?.[0]?.sortBy).toEqual([undefined, "mid"]);
+      expect(sparseNormalized.indexOptions?.levelStyleNames).toEqual([undefined, "H1", undefined]);
     });
   });
 });

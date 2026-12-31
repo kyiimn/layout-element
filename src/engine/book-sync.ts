@@ -455,7 +455,8 @@ const planColors = (
       !Object.prototype.hasOwnProperty.call(next, name)
     ) {
       const incomingPlateKey = normalizeSpotPlateKey(name);
-      for (const existingKey of Object.keys(next)) {
+      const sortedExistingKeys = Object.keys(next).sort(compareSpotPlateKeys);
+      for (const existingKey of sortedExistingKeys) {
         if (existingKey === name || isForbiddenSwatchKey(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
         if (
@@ -487,7 +488,7 @@ const planColors = (
         }
       }
       if (!Object.prototype.hasOwnProperty.call(next, name)) {
-        const matchedKey = Object.keys(next).find((existingKey) => {
+        const matchedKey = sortedExistingKeys.find((existingKey) => {
           if (existingKey === name || isForbiddenSwatchKey(existingKey)) return false;
           const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
           return (

@@ -490,7 +490,8 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
 
     const effText = this._model?.effectiveTextStyle;
-    const effColor = typeof effText?.color === 'string' ? effText.color.trim() : '';
+    const rawEffColor = typeof effText?.color === 'string' ? effText.color : '';
+    const effColorTrimmed = rawEffColor.trim();
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
       const trimmedSegColor = seg.color.trim();
@@ -499,9 +500,9 @@ export class LayoutTextFrameElement extends HTMLElement {
       let resolvedTint = seg.tint;
       let resolvedOverprint = seg.overprint;
       if (trimmedSegColor !== '') {
-        resolvedRuleColor = trimmedSegColor;
+        resolvedRuleColor = seg.color;
       } else {
-        resolvedRuleColor = effColor !== '' ? effColor : SYSTEM_SWATCH_BLACK;
+        resolvedRuleColor = effColorTrimmed !== '' ? rawEffColor : SYSTEM_SWATCH_BLACK;
         resolvedTint = seg.tint ?? effText?.colorTint;
         resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
       }

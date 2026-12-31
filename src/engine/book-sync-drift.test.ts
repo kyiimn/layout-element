@@ -957,4 +957,38 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     expect(syncedDup.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9, convertToProcess: true });
     expect(Object.prototype.hasOwnProperty.call(syncedDup.inkManager?.inks ?? {}, nfd)).toBe(false);
   });
+
+  it("P69-M-G (WU-P69-08): planColors resolves colliding target keys deterministically regardless of insertion order", () => {
+    const nfd = "Caf\u0065\u0301";
+    const nfdUpper = "CAF\u0045\u0301";
+    const nfc = "Caf\u00e9";
+    const makeSpot = (name: string) => ({
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: name,
+    });
+    const src: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-source",
+      colors: { [nfc]: makeSpot(nfc) },
+    };
+    const tgt1: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target-1",
+      colors: { [nfd]: makeSpot(nfd), [nfdUpper]: makeSpot(nfdUpper) },
+    };
+    const tgt2: DocumentData = {
+      ...fullSourceDoc(),
+      id: "doc-target-2",
+      colors: { [nfdUpper]: makeSpot(nfdUpper), [nfd]: makeSpot(nfd) },
+    };
+    const s1 = synchronizeBookDocument(src, tgt1, { colors: true });
+    const s2 = synchronizeBookDocument(src, tgt2, { colors: true });
+    expect(Object.keys(s1.document.colors ?? {}).sort()).toEqual(
+      Object.keys(s2.document.colors ?? {}).sort(),
+    );
+    expect(s1.report.updated).toEqual(s2.report.updated);
+  });
 });

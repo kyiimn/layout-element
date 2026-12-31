@@ -56,6 +56,7 @@ export const readFrameId = (frame: FrameData): string | undefined =>
  */
 export const collectFrameLocations = (pages: readonly PageData[]): Map<string, FrameLocation> => {
   const locations = new Map<string, FrameLocation>();
+  if (!Array.isArray(pages)) return locations;
   const visit = (children: unknown, parentId: string | undefined, ancestorIds: readonly string[]): void => {
     if (!Array.isArray(children)) return;
     for (const candidate of children as unknown[]) {
@@ -107,7 +108,9 @@ export const readParentChildOrder = (
   locations: ReadonlyMap<string, FrameLocation>,
   parentId: string,
 ): string[] | undefined => {
+  if (!Array.isArray(pages)) return undefined;
   for (const page of pages) {
+    if (!page || typeof page !== 'object') continue;
     if (page.id === parentId) return listChildFrameIds(page.children);
   }
   const parent = locations.get(parentId);
@@ -265,6 +268,14 @@ export const normalizeLockupRegistry = (
  * @returns 재작성 적용 프레임 (변경 없으면 원본 참조)
  * @throws 없음
  */
+const mapDense = <T, R>(arr: readonly T[], fn: (value: T, index: number) => R): R[] => {
+  const out = new Array<R>(arr.length);
+  for (let i = 0; i < arr.length; i += 1) {
+    out[i] = fn(arr[i] as T, i);
+  }
+  return out;
+};
+
 const rewriteFrameTree = (
   frame: FrameData,
   rewrittenFrames: ReadonlyMap<string, FrameData>,
@@ -274,7 +285,7 @@ const rewriteFrameTree = (
   const children = base.children;
   if (!Array.isArray(children)) return base;
   let changed = base !== frame;
-  const nextChildren = children.map(child => {
+  const nextChildren = mapDense(children, child => {
     if (!isFrameData(child)) return child;
     const next = rewriteFrameTree(child, rewrittenFrames);
     if (next !== child) changed = true;
@@ -295,16 +306,18 @@ export const rewritePages = (
   pages: readonly PageData[],
   rewrittenFrames: ReadonlyMap<string, FrameData>,
 ): PageData[] => {
+  if (!Array.isArray(pages)) return [];
   if (rewrittenFrames.size === 0) return pages as PageData[];
-  return pages.map(page => {
-    if (!Array.isArray(page.children)) return page;
+  return mapDense(pages, page => {
+    if (!page || typeof page !== 'object' || !Array.isArray(page.children)) return page;
     let changed = false;
-    const children = page.children.map(child => {
+    const children = mapDense(page.children, child => {
+      if (!isFrameData(child)) return child;
       const next = rewriteFrameTree(child, rewrittenFrames);
       if (next !== child) changed = true;
       return next;
     });
-    return changed ? { ...page, children } : page;
+    return changed ? { ...page, children: children as FrameData[] } : page;
   });
 };
 
@@ -332,7 +345,9 @@ export const reorderChildrenByOrder = (
   parentId: string,
   orderedIds: readonly string[],
 ): PageData[] => {
-  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+  if (!Array.isArray(pages)) return [];
+  if (!Array.isArray(orderedIds)) return pages as PageData[];
+  const orderMap = new Map(mapDense(orderedIds, (id, index) => [id, index] as const));
 
   const reorderArray = (children: unknown[]): unknown[] => {
     const members: FrameData[] = [];
@@ -346,7 +361,7 @@ export const reorderChildrenByOrder = (
       (a, b) => (orderMap.get(readFrameId(a)!) ?? 0) - (orderMap.get(readFrameId(b)!) ?? 0),
     );
     let cursor = 0;
-    return children.map(child => {
+    return mapDense(children, child => {
       if (!isFrameData(child)) return child;
       const id = readFrameId(child);
       if (id !== undefined && orderMap.has(id)) return sorted[cursor++]!;
@@ -361,7 +376,7 @@ export const reorderChildrenByOrder = (
     }
     if (!Array.isArray(frame.children)) return frame;
     let changed = false;
-    const children = frame.children.map(child => {
+    const children = mapDense(frame.children, child => {
       if (!isFrameData(child)) return child;
       const next = visitFrame(child);
       if (next !== child) changed = true;
@@ -370,14 +385,15 @@ export const reorderChildrenByOrder = (
     return changed ? { ...frame, children: children as FrameData[] } : frame;
   };
 
-  return pages.map(page => {
+  return mapDense(pages, page => {
+    if (!page || typeof page !== 'object') return page;
     if (page.id === parentId) {
       const children = Array.isArray(page.children) ? reorderArray(page.children) : page.children;
       return children !== page.children ? { ...page, children: children as FrameData[] } : page;
     }
     if (!Array.isArray(page.children)) return page;
     let changed = false;
-    const children = page.children.map(child => {
+    const children = mapDense(page.children, child => {
       if (!isFrameData(child)) return child;
       const next = visitFrame(child);
       if (next !== child) changed = true;

@@ -500,4 +500,48 @@ describe("normalizeDocumentData — strict Ink Manager field normalization (WU-1
     }
     expect(() => normalizeDocumentData(raw as unknown as import("@/types").DocumentData)).not.toThrow();
   });
+
+  it("P69-M-F (WU-P69-06/08): handles throwing getters on nested fields and resolves NFC/UTF-16 collisions order-independently", () => {
+    const throwingDoc: Record<string, unknown> = { id: "p69-throw" };
+    Object.defineProperty(throwingDoc, "pages", {
+      enumerable: true,
+      get() {
+        throw new Error("boom:pages");
+      },
+    });
+    expect(() => normalizeDocumentData(throwingDoc as unknown as import("@/types").DocumentData)).not.toThrow();
+
+    const topic: Record<string, unknown> = {};
+    Object.defineProperty(topic, "levels", { enumerable: true, get() { throw new Error("boom:levels"); } });
+    Object.defineProperty(topic, "sortBy", { enumerable: true, get() { throw new Error("boom:sortBy"); } });
+    const ts: Record<string, unknown> = { id: "ts1" };
+    Object.defineProperty(ts, "frameIds", { enumerable: true, get() { throw new Error("boom:frameIds"); } });
+    expect(() =>
+      normalizeDocumentData({
+        id: "p69-nested-throw",
+        pages: [],
+        indexTopics: [topic],
+        tableStories: [ts],
+      } as unknown as import("@/types").DocumentData),
+    ).not.toThrow();
+
+    const spotA = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+    };
+    const d1 = normalizeDocumentData({
+      id: "p69-order-1",
+      pages: [],
+      colors: { spot: { ...spotA, spotName: "spot" }, SPOT: { ...spotA, spotName: "SPOT" } },
+    } as unknown as import("@/types").DocumentData);
+    const d2 = normalizeDocumentData({
+      id: "p69-order-2",
+      pages: [],
+      colors: { SPOT: { ...spotA, spotName: "SPOT" }, spot: { ...spotA, spotName: "spot" } },
+    } as unknown as import("@/types").DocumentData);
+    expect(Object.keys(d1.colors ?? {})).toEqual(["SPOT"]);
+    expect(Object.keys(d2.colors ?? {})).toEqual(["SPOT"]);
+  });
 });

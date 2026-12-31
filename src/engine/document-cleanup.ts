@@ -29,37 +29,36 @@ const scanInlineContent = (
 ): void => {
   if (!Array.isArray(content)) return;
   for (const item of content) {
-    if (typeof item === "string") continue;
+    if (!item || typeof item !== "object") continue;
     if (item.footnoteId !== undefined) refs.footnoteIds.add(item.footnoteId);
     if (item.endnoteId !== undefined) refs.endnoteIds.add(item.endnoteId);
     if (item.crossReferenceId !== undefined) refs.crossReferenceIds.add(item.crossReferenceId);
     if (item.textAnchorId !== undefined) refs.textAnchorIds.add(item.textAnchorId);
-    if (item.indexMarkerIds !== undefined) {
+    if (Array.isArray(item.indexMarkerIds)) {
       for (const id of item.indexMarkerIds) {
-        refs.indexMarkerIds.add(id);
+        if (typeof id === "string") refs.indexMarkerIds.add(id);
       }
     }
   }
 };
 
 const scanTable = (table: TableData | undefined, refs: ReferencedInlineIds): void => {
-  if (!table?.children) return;
+  if (!table || typeof table !== "object" || !Array.isArray(table.children)) return;
   for (const row of table.children) {
-    if (!row.children) continue;
+    if (!row || typeof row !== "object" || !Array.isArray(row.children)) continue;
     for (const cell of row.children) {
-      if (!cell.children) continue;
-      if (Array.isArray(cell.children)) {
-        scanFrames(cell.children, refs);
-      }
+      if (!cell || typeof cell !== "object" || !Array.isArray(cell.children)) continue;
+      scanFrames(cell.children, refs);
     }
   }
 };
 
 const scanFrames = (frames: readonly FrameData[] | undefined, refs: ReferencedInlineIds): void => {
-  if (!frames) return;
+  if (!Array.isArray(frames)) return;
   for (const frame of frames) {
+    if (!frame || typeof frame !== "object") continue;
     const ch = frame.children;
-    if (!ch) continue;
+    if (!ch || typeof ch !== "object") continue;
     if (Array.isArray(ch)) {
       scanFrames(ch, refs);
     } else if (ch.type === "text-frame") {
@@ -96,39 +95,45 @@ export const collectReferencedInlineIdsFromFrames = (
 export const collectReferencedInlineIds = (doc: LongDocCleanupDocument): ReferencedInlineIds => {
   const refs = createEmptyReferencedInlineIds();
 
-  if (doc.pages) {
+  if (Array.isArray(doc.pages)) {
     for (const page of doc.pages) {
+      if (!page || typeof page !== "object") continue;
       scanFrames(page.children, refs);
-      if (page.stories) {
+      if (Array.isArray(page.stories)) {
         for (const story of page.stories) {
+          if (!story || typeof story !== "object") continue;
           scanInlineContent(story.content, refs);
         }
       }
     }
-  } else if (doc.children) {
+  } else if (Array.isArray(doc.children)) {
     scanFrames(doc.children, refs);
   }
 
-  if (doc.stories) {
+  if (Array.isArray(doc.stories)) {
     for (const story of doc.stories) {
+      if (!story || typeof story !== "object") continue;
       scanInlineContent(story.content, refs);
     }
   }
 
-  if (doc.tableStories) {
+  if (Array.isArray(doc.tableStories)) {
     for (const ts of doc.tableStories) {
+      if (!ts || typeof ts !== "object") continue;
       scanTable(ts.table, refs);
     }
   }
 
-  if (doc.footnotes) {
+  if (Array.isArray(doc.footnotes)) {
     for (const fn of doc.footnotes) {
+      if (!fn || typeof fn !== "object") continue;
       scanInlineContent(fn.content, refs);
     }
   }
 
-  if (doc.endnotes) {
+  if (Array.isArray(doc.endnotes)) {
     for (const en of doc.endnotes) {
+      if (!en || typeof en !== "object") continue;
       scanInlineContent(en.content, refs);
     }
   }
@@ -140,10 +145,12 @@ const filterByIdSet = <T extends IdEntry>(
   arr: readonly T[] | undefined,
   ids: ReadonlySet<string>,
 ): { changed: boolean; next: T[] | undefined } => {
-  if (!arr || arr.length === 0) {
+  if (!Array.isArray(arr) || arr.length === 0) {
     return { changed: arr !== undefined, next: undefined };
   }
-  const filtered = arr.filter((item) => ids.has(item.id));
+  const filtered = arr.filter(
+    (item) => item !== null && typeof item === "object" && typeof item.id === "string" && ids.has(item.id),
+  );
   if (filtered.length === arr.length) {
     return { changed: false, next: arr as T[] };
   }

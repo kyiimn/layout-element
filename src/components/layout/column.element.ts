@@ -486,9 +486,10 @@ export class LayoutColumnElement extends HTMLElement {
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.width !== needWidth) decoEl.style.width = needWidth;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;
-      // 색상 미지정(color === '')이면 currentColor(글자 색상)를 따른다 —
-      // backgroundColor를 비워두면 부모의 color가 선에 상속된다.
-      if (decoEl.style.backgroundColor !== rect.color) decoEl.style.backgroundColor = rect.color;
+      // rect.color는 엔진에서 [Black]+tint까지 해석되어 전달되며,
+      // 빈 문자열이 유입된 방어 경로에서도 transparent가 되지 않도록 currentColor를 명시 지정한다.
+      const needBg = rect.color !== '' ? rect.color : 'currentColor';
+      if (decoEl.style.backgroundColor !== needBg) decoEl.style.backgroundColor = needBg;
       decoEl.style.display = (rect.colorName?.trim() === SYSTEM_SWATCH_NONE || rect.color === 'transparent') ? 'none' : '';
     }
 

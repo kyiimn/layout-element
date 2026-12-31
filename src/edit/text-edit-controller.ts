@@ -2970,19 +2970,18 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.top = `${(rect.y - absTop) * ppm}px`;
       deco.style.width = `${rect.width * ppm}px`;
       deco.style.height = `${rect.height * ppm}px`;
-      deco.style.backgroundColor = rect.color !== ''
-        ? rect.color
-        : 'currentColor';
       if (rect.color === '') {
         const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number } } } | null)
           ?.model?.effectiveTextStyle;
         const rawParentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color : '';
         const effectiveTint = rect.colorTint ?? tfStyle?.colorTint;
         const parentColorCss = resolveTextFillCssColor(rawParentColorName, effectiveTint);
+        deco.style.backgroundColor = parentColorCss ?? 'currentColor';
         if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, effectiveTint)) {
           deco.setAttribute('data-overprint', 'true');
         }
       } else {
+        deco.style.backgroundColor = rect.color;
         const markerColorName = typeof rect.colorName === 'string' ? rect.colorName : '';
         if (isTextFillOverprintActive(markerColorName, rect.colorOverprint, rect.color, rect.colorTint)) {
           deco.setAttribute('data-overprint', 'true');
@@ -3547,11 +3546,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const rawColorName = typeof colorName === 'string' ? colorName : '';
       const hasExplicitColorName = rawColorName.trim() !== '';
       const resolvedCss = hasExplicitColorName ? resolveOptionalCssColor(rawColorName, colorTint) : undefined;
-      const cssColor = !hasExplicitColorName ? 'currentColor' : (resolvedCss ?? '');
       const effectiveDecoColorName = hasExplicitColorName ? rawColorName : fillPaint.name;
       const effectiveDecoCss = hasExplicitColorName
         ? resolvedCss
         : resolveTextFillCssColor(effectiveDecoColorName, colorTint);
+      const cssColor = !hasExplicitColorName
+        ? (effectiveDecoCss ?? 'currentColor')
+        : (resolvedCss ?? '');
       const isHiddenDeco =
         effectiveDecoColorName.trim() === SYSTEM_SWATCH_NONE || effectiveDecoCss === 'transparent';
       let decoEl = existing;

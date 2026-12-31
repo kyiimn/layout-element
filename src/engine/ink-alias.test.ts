@@ -68,3 +68,28 @@ describe("P66-M-C (T1-02): remapInkOverridesMap blocks default variants without 
     expect(res.SpotB).toEqual({ solidity: 0.8 });
   });
 });
+
+describe("P69-M-G (WU-P69-08): breakInkAliasCycles determinism and throwing aliasTo safety", () => {
+  it("picks UTF-16 winning key deterministically in Pass 1 and tolerates throwing aliasTo in Pass 2", () => {
+    const a = { spot: { aliasTo: "spot" }, SPOT: { aliasTo: "Other" } };
+    const b = { SPOT: { aliasTo: "Other" }, spot: { aliasTo: "spot" } };
+    breakInkAliasCycles(a);
+    breakInkAliasCycles(b);
+    expect(a.SPOT.aliasTo).toBe("Other");
+    expect(b.SPOT.aliasTo).toBe("Other");
+    expect(a.spot.aliasTo).toBeUndefined();
+    expect(b.spot.aliasTo).toBeUndefined();
+
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const throwingEntry: Record<string, unknown> = { solidity: 0.5 };
+    Object.defineProperty(throwingEntry, "aliasTo", {
+      enumerable: true,
+      get() {
+        throw new Error("boom:aliasTo");
+      },
+    });
+    const inks = { [nfc]: { solidity: 0.8 }, [nfd]: throwingEntry };
+    expect(() => breakInkAliasCycles(inks as unknown as Record<string, { aliasTo?: string }>)).not.toThrow();
+  });
+});

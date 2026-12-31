@@ -64,12 +64,29 @@ export const normalizeListLevel = (level: number | undefined): number => {
   return Math.max(0, Math.min(MAX_LIST_LEVEL, Math.floor(level)));
 };
 
+const readSafeField = <T>(obj: unknown, key: string): T | undefined => {
+  if (obj === null || typeof obj !== "object") return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key] as T;
+  } catch {
+    return undefined;
+  }
+};
+
 /** `ListCounterState`의 깊은 복사본을 생성한다. */
-export const cloneListCounterState = (state: ListCounterState): ListCounterState => ({
-  counters: [...state.counters],
-  levelTypes: [...state.levelTypes],
-  prevLevel: state.prevLevel,
-});
+export const cloneListCounterState = (state: ListCounterState): ListCounterState => {
+  const rawCounters = readSafeField<unknown>(state, "counters");
+  const rawLevelTypes = readSafeField<unknown>(state, "levelTypes");
+  const rawPrevLevel = readSafeField<unknown>(state, "prevLevel");
+  const counters = Array.isArray(rawCounters)
+    ? Array.from(rawCounters, (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0))
+    : [];
+  const levelTypes = Array.isArray(rawLevelTypes)
+    ? Array.from(rawLevelTypes, (v) => (typeof v === "string" ? v : "decimal")) as ListCounterState["levelTypes"]
+    : [];
+  const prevLevel = typeof rawPrevLevel === "number" && Number.isFinite(rawPrevLevel) ? rawPrevLevel : -1;
+  return { counters, levelTypes, prevLevel };
+};
 
 /** 두 `ListCounterState` 맵의 값 동등성을 비교한다. */
 export const areListCounterSeedMapsEqual = (

@@ -1475,7 +1475,7 @@ export class ColorResolver {
       aliasTo?: string;
       solidity?: number;
       inkType?: NonNullable<BaseColorSwatch["inkType"]>;
-      isNfc: boolean;
+      key: string;
     }>();
     if (rawInks) {
       for (const [key, rawVal] of Object.entries(rawInks)) {
@@ -1483,19 +1483,18 @@ export class ColorResolver {
           continue;
         }
         const plateKey = normalizeSpotPlateKey(key);
-        const isNfc = key === key.normalize("NFC");
         const prev = overrideByPlate.get(plateKey);
         if (prev !== undefined) {
-          // NFC 우선, 동일 NFC/NFD 동률이면 선착순(first-wins)으로 결정론적 유지
-          if (!isNfc || prev.isNfc) continue;
+          // NFC 우선, 동률 시 UTF-16 코드포인트 오름차순으로 결정론적 유지 (SSOT)
+          if (compareSpotPlateKeys(key, prev.key) >= 0) continue;
         }
         const entry: {
           convertToProcess?: boolean;
           aliasTo?: string;
           solidity?: number;
           inkType?: NonNullable<BaseColorSwatch["inkType"]>;
-          isNfc: boolean;
-        } = { isNfc };
+          key: string;
+        } = { key };
         if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
         if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
         if (typeof rawVal.solidity === "number" && Number.isFinite(rawVal.solidity)) {
@@ -2310,11 +2309,25 @@ export function resolveOptionalPrintCmyk(
  * - `devicen`: 모든 colorant의 `tint <= 0` (또는 빈 배열)
  * - `WU-P58-05` / `WU-P59-02` vanishing overprint 차단 계약의 Print·DOM 공용 기준이다.
  */
+/**
+ * 동일 별색 판 충돌 해소 시 결정론적 정렬 비교기 (SSOT).
+ * 1순위: NFC 정규화 문자열 우선(`a === a.normalize("NFC")`)
+ * 2순위: UTF-16 코드포인트 오름차순(입력 객체 키 삽입 순서에 무관)
+ */
+export const compareSpotPlateKeys = (a: string, b: string): number => {
+  const aNfc = a === a.normalize("NFC") ? 0 : 1;
+  const bNfc = b === b.normalize("NFC") ? 0 : 1;
+  if (aNfc !== bNfc) return aNfc - bNfc;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
 const isZeroOrNonFiniteInkAmount = (value: number): boolean =>
   !Number.isFinite(value) || value <= 0;
 
 export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
+  if (!spec || typeof spec !== "object") return false;
   if (spec.kind === "process") {
+    if (!spec.cmyk || typeof spec.cmyk !== "object") return false;
     return (
       isZeroOrNonFiniteInkAmount(spec.cmyk.c) &&
       isZeroOrNonFiniteInkAmount(spec.cmyk.m) &&
@@ -2323,9 +2336,10 @@ export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
     );
   }
   if (spec.kind === "devicen") {
+    if (!Array.isArray(spec.colorants)) return false;
     return (
       spec.colorants.length === 0 ||
-      spec.colorants.every((c) => isZeroOrNonFiniteInkAmount(c.tint))
+      spec.colorants.every((c) => c !== null && typeof c === "object" && isZeroOrNonFiniteInkAmount(c.tint))
     );
   }
   return false;

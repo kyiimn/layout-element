@@ -12,6 +12,7 @@ import {
 } from "../types";
 import {
   breakPlateAliasCycles,
+  compareSpotPlateKeys,
   isForbiddenSwatchKey,
   isPlainObjectRecord,
   isValidIdentifierString,
@@ -22,7 +23,7 @@ import {
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 
-export { isValidInkManagerKey };
+export { compareSpotPlateKeys, isValidInkManagerKey };
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
 export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
@@ -118,10 +119,8 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     const plate = normalizeSpotPlateKey(key);
     const prevKey = plateToKey.get(plate);
     if (prevKey !== undefined) {
-      const isNfc = key === key.normalize("NFC");
-      const prevIsNfc = prevKey === prevKey.normalize("NFC");
-      // color-resolver.ts:1432-1438과 동일한 NFC 우선, 동률 선착순 규칙
-      if (!isNfc || prevIsNfc) continue;
+      // color-resolver.ts와 동일한 NFC 우선 + UTF-16 오름차순 결정론적 규칙 (SSOT)
+      if (compareSpotPlateKeys(key, prevKey) >= 0) continue;
     }
     plateToKey.set(plate, key);
   }
@@ -146,23 +145,16 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     if (plateToKey.get(plate) === key) continue;
     const entry = inks[key];
     if (!isPlainObjectRecord(entry)) continue;
-    const next = entry.aliasTo;
+    let next: unknown;
+    try {
+      next = entry.aliasTo;
+    } catch {
+      continue;
+    }
     if (typeof next === "string" && next !== "" && normalizeSpotPlateKey(next) === plate) {
       clearAliasToSafe(inks, key, entry);
     }
   }
-};
-
-/**
- * 동일 별색 판 충돌 해소 시 결정론적 정렬 비교기.
- * 1순위: NFC 정규화 문자열 우선(`a === a.normalize("NFC")`)
- * 2순위: UTF-16 코드포인트 오름차순(입력 객체 키 삽입 순서에 무관)
- */
-export const compareSpotPlateKeys = (a: string, b: string): number => {
-  const aNfc = a === a.normalize("NFC") ? 0 : 1;
-  const bNfc = b === b.normalize("NFC") ? 0 : 1;
-  if (aNfc !== bNfc) return aNfc - bNfc;
-  return a < b ? -1 : a > b ? 1 : 0;
 };
 
 export interface RemapInkOverridesOptions {

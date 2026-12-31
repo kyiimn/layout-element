@@ -2581,3 +2581,113 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
     }
   });
 });
+
+describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
+  beforeEach(async () => {
+    ensureDomShims();
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      " SpotP69 ": {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotP69",
+      },
+    });
+  });
+
+  it("P69-M-A (WU-P69-01): _renderCompositionOverlay shares parentColorCss with overprint check", async () => {
+    const { TextEditController } = await import("@/edit/text-edit-controller");
+    const overlay = document.createElement("div");
+    const fakeComp = Object.create(TextEditController.prototype) as {
+      _textFrame: {
+        model: { isThreadtextFrame: boolean; contentFrom: number; effectiveTextStyle: { color: string; colorTint: number } };
+        engine: {
+          data?: { parentAbsRect?: { absLeft: number; absTop: number } };
+          getCompositionMarkerRects: (s: number, l: number) => Array<{ kind: string; x: number; y: number; width: number; height: number; color: string; colorName?: string; colorTint?: number; colorOverprint?: boolean }>;
+        };
+      };
+      _textInput: { compositionStartOffset: number; compositionData: string };
+      _ensureCompositionOverlayEl: () => void;
+      _compositionOverlayEl: HTMLDivElement | null;
+      _compositionUnderlineApplied: boolean;
+      _getMapperPpm: () => number;
+      _renderCompositionOverlay: () => void;
+    };
+    fakeComp._textFrame = {
+      model: {
+        isThreadtextFrame: false,
+        contentFrom: 0,
+        effectiveTextStyle: { color: "[Black]", colorTint: 100 },
+      },
+      engine: {
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getCompositionMarkerRects: () => [
+          { kind: "underline", x: 0, y: 0, width: 10, height: 1, color: "", colorName: " ", colorTint: 100, colorOverprint: true },
+        ],
+      },
+    };
+    fakeComp._textInput = { compositionStartOffset: 0, compositionData: "a" };
+    fakeComp._ensureCompositionOverlayEl = () => {};
+    fakeComp._compositionOverlayEl = overlay;
+    fakeComp._compositionUnderlineApplied = false;
+    fakeComp._getMapperPpm = () => 1;
+    fakeComp._renderCompositionOverlay();
+    const deco = overlay.querySelector<HTMLDivElement>("div[data-composition-deco]");
+    expect(deco).not.toBeNull();
+    expect(deco?.style.backgroundColor).toBe("rgb(0, 0, 0)");
+    expect(deco?.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P69-M-C (WU-P69-03): _paintFootnoteRule and _paintDeco preserve untrimmed custom spot names", async () => {
+    const { LayoutCanvasElement } = await import("./canvas.element");
+    const proto = LayoutCanvasElement.prototype as unknown as {
+      _paintFootnoteRule: (
+        ctx: CanvasRenderingContext2D,
+        cmd: Record<string, unknown>,
+        colorRegistry: ColorRegistry,
+        ppm: number,
+        bleedMm: number,
+      ) => void;
+    };
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      setLineDash: vi.fn(),
+      strokeStyle: "",
+      lineWidth: 0,
+    } as unknown as CanvasRenderingContext2D;
+    const reg = ColorRegistry.getInstance();
+    const getCssSpy = vi.spyOn(reg, "getCSSColor");
+    try {
+      proto._paintFootnoteRule(
+        ctx,
+        { kind: "footnoteRule", xMm: 0, yMm: 0, widthMm: 10, weightMm: 1, style: "solid", colorName: " SpotP69 ", tint: 100 },
+        reg,
+        1,
+        0,
+      );
+      expect(getCssSpy).toHaveBeenCalledWith(" SpotP69 ", 100);
+    } finally {
+      getCssSpy.mockRestore();
+    }
+  });
+
+  it("P69-M-D (WU-P69-04): isTextFillOverprintActive delegates 'default' to SSOT without short-circuit", async () => {
+    const { isTextFillOverprintActive } = await import("@/utils/css-color");
+    const reg = ColorRegistry.getInstance();
+    const spy = vi.spyOn(reg, "getPrintColorSpec");
+    try {
+      expect(isTextFillOverprintActive("default", true, "#000000", 0)).toBe(false);
+      expect(spy).toHaveBeenCalledWith("[Black]", { tint: 0 });
+      expect(isTextFillOverprintActive("default", true, "#000000", 100)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

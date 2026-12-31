@@ -11,6 +11,8 @@ import {
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
+import { normalizeReservedLookupName } from "./color-resolver";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -266,7 +268,7 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
   const tint = normalizeOptionalTint(rule.tint);
   return {
     width: rule.width,
-    color: rule.color.trim(),
+    color: normalizeReservedLookupName(rule.color),
     ...(rule.style !== undefined && rule.style !== 'solid' ? { style: rule.style } : {}),
     ...(insetTop !== undefined ? { insetTop } : {}),
     ...(insetBottom !== undefined ? { insetBottom } : {}),
@@ -3291,7 +3293,8 @@ export class TextFrameEngine {
               } else {
                 flushTrack(track, kind);
                 track.active = true;
-                track.color = colorNameForKind !== '' ? colorRegistry.getCSSColor(colorNameForKind, tintForKind) : '';
+                const effectiveDecoKey = colorNameForKind.trim() !== '' ? colorNameForKind : SYSTEM_SWATCH_BLACK;
+                track.color = colorRegistry.getCSSColor(effectiveDecoKey, tintForKind);
                 track.colorName = colorNameForKind;
                 track.colorTint = tintForKind;
                 track.colorOverprint = overprintForKind;
@@ -5616,6 +5619,26 @@ export class TextFrameEngine {
     return inlineStyle?.outline ?? this.declaredTextStyle.outline ?? this.inheritStyle?.outline ?? 0;
   }
 
+  private _resolveCharOutlineStrokeCss(
+    inlineStyle: TextInlineStyle | undefined,
+    outlineEm: number,
+    fontSizeMm: number,
+  ): string | undefined {
+    if (!(outlineEm > 0)) return undefined;
+    const { name: rawOutlineName, tint: outlineTint } = resolveTextRunPaintColor(
+      inlineStyle,
+      this.declaredTextStyle,
+      this.inheritStyle ?? {},
+      "outline",
+    );
+    const trimmedOutline = rawOutlineName.trim();
+    if (trimmedOutline === SYSTEM_SWATCH_NONE) return undefined;
+    const effectiveOutlineKey = trimmedOutline !== "" ? rawOutlineName : SYSTEM_SWATCH_BLACK;
+    const outlineCssColor = this._resources.colorRegistry.getCSSColor(effectiveOutlineKey, outlineTint);
+    if (!outlineCssColor || outlineCssColor === "transparent") return undefined;
+    return `${outlineEm * fontSizeMm}mm ${outlineCssColor}`;
+  }
+
   /**
    * 글자 스타일 캐시 키를 만든다 (외부 span / flat CSS / flat top 3개 캐시 공용).
    *
@@ -5679,14 +5702,9 @@ export class TextFrameEngine {
       ...missingBackground,
     };
 
-    if (ol > 0) {
-      const colorRegistry = this._resources.colorRegistry;
-      const { name: outlineColorName, tint: outlineTint } =
-        resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
-      if (outlineColorName !== "" && outlineColorName !== "[None]") {
-        const outlineCssColor = colorRegistry.getCSSColor(outlineColorName, outlineTint);
-        style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
-      }
+    const outlineStroke = this._resolveCharOutlineStrokeCss(inlineStyle, ol, fs);
+    if (outlineStroke !== undefined) {
+      style.webkitTextStroke = outlineStroke;
     }
 
     const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
@@ -5849,13 +5867,9 @@ export class TextFrameEngine {
     };
 
     const ol = this._resolveOutlineEm(inlineStyle);
-    if (ol > 0) {
-      const { name: outlineColorName, tint: outlineTint } =
-        resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
-      if (outlineColorName !== "" && outlineColorName !== "[None]") {
-        const outlineCssColor = this._resources.colorRegistry.getCSSColor(outlineColorName, outlineTint);
-        style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
-      }
+    const outlineStroke = this._resolveCharOutlineStrokeCss(inlineStyle, ol, fs);
+    if (outlineStroke !== undefined) {
+      style.webkitTextStroke = outlineStroke;
     }
 
     const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
@@ -6366,7 +6380,10 @@ export class TextFrameEngine {
               y: lineTopMm + yForKind,
               width: track.endMm - track.startMm,
               height: track.thickness,
-              color: track.colorName !== '' ? this._resources.colorRegistry.getCSSColor(track.colorName, track.colorTint) : '',
+              color: this._resources.colorRegistry.getCSSColor(
+                track.colorName.trim() !== '' ? track.colorName : SYSTEM_SWATCH_BLACK,
+                track.colorTint,
+              ),
               colorName: track.colorName,
               colorTint: track.colorTint,
               ...(track.colorOverprint !== undefined ? { colorOverprint: track.colorOverprint } : {}),

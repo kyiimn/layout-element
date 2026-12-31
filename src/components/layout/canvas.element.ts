@@ -799,7 +799,7 @@ export class LayoutCanvasElement extends HTMLElement {
     if (!(cmd.weightMm > 0)) return;
     const trimmed = cmd.colorName.trim();
     if (trimmed !== '' && isSkippableShapePaintColorName(cmd.colorName)) return;
-    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.tint);
+    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed !== '' ? cmd.colorName : '', cmd.tint);
     if (!cssColor || cssColor === 'transparent') return;
     ctx.save();
     ctx.strokeStyle = cssColor;
@@ -824,7 +824,7 @@ export class LayoutCanvasElement extends HTMLElement {
   ): void {
     const trimmed = cmd.colorName.trim();
     if (trimmed === SYSTEM_SWATCH_NONE) return;
-    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.colorTint);
+    const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed !== '' ? cmd.colorName : '', cmd.colorTint);
     if (!cssColor || cssColor === 'transparent') return;
     ctx.save();
     ctx.fillStyle = cssColor;

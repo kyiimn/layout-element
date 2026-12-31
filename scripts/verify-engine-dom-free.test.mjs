@@ -110,6 +110,15 @@ const mustFail = [
   "export const ds = Object.getOwnPropertyDescriptors(globalThis);",
   "export const es = Object.entries({ a: globalThis });",
   'export const rd = Reflect.getOwnPropertyDescriptor(globalThis, "document");',
+  // P69-M-H (WU-P69-09): +8 blocked AST symmetry cases
+  "const O = Object; export const v = O.values({ a: globalThis });",
+  'const R = Reflect; export const d = R.get(globalThis, "document");',
+  "const P = Proxy; export const d = new P(globalThis, {}).document;",
+  "export const d = Object.create(globalThis).document;",
+  "export const d = Object.freeze(globalThis).document;",
+  "export const d = Object.seal(globalThis).document;",
+  'export const d = Object.fromEntries([["g", globalThis]]); export const x = Object.values(d);',
+  'const o: Record<string, unknown> = {}; Object.defineProperty(o, "g", { value: globalThis }); export const d = o.document;',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -150,6 +159,10 @@ const mustPass = [
   "export const ok11 = (localObj: { a: number }) => Object.values(localObj);",
   "export const ok12 = () => Object.values({ a: 1 });",
   "export const ok13 = (obj: Record<string, number>) => Object.entries(obj);",
+  // P69-M-H (WU-P69-09): +3 allowed AST symmetry cases
+  "const O = Object; export const ok14 = (obj: { a: number }) => O.values(obj);",
+  "export const ok15 = (obj: { a: number }) => Object.freeze(obj);",
+  'export const ok16 = () => { const o: Record<string, number> = {}; Object.defineProperty(o, "a", { value: 1 }); return o.a; };',
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

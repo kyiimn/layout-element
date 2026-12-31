@@ -15,6 +15,7 @@ import type {
   BookPageOrderPolicy,
   BookSyncOptions,
 } from "../types";
+import { isForbiddenSwatchKey } from "./color-resolver";
 import { cloneListCounterState, type ListCounterState } from "./list-numbering";
 
 const DEFAULT_PAGE_ORDER: BookPageOrderPolicy = "continue-from-previous";
@@ -22,15 +23,28 @@ const DEFAULT_PAGE_COUNT_SCOPE = "book";
 const DEFAULT_PAGE_FORMAT: BookNumberFormat = "decimal";
 const DEFAULT_CHAPTER_FORMAT: BookNumberFormat = "decimal";
 
+const safeReadProp = <T>(obj: unknown, key: string): T | undefined => {
+  if (obj === null || typeof obj !== "object") return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key] as T | undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const normalizeNumberingOptions = (
   raw: BookNumberingOptions | undefined,
 ): BookNumberingOptions | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
+  const pageOrder = safeReadProp<BookPageOrderPolicy>(raw, "pageOrder");
+  const insertBlankPage = safeReadProp<boolean>(raw, "insertBlankPage");
+  const autoUpdatePageAndSectionNumbers = safeReadProp<boolean>(raw, "autoUpdatePageAndSectionNumbers");
+  const pageCountScope = safeReadProp<BookNumberingOptions["pageCountScope"]>(raw, "pageCountScope");
   const normalized: BookNumberingOptions = {
-    ...(raw.pageOrder !== undefined && raw.pageOrder !== DEFAULT_PAGE_ORDER && { pageOrder: raw.pageOrder }),
-    ...(raw.insertBlankPage === true && { insertBlankPage: true }),
-    ...(raw.autoUpdatePageAndSectionNumbers === false && { autoUpdatePageAndSectionNumbers: false }),
-    ...(raw.pageCountScope !== undefined && raw.pageCountScope !== DEFAULT_PAGE_COUNT_SCOPE && { pageCountScope: raw.pageCountScope }),
+    ...(pageOrder !== undefined && pageOrder !== DEFAULT_PAGE_ORDER && { pageOrder }),
+    ...(insertBlankPage === true && { insertBlankPage: true }),
+    ...(autoUpdatePageAndSectionNumbers === false && { autoUpdatePageAndSectionNumbers: false }),
+    ...(pageCountScope !== undefined && pageCountScope !== DEFAULT_PAGE_COUNT_SCOPE && { pageCountScope }),
   };
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
@@ -40,15 +54,15 @@ const normalizeSyncOptions = (
 ): BookSyncOptions | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
   const normalized: BookSyncOptions = {
-    ...(raw.paragraphStyles === false && { paragraphStyles: false }),
-    ...(raw.characterStyles === false && { characterStyles: false }),
-    ...(raw.colors === false && { colors: false }),
-    ...(raw.masters === false && { masters: false }),
-    ...(raw.tocStyles === false && { tocStyles: false }),
-    ...(raw.crossReferenceFormats === false && { crossReferenceFormats: false }),
-    ...(raw.lists === false && { lists: false }),
-    ...(raw.footnoteOptions === true && { footnoteOptions: true }),
-    ...(raw.endnoteOptions === true && { endnoteOptions: true }),
+    ...(safeReadProp<boolean>(raw, "paragraphStyles") === false && { paragraphStyles: false }),
+    ...(safeReadProp<boolean>(raw, "characterStyles") === false && { characterStyles: false }),
+    ...(safeReadProp<boolean>(raw, "colors") === false && { colors: false }),
+    ...(safeReadProp<boolean>(raw, "masters") === false && { masters: false }),
+    ...(safeReadProp<boolean>(raw, "tocStyles") === false && { tocStyles: false }),
+    ...(safeReadProp<boolean>(raw, "crossReferenceFormats") === false && { crossReferenceFormats: false }),
+    ...(safeReadProp<boolean>(raw, "lists") === false && { lists: false }),
+    ...(safeReadProp<boolean>(raw, "footnoteOptions") === true && { footnoteOptions: true }),
+    ...(safeReadProp<boolean>(raw, "endnoteOptions") === true && { endnoteOptions: true }),
   };
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
@@ -62,18 +76,24 @@ const normalizeDocumentNumbering = (
   raw: BookDocumentNumberingOverride | undefined,
 ): BookDocumentNumberingOverride | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
-  const prefix = typeof raw.pageNumberPrefix === "string" ? raw.pageNumberPrefix.trim() : undefined;
-  const startPageNumber = normalizePositiveInt(raw.startPageNumber);
-  const startChapterNumber = normalizePositiveInt(raw.startChapterNumber);
+  const rawPrefix = safeReadProp<unknown>(raw, "pageNumberPrefix");
+  const prefix = typeof rawPrefix === "string" ? rawPrefix.trim() : undefined;
+  const pageMode = safeReadProp<BookDocumentNumberingOverride["pageMode"]>(raw, "pageMode");
+  const startPageNumber = normalizePositiveInt(safeReadProp<number>(raw, "startPageNumber"));
+  const pageNumberFormat = safeReadProp<BookNumberFormat>(raw, "pageNumberFormat");
+  const includePrefixInPageNumbers = safeReadProp<boolean>(raw, "includePrefixInPageNumbers");
+  const chapterMode = safeReadProp<BookDocumentNumberingOverride["chapterMode"]>(raw, "chapterMode");
+  const startChapterNumber = normalizePositiveInt(safeReadProp<number>(raw, "startChapterNumber"));
+  const chapterNumberFormat = safeReadProp<BookNumberFormat>(raw, "chapterNumberFormat");
   const normalized: BookDocumentNumberingOverride = {
-    ...(raw.pageMode === "start-at" && { pageMode: "start-at" as const }),
-    ...(raw.pageMode === "start-at" && startPageNumber !== undefined && { startPageNumber }),
-    ...(raw.pageNumberFormat !== undefined && raw.pageNumberFormat !== DEFAULT_PAGE_FORMAT && { pageNumberFormat: raw.pageNumberFormat }),
+    ...(pageMode === "start-at" && { pageMode: "start-at" as const }),
+    ...(pageMode === "start-at" && startPageNumber !== undefined && { startPageNumber }),
+    ...(pageNumberFormat !== undefined && pageNumberFormat !== DEFAULT_PAGE_FORMAT && { pageNumberFormat }),
     ...(prefix !== undefined && prefix.length > 0 && { pageNumberPrefix: prefix }),
-    ...(raw.includePrefixInPageNumbers === false && { includePrefixInPageNumbers: false }),
-    ...(raw.chapterMode !== undefined && raw.chapterMode !== "continue" && { chapterMode: raw.chapterMode }),
-    ...(raw.chapterMode === "start-at" && startChapterNumber !== undefined && { startChapterNumber }),
-    ...(raw.chapterNumberFormat !== undefined && raw.chapterNumberFormat !== DEFAULT_CHAPTER_FORMAT && { chapterNumberFormat: raw.chapterNumberFormat }),
+    ...(includePrefixInPageNumbers === false && { includePrefixInPageNumbers: false }),
+    ...(chapterMode !== undefined && chapterMode !== "continue" && { chapterMode }),
+    ...(chapterMode === "start-at" && startChapterNumber !== undefined && { startChapterNumber }),
+    ...(chapterNumberFormat !== undefined && chapterNumberFormat !== DEFAULT_CHAPTER_FORMAT && { chapterNumberFormat }),
   };
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
@@ -81,13 +101,23 @@ const normalizeDocumentNumbering = (
 const normalizeListSeeds = (
   raw: Readonly<Record<string, ListCounterState>> | undefined,
 ): Readonly<Record<string, ListCounterState>> | undefined => {
-  if (!raw || typeof raw !== "object") return undefined;
-  const cloned: Record<string, ListCounterState> = {};
-  for (const [key, state] of Object.entries(raw)) {
-    if (state === undefined) continue;
-    cloned[key] = cloneListCounterState(state);
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return undefined;
   }
-  return Object.keys(cloned).length > 0 ? cloned : undefined;
+  const cloned: Record<string, ListCounterState> = Object.create(null);
+  let hasEntry = false;
+  for (const key of keys) {
+    if (isForbiddenSwatchKey(key)) continue;
+    const state = safeReadProp<unknown>(raw, key);
+    if (state === null || typeof state !== "object" || Array.isArray(state)) continue;
+    cloned[key] = cloneListCounterState(state as ListCounterState);
+    hasEntry = true;
+  }
+  return hasEntry ? { ...cloned } : undefined;
 };
 
 const normalizeNoteSeedValue = (value: number | undefined): number | undefined =>
@@ -99,8 +129,8 @@ const normalizeNoteSeeds = (
   raw: BookDocumentEntry["cachedNoteSeeds"],
 ): BookDocumentEntry["cachedNoteSeeds"] => {
   if (!raw || typeof raw !== "object") return undefined;
-  const footnote = normalizeNoteSeedValue(raw.footnote);
-  const endnote = normalizeNoteSeedValue(raw.endnote);
+  const footnote = normalizeNoteSeedValue(safeReadProp<number>(raw, "footnote"));
+  const endnote = normalizeNoteSeedValue(safeReadProp<number>(raw, "endnote"));
   if (footnote === undefined && endnote === undefined) return undefined;
   return {
     ...(footnote !== undefined && { footnote }),
@@ -109,15 +139,16 @@ const normalizeNoteSeeds = (
 };
 
 const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => {
-  const numbering = normalizeDocumentNumbering(entry.numbering);
-  const cachedListSeeds = normalizeListSeeds(entry.cachedListSeeds);
-  const cachedNoteSeeds = normalizeNoteSeeds(entry.cachedNoteSeeds);
+  const numbering = normalizeDocumentNumbering(safeReadProp<BookDocumentNumberingOverride>(entry, "numbering"));
+  const cachedListSeeds = normalizeListSeeds(safeReadProp<Readonly<Record<string, ListCounterState>>>(entry, "cachedListSeeds"));
+  const cachedNoteSeeds = normalizeNoteSeeds(safeReadProp<BookDocumentEntry["cachedNoteSeeds"]>(entry, "cachedNoteSeeds"));
+  const cachedPageRange = safeReadProp<BookDocumentEntry["cachedPageRange"]>(entry, "cachedPageRange");
   return {
     id: entry.id,
     title: entry.title,
     sourceRef: entry.sourceRef,
     ...(numbering !== undefined && { numbering }),
-    ...(entry.cachedPageRange !== undefined && { cachedPageRange: entry.cachedPageRange }),
+    ...(cachedPageRange !== undefined && { cachedPageRange }),
     ...(cachedListSeeds !== undefined && { cachedListSeeds }),
     ...(cachedNoteSeeds !== undefined && { cachedNoteSeeds }),
   };
@@ -147,14 +178,6 @@ const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => 
  * // documents → [{ id: 'doc-1', ... }], styleSourceDocumentId → 'doc-1'
  * ```
  */
-const safeReadProp = <T>(obj: unknown, key: string): T | undefined => {
-  if (obj === null || obj === undefined || typeof obj !== "object") return undefined;
-  try {
-    return (obj as Record<string, unknown>)[key] as T | undefined;
-  } catch {
-    return undefined;
-  }
-};
 
 export const normalizeBookData = (raw: BookData): BookData => {
   if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
