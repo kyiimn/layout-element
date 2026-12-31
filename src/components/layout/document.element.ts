@@ -608,7 +608,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       (el as unknown as { layout?: () => void }).layout?.();
     }
     for (const el of this.querySelectorAll('x-layout-image')) {
-      void (el as unknown as { render?: () => Promise<void> }).render?.();
+      const img = el as unknown as { refreshStyleResources?: () => void; render?: () => Promise<void> };
+      if (typeof img.refreshStyleResources === 'function') img.refreshStyleResources();
+      else void img.render?.();
     }
     if (this._engine?.data.stories?.length) {
       this._engine.relayoutThreads(undefined, undefined, true);

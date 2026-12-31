@@ -172,13 +172,36 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   if (!isPlainObjectRecord(raw)) return undefined;
   const entries = Object.entries(raw);
   if (entries.length === 0) return undefined;
+  // NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
+  const orderedEntries = entries
+    .map(([name, entry], index) => ({
+      name,
+      entry,
+      index,
+      isNfc: name === name.normalize("NFC"),
+    }))
+    .sort((a, b) => (a.isNfc === b.isNfc ? a.index - b.index : a.isNfc ? -1 : 1));
   const result: CMYKColorSet = {};
-  for (const [name, entry] of entries) {
+  const seenSpotKeyPlates = new Set<string>();
+  for (const { name, entry } of orderedEntries) {
     if (FORBIDDEN_INK_KEYS.has(name) || name === "default") continue;
     if (!isValidIdentifierString(name)) continue;
     if (!isPlainObjectRecord(entry)) continue;
     try {
-      result[name] = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
+      const sanitized = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
+      if (
+        sanitized !== null &&
+        typeof sanitized === "object" &&
+        "kind" in sanitized &&
+        sanitized.kind === "base" &&
+        sanitized.colorType === "spot" &&
+        sanitized.systemRole === undefined
+      ) {
+        const plateKey = normalizeSpotPlateKey(name);
+        if (seenSpotKeyPlates.has(plateKey)) continue;
+        seenSpotKeyPlates.add(plateKey);
+      }
+      result[name] = sanitized;
     } catch {
       // 비유한 CMYK 등 손상된 스와치 엔트리는 정규화 단계에서 안전하게 소거한다.
       continue;
@@ -637,6 +660,7 @@ const cleanInlineContentColorDefaults = (
  */
 const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   const textStyle = cleanStyleColorDefaults(tf.textStyle);
+  const paragraphStyle = cleanParagraphStyleColorDefaults(tf.paragraphStyle);
   const paragraphs = cleanParagraphBlocksColorDefaults(tf.paragraphs);
   const content = cleanInlineContentColorDefaults(tf.content);
   let columnRule = tf.columnRule;
@@ -657,6 +681,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   }
   if (
     textStyle === tf.textStyle &&
+    paragraphStyle === tf.paragraphStyle &&
     paragraphs === tf.paragraphs &&
     content === tf.content &&
     columnRule === tf.columnRule
@@ -666,6 +691,7 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   return {
     ...tf,
     ...(textStyle !== undefined ? { textStyle } : {}),
+    ...(paragraphStyle !== undefined ? { paragraphStyle } : {}),
     ...(paragraphs !== undefined ? { paragraphs } : {}),
     ...(content !== undefined ? { content } : {}),
     ...(columnRule !== undefined ? { columnRule } : {}),

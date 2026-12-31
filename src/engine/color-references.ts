@@ -43,6 +43,7 @@ import {
   isValidMixedInkSpotComponent,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
+  resolveEffectiveSpotName,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
@@ -51,6 +52,7 @@ import {
   isSameInkPlate,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
+  isValidInkManagerKey,
 } from "./ink-alias";
 import { clampTintPercent } from "./tint";
 
@@ -527,7 +529,7 @@ const visitDocumentColorSlots = (
     };
     // Pass 1: names that survive unchanged take precedence over remapped sources.
     for (const { key, nextKey, value } of entries) {
-      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
+      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey) || !isValidInkManagerKey(nextKey)) continue;
       if (nextKey !== key) continue;
       const nextValue = remapValue(value);
       if (nextValue.aliasTo !== undefined && isSameInkPlate(nextKey, nextValue.aliasTo)) {
@@ -544,7 +546,7 @@ const visitDocumentColorSlots = (
       .filter((entry) => entry.nextKey !== entry.key)
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     for (const { key, nextKey, value } of remappedEntries) {
-      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey)) continue;
+      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey) || !isValidInkManagerKey(nextKey)) continue;
       if (nextKey === key) continue;
       if (isNonSpotInkTarget(doc, nextKey)) continue;
       if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
@@ -563,6 +565,9 @@ const visitDocumentColorSlots = (
     }
     if (Object.keys(mappedInks).length === 0) {
       delete doc.inkManager.inks;
+      if (Object.keys(doc.inkManager).length === 0) {
+        delete doc.inkManager;
+      }
     } else {
       doc.inkManager.inks = mappedInks;
     }
@@ -1200,20 +1205,32 @@ export const renameColorInDocumentData = (
         "linkedExternal" in rawFrom &&
         rawFrom.linkedExternal === true &&
         (!("spotName" in rawFrom) || rawFrom.spotName === undefined || rawFrom.spotName === "");
+      if (!isValidInkManagerKey(to)) {
+        throw new Error(`Invalid spot target swatch name "${to}"`);
+      }
       if (!fromNorm.spotName && !isLinkedExternalWithoutSpotName && normalizeSpotColorantName(to) === null) {
         throw new Error(`Invalid spot target swatch name "${to}"`);
       }
-      const targetPlateKey = normalizeSpotPlateKey(to);
+      const targetKeyPlate = normalizeSpotPlateKey(to);
+      const targetEffectiveSpotName = fromNorm.spotName ?? (isLinkedExternalWithoutSpotName ? from : to);
+      const targetPlateKey = normalizeSpotPlateKey(targetEffectiveSpotName);
       for (const [existingKey, existingRaw] of Object.entries(doc.colors)) {
         if (existingKey === from || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(existingRaw);
         if (
           existingNorm?.kind === "base" &&
           existingNorm.colorType === "spot" &&
-          existingNorm.systemRole === undefined &&
-          normalizeSpotPlateKey(existingKey) === targetPlateKey
+          existingNorm.systemRole === undefined
         ) {
-          throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
+          if (normalizeSpotPlateKey(existingKey) === targetKeyPlate) {
+            throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
+          }
+          if (!fromNorm.spotName && !isLinkedExternalWithoutSpotName) {
+            const existingEffective = resolveEffectiveSpotName(existingNorm.spotName, existingKey);
+            if (existingEffective !== undefined && normalizeSpotPlateKey(existingEffective) === targetPlateKey) {
+              throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);
+            }
+          }
         }
       }
     }

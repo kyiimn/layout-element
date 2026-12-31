@@ -1,5 +1,5 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import type { TextWrapMode, ImageObjectFit } from "@/types";
+import { SYSTEM_SWATCH_NONE, type TextWrapMode, type ImageObjectFit } from "@/types";
 import type { ImageData, PrintPostData, PrintColorSpec } from "@/types";
 import type { ResolvedCornerRadii, RGBColor } from "@/types";
 import type { ImageEngineData, MmRect, TextWrapResult, AbsRect, ColorRegistryEngine, InkManagerConfig } from "./types";
@@ -760,14 +760,15 @@ export class ImageEngine {
     };
 
     const colorizeColor = data.colorizeColor;
+    const trimmedColorize = typeof colorizeColor === "string" ? colorizeColor.trim() : "";
     const colorRegistry = resources?.colorRegistry;
     const colorizeColorSpec: PrintColorSpec | undefined =
-      colorizeColor !== undefined &&
-      colorizeColor !== "" &&
+      trimmedColorize !== "" &&
+      trimmedColorize !== SYSTEM_SWATCH_NONE &&
       colorRegistry !== undefined &&
       colorRegistry.ready !== false &&
       typeof colorRegistry.getPrintColorSpec === "function"
-        ? colorRegistry.getPrintColorSpec(colorizeColor, {
+        ? colorRegistry.getPrintColorSpec(trimmedColorize, {
             ...(data.colorizeTint !== undefined ? { tint: data.colorizeTint } : {}),
             ...(data.colorizeOverprint !== undefined ? { overprint: data.colorizeOverprint } : {}),
             isTextOrLine: false,

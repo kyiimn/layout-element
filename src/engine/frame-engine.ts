@@ -1777,15 +1777,22 @@ export class FrameEngine {
       ? applyTransform(selfTransform, 0, 0)
       : { x: rect.absLeft, y: rect.absTop };
     const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
+    const canEmitSpec = Boolean(
+      colorRegistry &&
+      colorRegistry.ready !== false &&
+      typeof colorRegistry.getPrintColorSpec === "function",
+    );
     if (this.isLine) {
       const resolved = this.resolvedLineStyle;
       const lineStyle = this._data.lineStyle;
-      const colorSpec = colorRegistry?.getPrintColorSpec(resolved.strokeColor, {
-        ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
-        ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
-        isTextOrLine: true,
-        ...(inkManager !== undefined ? { inkManager } : {}),
-      });
+      const colorSpec = canEmitSpec
+        ? colorRegistry!.getPrintColorSpec(resolved.strokeColor, {
+            ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
+            ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
+            isTextOrLine: true,
+            ...(inkManager !== undefined ? { inkManager } : {}),
+          })
+        : undefined;
       data.push({
         color: colorRegistry ? colorRegistry.get(resolved.strokeColor) : undefined,
         ...(colorSpec !== undefined ? { colorSpec } : {}),
@@ -1804,16 +1811,18 @@ export class FrameEngine {
       return data;
     }
 
-    const borderColorSpec = this._data.borderColor && colorRegistry
-      ? colorRegistry.getPrintColorSpec(this._data.borderColor, {
+    const trimmedBorder = typeof this._data.borderColor === "string" ? this._data.borderColor.trim() : "";
+    const trimmedBg = typeof this._data.backgroundColor === "string" ? this._data.backgroundColor.trim() : "";
+    const borderColorSpec = trimmedBorder !== "" && canEmitSpec
+      ? colorRegistry!.getPrintColorSpec(trimmedBorder, {
           ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
           ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
           isTextOrLine: true,
           ...(inkManager !== undefined ? { inkManager } : {}),
         })
       : undefined;
-    const backgroundSpec = this._data.backgroundColor && colorRegistry
-      ? colorRegistry.getPrintColorSpec(this._data.backgroundColor, {
+    const backgroundSpec = trimmedBg !== "" && canEmitSpec
+      ? colorRegistry!.getPrintColorSpec(trimmedBg, {
           ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
           ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
           isTextOrLine: false,
@@ -1821,12 +1830,12 @@ export class FrameEngine {
         })
       : undefined;
     data.push({
-      color: this._data.borderColor && colorRegistry
-        ? colorRegistry.get(this._data.borderColor)
+      color: trimmedBorder !== "" && colorRegistry
+        ? colorRegistry.get(trimmedBorder)
         : undefined,
       ...(borderColorSpec !== undefined ? { colorSpec: borderColorSpec } : {}),
-      backgroundColor: this._data.backgroundColor && colorRegistry
-        ? colorRegistry.get(this._data.backgroundColor)
+      backgroundColor: trimmedBg !== "" && colorRegistry
+        ? colorRegistry.get(trimmedBg)
         : undefined,
       ...(backgroundSpec !== undefined ? { backgroundColorSpec: backgroundSpec } : {}),
       backgroundOpacity: this._data.backgroundOpacity ?? 1,

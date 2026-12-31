@@ -13,6 +13,7 @@
  * @file src/engine/paragraph-print.ts
  */
 
+import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
   DEFAULT_FONT_SIZE,
   DEFAULT_FONT_STYLE,
@@ -63,10 +64,14 @@ const resolvePrintColorSpec = (
   colorRegistry: PrintColorRegistry,
   name: string,
   options: PrintColorSpecOptions,
-): PrintColorSpec | undefined =>
-  colorRegistry.getPrintColorSpec && colorRegistry.ready !== false
-    ? colorRegistry.getPrintColorSpec(name, options)
-    : undefined;
+): PrintColorSpec | undefined => {
+  if (!colorRegistry.getPrintColorSpec || colorRegistry.ready === false) {
+    return undefined;
+  }
+  const trimmed = name.trim();
+  const effectiveName = trimmed === "" ? SYSTEM_SWATCH_BLACK : trimmed;
+  return colorRegistry.getPrintColorSpec(effectiveName, options);
+};
 
 /** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
 const OVERFLOW_EPSILON_MM = 1e-6;
@@ -154,7 +159,7 @@ export function buildTextFramePrintPostData(
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
         const { name: mColorName, tint: mColorTint, overprint: mColorOverprint } =
           resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "color");
-        const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : DEFAULT_COLOR_CMYK;
+        const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : { ...DEFAULT_COLOR_CMYK };
         const mColorSpec = resolvePrintColorSpec(colorRegistry, mColorName, {
           tint: mColorTint,
           ...(mColorOverprint !== undefined ? { overprint: mColorOverprint } : {}),
@@ -167,7 +172,7 @@ export function buildTextFramePrintPostData(
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
         const { name: mOutlineColorName, tint: mOutlineTint, overprint: mOutlineOverprint } =
           resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "outline");
-        const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : DEFAULT_COLOR_CMYK;
+        const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : { ...DEFAULT_COLOR_CMYK };
         const mOutlineColorSpec = resolvePrintColorSpec(colorRegistry, mOutlineColorName, {
           tint: mOutlineTint,
           ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
@@ -266,7 +271,7 @@ export function buildTextFramePrintPostData(
             ?? DEFAULT_FONT_STYLE;
           const { name: colorName, tint: colorTint, overprint: colorOverprint } =
             resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "color");
-          const cmyk = colorName !== '' ? colorRegistry.get(colorName) : DEFAULT_COLOR_CMYK;
+          const cmyk = colorName !== '' ? colorRegistry.get(colorName) : { ...DEFAULT_COLOR_CMYK };
           const colorSpec = resolvePrintColorSpec(colorRegistry, colorName, {
             tint: colorTint,
             ...(colorOverprint !== undefined ? { overprint: colorOverprint } : {}),
@@ -282,7 +287,7 @@ export function buildTextFramePrintPostData(
             resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "outline");
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
-            : DEFAULT_COLOR_CMYK;
+            : { ...DEFAULT_COLOR_CMYK };
           const outlineColorSpec = resolvePrintColorSpec(colorRegistry, outlineColorName, {
             tint: outlineTint,
             ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),

@@ -1,5 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { isTextFillOverprintActive, isVisibleColorOverprint } from "../utils/css-color";
+import { isTextFillOverprintActive } from "../utils/css-color";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -2974,7 +2974,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.backgroundColor = rect.color !== ''
         ? rect.color
         : 'currentColor';
-      if (!isTransparent && rect.colorOverprint === true) deco.setAttribute('data-overprint', 'true');
+      if (rect.color === '') {
+        const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string } } } | null)
+          ?.model?.effectiveTextStyle;
+        const parentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color.trim() : '';
+        if (isTextFillOverprintActive(parentColorName, rect.colorOverprint)) {
+          deco.setAttribute('data-overprint', 'true');
+        }
+      } else if (!isTransparent && rect.colorOverprint === true) {
+        deco.setAttribute('data-overprint', 'true');
+      }
       overlay.appendChild(deco);
     }
     this._compositionUnderlineApplied = true;
@@ -3415,7 +3424,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
     if (hasColorOverride) {
-      span.style.color = fillPaint.name !== ""
+      span.style.color = fillPaint.name.trim() !== ""
         ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
         : "";
     }
@@ -3522,7 +3531,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (isVisibleColorOverprint(colorName, colorOverprint, cssColor)) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(colorName, colorOverprint, cssColor || undefined)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;

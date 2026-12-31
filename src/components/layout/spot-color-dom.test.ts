@@ -1166,9 +1166,9 @@ describe("spot color DOM component regressions", () => {
     try {
       tf._renderColumnRules();
       const lines = Array.from(tf._shadowRoot.querySelectorAll("[data-column-rules] > div"));
-      expect(lines.length).toBe(2);
+      // Patch 55 (WU-P55-12): transparent BrokenMixed rule is skipped; only '' -> [Black] renders with data-overprint
+      expect(lines.length).toBe(1);
       expect(lines[0]?.getAttribute("data-overprint")).toBe("true");
-      expect(lines[1]?.hasAttribute("data-overprint")).toBe(false);
     } finally {
       tf._model.computeColumnRuleSegments = orig;
       docEl.remove();

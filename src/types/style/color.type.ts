@@ -246,6 +246,13 @@ export type PrintColorSpecOptions = {
   isTextOrLine?: boolean;
   /** 문서 Ink Manager 설정. */
   inkManager?: InkManagerConfig;
+  /**
+   * `inkManager`의 `allSpotsToProcess`·`convertToProcess`·`aliasTo` 오버라이드를
+   * `PrintColorSpec`에 직접 반영할지 여부 (기본 `false`).
+   * `packages/pdf-renderer`의 `resolve-ink-plan` 파이프라인은 원형 `spot`/`devicen`
+   * 스펙을 받아 ICC Lab→CMYK 변환과 외부 아트워크 병합을 수행하므로 기본값 `false`를 유지한다.
+   */
+  applyInkManagerOverrides?: boolean;
 };
 
 /** `[None]` 스와치 이름 — 그리기 연산 생략. */

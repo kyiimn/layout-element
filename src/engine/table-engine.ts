@@ -18,7 +18,7 @@ import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import { DEFAULT_COLOR_CMYK } from "./color-resolver";
 import { firstNonEmptyColorName } from "./paragraph-text-utils";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
-import { SYSTEM_SWATCH_BLACK, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
+import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { PageEngine } from "./page-engine";
@@ -1013,7 +1013,7 @@ export class TableEngine {
       for (const seg of segments) {
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
         const segColor = firstNonEmptyColorName(seg.color) ?? SYSTEM_SWATCH_BLACK;
-        const edgeColorSpec = colorRegistry
+        const edgeColorSpec = colorRegistry && colorRegistry.ready !== false
           ? colorRegistry.getPrintColorSpec(segColor, {
               ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
               ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
@@ -1064,7 +1064,7 @@ export class TableEngine {
           const diagColor = colorRegistry && diagonalColor !== undefined
             ? colorRegistry.get(diagonalColor)
             : { ...DEFAULT_COLOR_CMYK };
-          const diagColorSpec = colorRegistry && diagonalColor !== undefined
+          const diagColorSpec = colorRegistry && colorRegistry.ready !== false && diagonalColor !== undefined
             ? colorRegistry.getPrintColorSpec(diagonalColor, {
                 ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
                 ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
@@ -1157,13 +1157,16 @@ export class TableEngine {
         }
 
         const cellOrigin = tPoint(cellAbsRect.absLeft, cellAbsRect.absTop);
-        const cellBgName = typeof cellData?.backgroundColor === 'string' && cellData.backgroundColor.trim() !== ''
-          ? cellData.backgroundColor
+        const trimmedCellBg = typeof cellData?.backgroundColor === 'string'
+          ? cellData.backgroundColor.trim()
+          : '';
+        const cellBgName = trimmedCellBg !== '' && trimmedCellBg !== SYSTEM_SWATCH_NONE
+          ? trimmedCellBg
           : undefined;
         const resolvedBg = cellBgName !== undefined && colorRegistry
           ? colorRegistry.get(cellBgName)
           : undefined;
-        const resolvedBgSpec = cellBgName !== undefined && colorRegistry
+        const resolvedBgSpec = cellBgName !== undefined && colorRegistry && colorRegistry.ready !== false
           ? colorRegistry.getPrintColorSpec(cellBgName, {
               ...(cellData?.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
               ...(cellData?.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),

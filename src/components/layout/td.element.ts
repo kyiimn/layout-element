@@ -286,6 +286,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonalWidth(): number { return this._diagonalWidth; }
   set diagonalWidth(value: number) {
     this._diagonalWidth = value;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
 
@@ -654,8 +655,8 @@ export class LayoutTableCellElement extends HTMLElement {
     }
 
     const colorRegistry = ColorRegistry.getInstance();
-    const resolvedBgCss = this._backgroundColor && this._backgroundColor !== '[None]'
-      ? colorRegistry.getCSSColor(this._backgroundColor, this._backgroundTint)
+    const resolvedBgCss = this._backgroundColor && this._backgroundColor.trim() !== SYSTEM_SWATCH_NONE
+      ? colorRegistry.getCSSColor(this._backgroundColor.trim(), this._backgroundTint)
       : 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const bg = backgroundNone
@@ -706,7 +707,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
     if (!this._diagonals || this._diagonals.length === 0) return;
 
-    if (!this._diagonalColor || this._diagonalColor === SYSTEM_SWATCH_NONE) return;
+    if (!this._diagonalColor || this._diagonalColor.trim() === SYSTEM_SWATCH_NONE) return;
     if ((this._diagonalWidth ?? 0) <= 0) return;
 
     const ppm = this._getPpm();

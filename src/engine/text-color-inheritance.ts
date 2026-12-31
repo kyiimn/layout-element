@@ -135,10 +135,11 @@ export const resolveInheritedSlotPaint = (
   explicitOverprint: boolean | undefined,
   inheritedPaint: { name: string; tint: number; overprint?: boolean } | undefined,
 ): { name: string; tint: number | undefined; overprint: boolean | undefined } => {
-  const useDefault = !explicitColorName || explicitColorName === "";
+  const trimmedExplicit = typeof explicitColorName === "string" ? explicitColorName.trim() : "";
+  const useDefault = trimmedExplicit === "";
   if (!useDefault) {
     return {
-      name: explicitColorName,
+      name: trimmedExplicit,
       tint: explicitTint !== undefined ? clampTintPercent(explicitTint) : undefined,
       overprint: explicitOverprint,
     };

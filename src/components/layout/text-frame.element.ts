@@ -441,11 +441,12 @@ export class LayoutTextFrameElement extends HTMLElement {
         sheet.insertRule('::slotted(x-layout-column) { pointer-events: none; }', 1);
       }
       const hostRule = sheet.cssRules[0] as CSSStyleRule;
+      const resolvedTextCss = color ? colorRegistry.getCSSColor(color, colorTint) : '';
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
         hostRule.style,
         {
           // color ''(상속)이면 color를 설정하지 않는다 — 부모의 color가 상속된다.
-          color: color ? colorRegistry.getCSSColor(color, colorTint) : '',
+          color: resolvedTextCss,
           fontFamily: fontFamily !== undefined ? fontLoader.getFontFamily(fontFamily) : '',
           fontStyle,
           fontWeight: fontWeight ? String(fontWeight) : '',
@@ -462,7 +463,8 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (isTextFillOverprintActive(color, colorOverprint)) this.setAttribute('data-overprint', 'true');
+    const hostColorCss = color ? colorRegistry.getCSSColor(color, colorTint) : undefined;
+    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss)) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();
@@ -489,27 +491,41 @@ export class LayoutTextFrameElement extends HTMLElement {
       this._shadowRoot.appendChild(container);
     }
 
-    container.replaceChildren(
-      ...segments
-        .filter((seg) => seg.color !== SYSTEM_SWATCH_NONE)
-        .map((seg) => {
-          const line = document.createElement('div');
-          const resolvedRuleColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;
-          const cssColor = colorRegistry.getCSSColor(resolvedRuleColor, seg.tint);
-          if (isVisibleColorOverprint(resolvedRuleColor, seg.overprint, cssColor)) line.setAttribute('data-overprint', 'true');
-          Object.assign(line.style, {
-            position: 'absolute',
-            left: `${seg.x}mm`,
-            top: `${seg.y1}mm`,
-            height: `${Math.max(0, seg.y2 - seg.y1)}mm`,
-            width: '0',
-            borderLeft: `${seg.width}mm ${seg.style} ${cssColor}`,
-            transform: 'translateX(-50%)',
-            pointerEvents: 'none',
-          });
-          return line;
-        }),
-    );
+    const effText = this._model?.effectiveTextStyle;
+    const effColor = typeof effText?.color === 'string' ? effText.color.trim() : '';
+    const ruleEls: HTMLDivElement[] = [];
+    for (const seg of segments) {
+      if (seg.color.trim() === SYSTEM_SWATCH_NONE) continue;
+      let resolvedRuleColor: string;
+      let resolvedTint = seg.tint;
+      let resolvedOverprint = seg.overprint;
+      if (seg.color.trim() !== '') {
+        resolvedRuleColor = seg.color.trim();
+      } else if (effColor !== '') {
+        resolvedRuleColor = effColor;
+        resolvedTint = effText?.colorTint;
+        resolvedOverprint = effText?.colorOverprint;
+      } else {
+        resolvedRuleColor = SYSTEM_SWATCH_BLACK;
+      }
+      if (resolvedRuleColor === SYSTEM_SWATCH_NONE) continue;
+      const cssColor = colorRegistry.getCSSColor(resolvedRuleColor, resolvedTint);
+      if (cssColor === 'transparent') continue;
+      const line = document.createElement('div');
+      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor)) line.setAttribute('data-overprint', 'true');
+      Object.assign(line.style, {
+        position: 'absolute',
+        left: `${seg.x}mm`,
+        top: `${seg.y1}mm`,
+        height: `${Math.max(0, seg.y2 - seg.y1)}mm`,
+        width: '0',
+        borderLeft: `${seg.width}mm ${seg.style} ${cssColor}`,
+        transform: 'translateX(-50%)',
+        pointerEvents: 'none',
+      });
+      ruleEls.push(line);
+    }
+    container.replaceChildren(...ruleEls);
   }
 
   /**

@@ -37,7 +37,7 @@ import {
   mergeMixedComponents,
   remapDocumentColorNamesInPlace,
 } from "./color-references";
-import { isValidMixedInkSpotComponent } from "./color-resolver";
+import { isValidMixedInkSpotComponent, normalizeSpotPlateKey } from "./color-resolver";
 import {
   sanitizeInkManagerScalars,
   sanitizeMixedInkGroupInks,
@@ -312,7 +312,7 @@ const planColors = (
   source: CMYKColorSet | undefined,
   target: CMYKColorSet | undefined,
   options: BookSyncOptions,
-): BookSyncPlanOutcome<CMYKColorSet> & { deletedMixedKeys?: ReadonlySet<string> } => {
+): BookSyncPlanOutcome<CMYKColorSet> & { deletedMixedKeys?: ReadonlySet<string>; demotedSpotKeys?: ReadonlySet<string> } => {
   if (options.colors === false || !source) return { events: [], next: target };
   const names = Object.keys(source);
   if (names.length === 0) return { events: [], next: target };
@@ -330,6 +330,50 @@ const planColors = (
     const sourceColor = source[name];
     if (sourceColor === undefined) continue;
     const incoming = clone(sourceColor);
+    const incomingNorm = tryNormalizeSwatchEntry(incoming);
+    if (
+      incomingNorm?.kind === "base" &&
+      incomingNorm.colorType === "spot" &&
+      incomingNorm.systemRole === undefined &&
+      !Object.prototype.hasOwnProperty.call(next, name)
+    ) {
+      const incomingPlateKey = normalizeSpotPlateKey(name);
+      for (const existingKey of Object.keys(next)) {
+        if (existingKey === name || FORBIDDEN_INK_KEYS.has(existingKey)) continue;
+        const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
+        if (
+          existingNorm?.kind === "base" &&
+          existingNorm.colorType === "spot" &&
+          existingNorm.systemRole === undefined &&
+          normalizeSpotPlateKey(existingKey) === incomingPlateKey
+        ) {
+          const incomingIsNfc = name === name.normalize("NFC");
+          const existingIsNfc = existingKey === existingKey.normalize("NFC");
+          if (incomingIsNfc && !existingIsNfc) {
+            delete next[existingKey];
+            demotedSpotKeys.add(existingKey);
+          } else {
+            // Keep existing NFC key and drop NFD duplicate from source
+            events.push({ category: "colors", kind: "unchanged", key: existingKey });
+            next[existingKey] = next[existingKey]!;
+            break;
+          }
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(next, name)) {
+        const dupStillExists = Object.keys(next).some((existingKey) => {
+          if (existingKey === name || FORBIDDEN_INK_KEYS.has(existingKey)) return false;
+          const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
+          return (
+            existingNorm?.kind === "base" &&
+            existingNorm.colorType === "spot" &&
+            existingNorm.systemRole === undefined &&
+            normalizeSpotPlateKey(existingKey) === incomingPlateKey
+          );
+        });
+        if (dupStillExists) continue;
+      }
+    }
     const existing = Object.prototype.hasOwnProperty.call(next, name) ? next[name] : undefined;
     if (existing === undefined) {
       next[name] = incoming;
@@ -437,6 +481,7 @@ const planColors = (
     events,
     next: nextColors,
     ...(deletedMixedKeys.size > 0 ? { deletedMixedKeys } : {}),
+    ...(demotedSpotKeys.size > 0 ? { demotedSpotKeys } : {}),
   };
 };
 
@@ -498,7 +543,8 @@ const planMixedInkGroups = (
     }
   }
 
-  if (colors) {
+  {
+    const effectiveColors = colors ?? {};
     const recordDroppedGroup = (groupId: string, key: string): void => {
       if (!targetGroupIds.has(groupId)) {
         eventByKey.delete(key);
@@ -510,7 +556,7 @@ const planMixedInkGroups = (
     const filtered: MixedInkGroupDef[] = [];
     for (const group of next) {
       const key = `mixedInkGroup:${group.id}`;
-      const validInks = sanitizeMixedInkGroupInks(group.inks, colors);
+      const validInks = sanitizeMixedInkGroupInks(group.inks, effectiveColors);
       if (validInks === undefined) {
         recordDroppedGroup(group.id, key);
         continue;
@@ -540,11 +586,6 @@ const planMixedInkGroups = (
       next: nextGroups,
     };
   }
-
-  if (!mutated && sourceGroups.length === 0) {
-    return { events: [], next: target };
-  }
-  return { events: Array.from(eventByKey.values()), next: next.length > 0 ? next : undefined };
 };
 
 const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
@@ -563,6 +604,7 @@ const planInkManager = (
   validColorNames?: ReadonlySet<string>,
   definedColors?: CMYKColorSet,
   deletedMixedKeys?: ReadonlySet<string>,
+  demotedSpotKeys?: ReadonlySet<string>,
 ): BookSyncPlanOutcome<InkManagerConfig> => {
   if (options.colors === false) {
     return { events: [], next: target };
@@ -578,19 +620,41 @@ const planInkManager = (
           && typeof rawValue.aliasTo === "string"
           && deletedMixedKeys.has(rawValue.aliasTo)),
     );
-  if (source === undefined && !hasDeletedMixedInTarget) {
+  const hasDemotedSpotInTarget =
+    demotedSpotKeys !== undefined
+    && demotedSpotKeys.size > 0
+    && isPlainObjectRecord(target?.inks)
+    && Object.entries(target.inks).some(
+      ([inkName, rawValue]) =>
+        demotedSpotKeys.has(inkName)
+        || (isPlainObjectRecord(rawValue)
+          && typeof rawValue.aliasTo === "string"
+          && demotedSpotKeys.has(rawValue.aliasTo)),
+    );
+  if (source === undefined && !hasDeletedMixedInTarget && !hasDemotedSpotInTarget) {
     return { events: [], next: target };
   }
   const key = "inkManager";
   const isAdded = target === undefined;
+  let targetHadInvalidEntries = false;
   const mergedInks: Record<string, SpotInkOverride> = {};
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
-    if (!isValidInkManagerKey(inkName)) continue;
-    if (deletedMixedKeys?.has(inkName)) continue;
+    if (!isValidInkManagerKey(inkName)) {
+      targetHadInvalidEntries = true;
+      continue;
+    }
+    if (deletedMixedKeys?.has(inkName)) {
+      targetHadInvalidEntries = true;
+      continue;
+    }
     const cleaned = sanitizeSpotInkOverride(rawValue);
-    if (cleaned !== undefined) mergedInks[inkName] = cleaned;
+    if (cleaned !== undefined) {
+      mergedInks[inkName] = cleaned;
+    } else {
+      targetHadInvalidEntries = true;
+    }
   }
   for (const [inkName, rawValue] of Object.entries(
     isPlainObjectRecord(source?.inks) ? source.inks : {},
@@ -620,6 +684,7 @@ const planInkManager = (
             && Object.prototype.hasOwnProperty.call(definedColors, aliasTo);
           const isAllowedAlias =
             !deletedMixedKeys?.has(aliasTo)
+            && !demotedSpotKeys?.has(aliasTo)
             && (
               PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
               || !isExplicitlyDefinedInColors
@@ -659,7 +724,10 @@ const planInkManager = (
   const normalizedTarget = normalizeEmptyInks(target);
   const nextValue = hasMergedFields ? merged : undefined;
   if (!hasMergedFields && Object.keys(normalizedTarget).length === 0) {
-    return { events: [{ category: "colors", kind: "unchanged", key }], next: undefined };
+    if (targetHadInvalidEntries) {
+      return { events: [{ category: "colors", kind: "updated", key }], next: undefined };
+    }
+    return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
   }
   if (areStructuredValuesEqual(normalizedTarget, merged)) {
     return { events: [{ category: "colors", kind: "unchanged", key }], next: target };
@@ -893,6 +961,7 @@ export const synchronizeBookDocument = (
       buildValidColorNames(colors),
       colors,
       colorsOutcome.deletedMixedKeys,
+      colorsOutcome.demotedSpotKeys,
     ),
   );
   if (inkManager !== undefined) working.inkManager = inkManager;
@@ -1037,6 +1106,7 @@ const planDocumentSyncEvents = (
     validColorNames,
     colorsOutcome.next,
     colorsOutcome.deletedMixedKeys,
+    colorsOutcome.demotedSpotKeys,
   ).events,
   ...planMasters(source.masters, target.masters, options).events,
   ...planNamedRegistry<TocStyleDefinition>(

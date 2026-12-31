@@ -520,9 +520,9 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
           );
         }
       } else {
-        if (SYSTEM_SWATCH_NAMES.has(name)) {
+        if (SYSTEM_SWATCH_NAMES.has(name) || normalizeSpotColorantName(name) === null) {
           throw new RangeError(
-            `Mixed-ink spot component must not reference system swatch "${name}"`,
+            `Mixed-ink spot component must be a valid non-reserved spot name, got "${name}"`,
           );
         }
         const plateKey = normalizeSpotPlateKey(name);
@@ -1277,7 +1277,223 @@ export class ColorResolver {
    */
   getPrintColorSpec(name: string, options: PrintColorSpecOptions = {}): PrintColorSpec {
     this._assertReadyName(name, "getPrintColorSpec");
-    return this._resolvePrintSpec(name, options, new Set());
+    const spec = this._resolvePrintSpec(name, options, new Set());
+    if (options.applyInkManagerOverrides === true && options.inkManager) {
+      return this._applyInkManagerOverridesToSpec(spec, options);
+    }
+    return spec;
+  }
+
+  private _applyInkManagerOverridesToSpec(
+    spec: PrintColorSpec,
+    options: PrintColorSpecOptions,
+  ): PrintColorSpec {
+    const inkManager = options.inkManager;
+    if (!inkManager || (spec.kind !== "spot" && spec.kind !== "devicen")) return spec;
+    const rawInks = isPlainObjectRecord(inkManager.inks) ? inkManager.inks : undefined;
+    const overrideByPlate = new Map<string, {
+      convertToProcess?: boolean;
+      aliasTo?: string;
+      solidity?: number;
+    }>();
+    if (rawInks) {
+      for (const [key, rawVal] of Object.entries(rawInks)) {
+        if (
+          FORBIDDEN_SWATCH_KEYS.has(key) ||
+          key === "default" ||
+          !isValidIdentifierString(key) ||
+          INVALID_SPOT_NAME_CHAR_RE.test(key) ||
+          SYSTEM_SWATCH_NAMES.has(key) ||
+          !isPlainObjectRecord(rawVal)
+        ) {
+          continue;
+        }
+        const entry: { convertToProcess?: boolean; aliasTo?: string; solidity?: number } = {};
+        if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
+        if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
+        if (typeof rawVal.solidity === "number" && Number.isFinite(rawVal.solidity)) {
+          entry.solidity = Math.max(0, Math.min(1, rawVal.solidity));
+        }
+        overrideByPlate.set(normalizeSpotPlateKey(key), entry);
+      }
+    }
+
+    const resolveSpotAction = (spotName: string): {
+      canonicalSpotName: string;
+      convertToProcess: boolean;
+      targetProcessPlate?: "Cyan" | "Magenta" | "Yellow" | "Black";
+      solidityOverride?: number;
+    } => {
+      let current = spotName;
+      let convertToProcess = inkManager.allSpotsToProcess === true;
+      let solidityOverride: number | undefined;
+      const visited = new Set<string>([normalizeSpotPlateKey(current)]);
+      for (let hop = 0; hop < 16; hop += 1) {
+        const ov = overrideByPlate.get(normalizeSpotPlateKey(current));
+        if (!ov) break;
+        if (ov.convertToProcess === true) convertToProcess = true;
+        if (ov.solidity !== undefined && solidityOverride === undefined) {
+          solidityOverride = ov.solidity;
+        }
+        const aliasTo = ov.aliasTo;
+        if (typeof aliasTo !== "string" || aliasTo === "") break;
+        if (PDF_PROCESS_COLORANT_NAMES.has(aliasTo)) {
+          return {
+            canonicalSpotName: aliasTo,
+            convertToProcess: true,
+            targetProcessPlate: aliasTo as "Cyan" | "Magenta" | "Yellow" | "Black",
+            ...(solidityOverride !== undefined ? { solidityOverride } : {}),
+          };
+        }
+        if (normalizeSpotColorantName(aliasTo) === null) break;
+        const nextPlate = normalizeSpotPlateKey(aliasTo);
+        if (visited.has(nextPlate)) break;
+        visited.add(nextPlate);
+        current = aliasTo;
+      }
+      return {
+        canonicalSpotName: current,
+        convertToProcess,
+        ...(solidityOverride !== undefined ? { solidityOverride } : {}),
+      };
+    };
+
+    const alternateToCmykBytes = (alt: SpotAlternateSpec | undefined, tintPct: number): CMYKColor => {
+      const factor = clampTintPercent(tintPct) / 100;
+      if (alt?.model === "cmyk") {
+        return {
+          c: Math.round(Math.max(0, Math.min(255, alt.cmyk.c)) * factor),
+          m: Math.round(Math.max(0, Math.min(255, alt.cmyk.m)) * factor),
+          y: Math.round(Math.max(0, Math.min(255, alt.cmyk.y)) * factor),
+          k: Math.round(Math.max(0, Math.min(255, alt.cmyk.k)) * factor),
+        };
+      }
+      let rgb = { r: 0, g: 0, b: 0 };
+      if (alt?.model === "lab") {
+        const srgb = labD50ToSrgb(alt.lab);
+        rgb = { r: srgb.r, g: srgb.g, b: srgb.b };
+      }
+      const r = rgb.r / 255;
+      const g = rgb.g / 255;
+      const b = rgb.b / 255;
+      const k = 1 - Math.max(r, g, b);
+      if (k >= 1) return { c: 0, m: 0, y: 0, k: Math.round(255 * factor) };
+      const inv = 1 - k;
+      return {
+        c: Math.round(((1 - r - k) / inv) * 255 * factor),
+        m: Math.round(((1 - g - k) / inv) * 255 * factor),
+        y: Math.round(((1 - b - k) / inv) * 255 * factor),
+        k: Math.round(k * 255 * factor),
+      };
+    };
+
+    const singlePlateCmyk = (plate: "Cyan" | "Magenta" | "Yellow" | "Black", tintPct: number): CMYKColor => {
+      const byte = Math.round((clampTintPercent(tintPct) / 100) * 255);
+      return {
+        c: plate === "Cyan" ? byte : 0,
+        m: plate === "Magenta" ? byte : 0,
+        y: plate === "Yellow" ? byte : 0,
+        k: plate === "Black" ? byte : 0,
+      };
+    };
+
+    if (spec.kind === "spot") {
+      const action = resolveSpotAction(spec.spotName);
+      if (action.targetProcessPlate !== undefined) {
+        return {
+          kind: "process",
+          cmyk: singlePlateCmyk(action.targetProcessPlate, spec.tint),
+          ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
+          ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
+        };
+      }
+      if (action.convertToProcess) {
+        return {
+          kind: "process",
+          cmyk: alternateToCmykBytes(spec.alternate, spec.tint),
+          ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
+          ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
+        };
+      }
+      const nextSolidity = action.solidityOverride ?? spec.solidity;
+      return {
+        ...spec,
+        spotName: action.canonicalSpotName,
+        ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
+      };
+    }
+
+    // spec.kind === "devicen"
+    const merged: typeof spec.colorants = [];
+    const indexByKey = new Map<string, number>();
+    const pushColorant = (entry: (typeof spec.colorants)[number]): void => {
+      const key = entry.type === "spot"
+        ? `spot:${normalizeSpotPlateKey(entry.name)}`
+        : `process:${entry.name}`;
+      const existingIdx = indexByKey.get(key);
+      if (existingIdx !== undefined) {
+        const existing = merged[existingIdx]!;
+        const prevTint = existing.tint;
+        existing.tint = combineSubtractiveTintPercent(prevTint, entry.tint);
+        if (prevTint === 0 && entry.tint > 0) {
+          if (entry.alternate !== undefined) existing.alternate = entry.alternate;
+          if (entry.solidity !== undefined) existing.solidity = entry.solidity;
+        }
+        return;
+      }
+      indexByKey.set(key, merged.length);
+      merged.push({ ...entry });
+    };
+    const pushCmykAsProcess = (cmyk: CMYKColor): void => {
+      const pairs: Array<["Cyan" | "Magenta" | "Yellow" | "Black", number]> = [
+        ["Cyan", (cmyk.c / 255) * 100],
+        ["Magenta", (cmyk.m / 255) * 100],
+        ["Yellow", (cmyk.y / 255) * 100],
+        ["Black", (cmyk.k / 255) * 100],
+      ];
+      for (const [name, pct] of pairs) {
+        if (pct > 0) pushColorant({ name, type: "process", tint: pct });
+      }
+    };
+    for (const col of spec.colorants) {
+      if (col.type === "process") {
+        pushColorant(col);
+        continue;
+      }
+      const action = resolveSpotAction(col.name);
+      if (action.targetProcessPlate !== undefined) {
+        pushColorant({ name: action.targetProcessPlate, type: "process", tint: col.tint });
+      } else if (action.convertToProcess) {
+        pushCmykAsProcess(alternateToCmykBytes(col.alternate, col.tint));
+      } else {
+        const nextSolidity = action.solidityOverride ?? col.solidity;
+        pushColorant({
+          ...col,
+          name: action.canonicalSpotName,
+          ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
+        });
+      }
+    }
+    if (!merged.some((c) => c.type === "spot")) {
+      const cmyk: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
+      for (const col of merged) {
+        const v = Math.min(255, Math.round((col.tint / 100) * 255));
+        if (col.name === "Cyan") cmyk.c = v;
+        else if (col.name === "Magenta") cmyk.m = v;
+        else if (col.name === "Yellow") cmyk.y = v;
+        else if (col.name === "Black") cmyk.k = v;
+      }
+      return {
+        kind: "process",
+        cmyk,
+        ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
+        ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
+      };
+    }
+    return {
+      ...spec,
+      colorants: merged,
+    };
   }
 
   /**
@@ -1490,7 +1706,12 @@ export class ColorResolver {
       const existingIndex = indexByKey.get(key);
       if (existingIndex !== undefined) {
         const existing = colorants[existingIndex]!;
-        existing.tint = combineSubtractiveTintPercent(existing.tint, colorant.tint);
+        const prevTint = existing.tint;
+        existing.tint = combineSubtractiveTintPercent(prevTint, colorant.tint);
+        if (prevTint === 0 && colorant.tint > 0) {
+          if (colorant.alternate !== undefined) existing.alternate = colorant.alternate;
+          if (colorant.solidity !== undefined) existing.solidity = colorant.solidity;
+        }
         return;
       }
       indexByKey.set(key, colorants.length);
@@ -1529,6 +1750,17 @@ export class ColorResolver {
     }
     if (colorants.length === 0 || colorants.length > MAX_DEVICEN_CHANNELS) {
       return { kind: "none" };
+    }
+    if (!colorants.some((c) => c.type === "spot")) {
+      const cmyk: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
+      for (const col of colorants) {
+        const v = Math.min(255, Math.round((col.tint / 100) * 255));
+        if (col.name === "Cyan") cmyk.c = v;
+        else if (col.name === "Magenta") cmyk.m = v;
+        else if (col.name === "Yellow") cmyk.y = v;
+        else if (col.name === "Black") cmyk.k = v;
+      }
+      return this._resolveProcessSpec(cmyk, 100, options, true);
     }
 
     let overprintMode: 0 | 1 | undefined;

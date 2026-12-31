@@ -476,7 +476,7 @@ export class LayoutColumnElement extends HTMLElement {
         decoEl.style.pointerEvents = 'none';
         partEl.appendChild(decoEl);
       }
-      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint)) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(rect.colorName, rect.colorOverprint, rect.color)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
@@ -489,7 +489,7 @@ export class LayoutColumnElement extends HTMLElement {
       // 색상 미지정(color === '')이면 currentColor(글자 색상)를 따른다 —
       // backgroundColor를 비워두면 부모의 color가 선에 상속된다.
       if (decoEl.style.backgroundColor !== rect.color) decoEl.style.backgroundColor = rect.color;
-      decoEl.style.display = rect.colorName === '[None]' ? 'none' : '';
+      decoEl.style.display = (rect.colorName?.trim() === SYSTEM_SWATCH_NONE || rect.color === 'transparent') ? 'none' : '';
     }
 
     for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -766,8 +766,14 @@ export class LayoutColumnElement extends HTMLElement {
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint);
-    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint);
+    const fillCss = fillPaint.name.trim() !== ''
+      ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
+      : undefined;
+    const outlineCss = outlinePaint.name.trim() !== ''
+      ? ColorRegistry.getInstance().getCSSColor(outlinePaint.name, outlinePaint.tint)
+      : undefined;
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss);
+    const outlineOverprintActive = outlineEm > 0 && isTextFillOverprintActive(outlinePaint.name, outlinePaint.overprint, outlineCss);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {

@@ -248,7 +248,15 @@ export type ColumnRuleLocalSegment = {
 };
 
 export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): TextFrameColumnRule | undefined => {
-  if (!rule || !Number.isFinite(rule.width) || rule.width <= 0 || !rule.color) return undefined;
+  if (
+    !rule ||
+    !Number.isFinite(rule.width) ||
+    rule.width <= 0 ||
+    typeof rule.color !== 'string' ||
+    rule.color.trim() === ''
+  ) {
+    return undefined;
+  }
   const insetTop = rule.insetTop !== undefined && Number.isFinite(rule.insetTop) && rule.insetTop > 0
     ? rule.insetTop
     : undefined;
@@ -258,7 +266,7 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
   const tint = normalizeOptionalTint(rule.tint);
   return {
     width: rule.width,
-    color: rule.color,
+    color: rule.color.trim(),
     ...(rule.style !== undefined && rule.style !== 'solid' ? { style: rule.style } : {}),
     ...(insetTop !== undefined ? { insetTop } : {}),
     ...(insetBottom !== undefined ? { insetBottom } : {}),

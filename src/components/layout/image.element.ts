@@ -1,7 +1,7 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveCssColorName } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
@@ -247,8 +247,17 @@ export class LayoutImageElement extends HTMLElement {
 
     this.refreshParentCornerClip();
     this.refreshParentShapeClip();
-    if (isVisibleColorOverprint(this._colorizeColor, this._colorizeOverprint)) this.setAttribute("data-overprint", "true");
+    const colorizeCss = this._colorizeColor?.trim()
+      ? resolveCssColorName(this._colorizeColor, 100)
+      : undefined;
+    if (isVisibleColorOverprint(this._colorizeColor, this._colorizeOverprint, colorizeCss)) this.setAttribute("data-overprint", "true");
     else this.removeAttribute("data-overprint");
+  }
+
+  /** 스와치 리소스 변경 시 스타일(data-overprint 포함) 및 캔버스 렌더를 함께 갱신한다. */
+  public refreshStyleResources(): void {
+    this._applyStyle();
+    void this.render();
   }
 
   /**
@@ -559,12 +568,12 @@ export class LayoutImageElement extends HTMLElement {
    * @throws 없음 — 캔버스 픽셀 API가 없는 환경에서는 무동작
    */
   private _applyColorize(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    const colorizeColor = this._colorizeColor;
-    if (!colorizeColor || colorizeColor === SYSTEM_SWATCH_NONE) return;
+    const trimmedColorize = this._colorizeColor?.trim() ?? "";
+    if (!trimmedColorize || trimmedColorize === SYSTEM_SWATCH_NONE) return;
     if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
     let hex: string;
     try {
-      hex = ColorRegistry.getInstance().getCSSColor(colorizeColor, 100);
+      hex = ColorRegistry.getInstance().getCSSColor(trimmedColorize, 100);
     } catch {
       return;
     }
@@ -939,6 +948,7 @@ export class LayoutImageElement extends HTMLElement {
   set colorizeColor(value: string | undefined) {
     if (this._colorizeColor === value) return;
     this._colorizeColor = value;
+    this._applyStyle();
     this._updateEngine();
     this.render();
   }

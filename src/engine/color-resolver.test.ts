@@ -736,11 +736,8 @@ describe("ColorResolver mixed ink spot component recursion (WU-P8-06)", () => {
     });
 
     const spec = engine.getPrintColorSpec("MixedWithTintSpot");
-    expect(spec.kind).toBe("devicen");
-    if (spec.kind === "devicen") {
-      // P1-L5 confirmed policy: Tint components are rejected; only direct spot base swatches are allowed
-      expect(spec.colorants).toEqual([{ name: "Black", type: "process", tint: 20 }]);
-    }
+    // Patch 55 (WU-P55-02 / P2A-01): process-only mixed-ink degrades to kind: "process"
+    expect(spec).toEqual({ kind: "process", cmyk: { c: 0, m: 0, y: 0, k: 51 } });
 
     const cycleSpec = engine.getPrintColorSpec("MixedWithTintChainCycle");
     expect(cycleSpec).toEqual({ kind: "none" });
@@ -833,10 +830,7 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
     expect(engine.getCSSColor("mixedFromTint")).toBe(expectedHex);
     expect(engine.get("mixedFromTint")).toEqual({ c: 51, m: 0, y: 0, k: 0 });
     const spec = engine.getPrintColorSpec("mixedFromTint");
-    expect(spec.kind).toBe("devicen");
-    if (spec.kind === "devicen") {
-      expect(spec.colorants).toEqual([{ name: "Cyan", type: "process", tint: 20 }]);
-    }
+    expect(spec).toEqual({ kind: "process", cmyk: { c: 51, m: 0, y: 0, k: 0 } });
   });
 
   it("falls back safely for cyclic tint chains in mixed-ink RGB resolution", () => {
@@ -1136,8 +1130,8 @@ describe("ColorResolver mixed-ink spot tint chain RGB (WU-P8.1-10) and spot vali
         ),
       );
       expect(engine.getPrintColorSpec(name)).toEqual({
-        kind: "devicen",
-        colorants: [{ name: "Cyan", type: "process", tint: 50 }],
+        kind: "process",
+        cmyk: { c: 128, m: 0, y: 0, k: 0 },
       });
     }
   });
@@ -1262,11 +1256,7 @@ describe("ColorResolver missing mixed-ink spot component consistency (WU-12-13)"
       rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 0, g: 255, b: 255 }, tintPct: 50 }])),
     );
     const processSpec = engine.getPrintColorSpec("MixedMissingPlusProcess");
-    expect(processSpec.kind).toBe("devicen");
-    if (processSpec.kind === "devicen") {
-      expect(processSpec.colorants).toHaveLength(1);
-      expect(processSpec.colorants[0]).toMatchObject({ name: "Cyan", type: "process", tint: 50 });
-    }
+    expect(processSpec).toEqual({ kind: "process", cmyk: { c: 128, m: 0, y: 0, k: 0 } });
     expect(engine.get("MixedMissingPlusValidSpot")).toEqual({ c: 0, m: 255, y: 0, k: 0 });
     expect(engine.getCSSColor("MixedMissingPlusValidSpot")).toBe(
       rgbToHex(blendSubtractiveInksToRgb([{ rgb: { r: 255, g: 0, b: 255 }, tintPct: 100 }])),
@@ -1331,8 +1321,8 @@ describe("ColorResolver prototype-safe process lookups (WU-13-09)", () => {
     expect(cmyk.c).toBeGreaterThan(0);
     expect(engine.getCSSColor("MixedProto")).toMatch(/^#[0-9A-F]{6}$/i);
     expect(engine.getPrintColorSpec("MixedProto")).toEqual({
-      kind: "devicen",
-      colorants: [{ name: "Cyan", type: "process", tint: 50 }],
+      kind: "process",
+      cmyk: { c: 128, m: 0, y: 0, k: 0 },
     });
     expect(engine.getPrintColorSpec("MixedOnlyProto")).toEqual({ kind: "none" });
   });

@@ -610,7 +610,7 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      if (seg.color === SYSTEM_SWATCH_NONE) continue;
+      if (seg.color.trim() === SYSTEM_SWATCH_NONE) continue;
       const widthPx = Math.ceil(seg.width * ppm);
       if (widthPx <= 0) continue;
       const resolvedSegColor = seg.color.trim() !== '' ? seg.color : SYSTEM_SWATCH_BLACK;

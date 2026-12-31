@@ -129,8 +129,8 @@ export const resolveLineStyle = (style?: FrameLineStyle): ResolvedLineStyle => (
     MAX_LINE_STROKE_WIDTH_MM,
   ),
   strokeColor:
-    typeof style?.strokeColor === "string" && style.strokeColor.length > 0
-      ? style.strokeColor
+    typeof style?.strokeColor === "string" && style.strokeColor.trim().length > 0
+      ? style.strokeColor.trim()
       : DEFAULT_LINE_STROKE_COLOR,
   ...(style?.strokeTint !== undefined
     ? { strokeTint: clampTintPercent(style.strokeTint) }

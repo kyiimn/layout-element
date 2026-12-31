@@ -41,10 +41,11 @@ export const isTextFillOverprintActive = (
  * @returns CSS hex 문자열. 빈 입력은 초기화된 환경에서 `[Black]`+`tint`, 미초기화 시 `#000000`.
  */
 export const resolveCssColorName = (name: string, tint?: number): string => {
-  const effectiveName = name === "" ? SYSTEM_SWATCH_BLACK : name;
+  const trimmed = name.trim();
+  const effectiveName = trimmed === "" ? SYSTEM_SWATCH_BLACK : trimmed;
   try {
     return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
-    return name === "" ? "#000000" : name;
+    return trimmed === "" ? "#000000" : trimmed;
   }
 };
