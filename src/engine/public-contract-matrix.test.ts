@@ -4933,9 +4933,10 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
 
       // Duplicate process component -> _hasValidMixedInkStructure returns false,
-      // matching duplicate spot component semantics (_resolvesToNone -> transparent / kind: "none" / isSpot: false)
+      // matching duplicate spot component semantics (_resolvesToNone -> transparent / kind: "none" / zero CMYK / isSpot: false)
       expect(resolver.isSpot("DupProcMix")).toBe(false);
       expect(resolver.getCSSColor("DupProcMix")).toBe("transparent");
+      expect(resolver.get("DupProcMix")).toEqual({ c: 0, m: 0, y: 0, k: 0 });
       const dupSpec = resolver.getPrintColorSpec("DupProcMix");
       expect(dupSpec.kind).toBe("none");
 
