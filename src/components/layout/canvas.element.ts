@@ -793,6 +793,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
+    if (!(cmd.weightMm > 0)) return;
     const trimmed = cmd.colorName.trim();
     if (trimmed === SYSTEM_SWATCH_NONE) return;
     const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed, cmd.tint);

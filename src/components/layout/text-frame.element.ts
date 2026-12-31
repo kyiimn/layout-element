@@ -16,7 +16,7 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveOptionalCssColor } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -429,7 +429,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         this._shadowRoot.appendChild(document.createElement('slot'));
       }
     }
-    const hostColorCss = resolveOptionalCssColor(color, colorTint);
+    const hostColorCss = resolveTextFillCssColor(color, colorTint);
     // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
     // 전용 — 히트는 shadow root의 레이어가 단일 소유한다 (레이어는 상시 활성).
     const sheet = styleEl?.sheet;
@@ -499,12 +499,10 @@ export class LayoutTextFrameElement extends HTMLElement {
       let resolvedOverprint = seg.overprint;
       if (trimmedSegColor !== '') {
         resolvedRuleColor = trimmedSegColor;
-      } else if (effColor !== '') {
-        resolvedRuleColor = effColor;
+      } else {
+        resolvedRuleColor = effColor !== '' ? effColor : SYSTEM_SWATCH_BLACK;
         resolvedTint = seg.tint ?? effText?.colorTint;
         resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
-      } else {
-        resolvedRuleColor = SYSTEM_SWATCH_BLACK;
       }
       if (resolvedRuleColor === SYSTEM_SWATCH_NONE) continue;
       const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);

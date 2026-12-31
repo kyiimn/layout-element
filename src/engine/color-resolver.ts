@@ -1221,7 +1221,14 @@ export class ColorResolver {
       const addedTint = compTint * resolved.tintFactor;
       const idx = indexByKey.get(key);
       if (idx !== undefined) {
-        ordered[idx]!.tint = combineSubtractiveTintPercent(ordered[idx]!.tint, addedTint);
+        const existing = ordered[idx]!;
+        const prevTint = clampTintPercent(existing.tint);
+        const incomingTint = clampTintPercent(addedTint);
+        existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
+        if (existing.type === "spot" && prevTint === 0 && incomingTint > 0) {
+          existing.base = resolved.base;
+          existing.baseName = resolved.baseName;
+        }
       } else {
         indexByKey.set(key, ordered.length);
         ordered.push({
@@ -1510,33 +1517,30 @@ export class ColorResolver {
       };
     };
 
-    const singlePlateCmyk = (plate: "Cyan" | "Magenta" | "Yellow" | "Black", tintPct: number): CMYKColor => {
-      const byte = Math.round((clampTintPercent(tintPct) / 100) * 255);
-      return {
-        c: plate === "Cyan" ? byte : 0,
-        m: plate === "Magenta" ? byte : 0,
-        y: plate === "Yellow" ? byte : 0,
-        k: plate === "Black" ? byte : 0,
-      };
-    };
+    const fullPlateCmyk = (plate: "Cyan" | "Magenta" | "Yellow" | "Black"): CMYKColor => ({
+      c: plate === "Cyan" ? 255 : 0,
+      m: plate === "Magenta" ? 255 : 0,
+      y: plate === "Yellow" ? 255 : 0,
+      k: plate === "Black" ? 255 : 0,
+    });
 
     if (spec.kind === "spot") {
       const action = resolveSpotAction(spec.spotName);
       if (action.targetProcessPlate !== undefined) {
-        const cmyk = singlePlateCmyk(action.targetProcessPlate, spec.tint);
-        if (
-          action.targetProcessPlate === "Black" &&
-          spec.overprint === undefined &&
-          options.overprint === undefined
-        ) {
-          return this._resolveProcessSpec(cmyk, 100, options);
-        }
-        return {
-          kind: "process",
-          cmyk,
-          ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
-          ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
-        };
+        const effectiveTint = clampTintPercent(spec.tint);
+        const plateCmyk = fullPlateCmyk(action.targetProcessPlate);
+        // 명시적 overprint가 없으면 _resolveProcessSpec SSOT에 위임하여
+        // exact 100% Black만 자동 오버프린트하고 소수 정밀도(scaleCmyk)를 보존한다.
+        const effectiveOptions: PrintColorSpecOptions =
+          options.overprint !== undefined || spec.overprint === undefined
+            ? options
+            : { ...options, overprint: spec.overprint };
+        return this._resolveProcessSpec(
+          plateCmyk,
+          effectiveTint,
+          effectiveOptions,
+          action.targetProcessPlate !== "Black",
+        );
       }
       if (action.convertToProcess) {
         return {
@@ -1610,17 +1614,27 @@ export class ColorResolver {
           if (k > 0) addProc(3, k);
         }
       }
-      return {
-        kind: "process",
-        cmyk: {
-          c: Math.min(255, Math.round((proc[0] / 100) * 255)),
-          m: Math.min(255, Math.round((proc[1] / 100) * 255)),
-          y: Math.min(255, Math.round((proc[2] / 100) * 255)),
-          k: Math.min(255, Math.round((proc[3] / 100) * 255)),
-        },
-        ...(spec.overprint !== undefined ? { overprint: spec.overprint } : {}),
-        ...(spec.overprintMode !== undefined ? { overprintMode: spec.overprintMode } : {}),
+      const isExactBlack100 =
+        Math.abs(proc[0]) < 1e-6 &&
+        Math.abs(proc[1]) < 1e-6 &&
+        Math.abs(proc[2]) < 1e-6 &&
+        Math.abs(proc[3] - 100) < 1e-6;
+      const foldedCmyk: CMYKColor = {
+        c: Math.min(255, Math.round((proc[0] / 100) * 255)),
+        m: Math.min(255, Math.round((proc[1] / 100) * 255)),
+        y: Math.min(255, Math.round((proc[2] / 100) * 255)),
+        k: Math.min(255, Math.round((proc[3] / 100) * 255)),
       };
+      const effectiveOptions: PrintColorSpecOptions =
+        options.overprint !== undefined || spec.overprint === undefined
+          ? options
+          : { ...options, overprint: spec.overprint };
+      return this._resolveProcessSpec(
+        foldedCmyk,
+        100,
+        effectiveOptions,
+        !isExactBlack100,
+      );
     };
 
     if (!merged.some((c) => c.type === "spot") || merged.length > MAX_DEVICEN_CHANNELS) {
@@ -1720,9 +1734,10 @@ export class ColorResolver {
     }
 
     if (swatch.colorType === "spot") {
-      const normalizedSpotName = normalizeSpotColorantName(
-        resolveEffectiveSpotName(swatch.spotName, name),
-      );
+      // isSpot() 계약과 4-API 패리티: 앞뒤 공백이 있는 비정규화 키는 별색 판정을 차단한다.
+      const normalizedSpotName = name === name.trim()
+        ? normalizeSpotColorantName(resolveEffectiveSpotName(swatch.spotName, name))
+        : null;
       if (normalizedSpotName === null) {
         return this._resolveProcessSpec(safeCmyk, effectiveTint, options, true);
       }
@@ -2072,9 +2087,10 @@ export class ColorResolver {
       const resolved = this._resolveEntry(name);
       return resolved !== undefined ? this._snapshotNormalizedSwatch(resolved) : undefined;
     }
-    return Object.prototype.hasOwnProperty.call(this._colorSet, name)
-      ? this._colorSet[name]
-      : undefined;
+    if (!Object.prototype.hasOwnProperty.call(this._colorSet, name)) {
+      return undefined;
+    }
+    return cloneSwatchSnapshot(this._colorSet[name]) as ColorSwatchEntry | undefined;
   }
 
   /**

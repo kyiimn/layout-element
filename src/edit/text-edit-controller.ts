@@ -1,5 +1,6 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { isTextFillOverprintActive, resolveOptionalCssColor } from "../utils/css-color";
+import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
+import { SYSTEM_SWATCH_NONE } from "@/types";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -3391,8 +3392,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fillCss = fillPaint.name.trim() !== '' && fillPaint.name.trim() !== '[None]'
-      ? resolveOptionalCssColor(fillPaint.name, fillPaint.tint)
+    const fillCss = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE
+      ? resolveTextFillCssColor(fillPaint.name, fillPaint.tint)
       : undefined;
     const outlineCss = outlineEm > 0 && outlinePaint.name.trim() !== '' && outlinePaint.name.trim() !== '[None]'
       ? resolveOptionalCssColor(outlinePaint.name, outlinePaint.tint)
@@ -3487,6 +3488,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
+    const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const ulPaint = resolveTextDecorationPaint(inlineStyle, declared, inherit, "underline");
     const blPaint = resolveTextDecorationPaint(inlineStyle, declared, inherit, "breakline");
     const kinds: Array<{
@@ -3528,6 +3530,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const trimmedColorName = typeof colorName === 'string' ? colorName.trim() : '';
       const resolvedCss = resolveOptionalCssColor(trimmedColorName, colorTint);
       const cssColor = trimmedColorName === '' ? 'currentColor' : (resolvedCss ?? '');
+      const effectiveOverprintColorName =
+        trimmedColorName !== '' ? trimmedColorName : fillPaint.name;
+      const effectiveOverprintCss =
+        trimmedColorName !== ''
+          ? resolvedCss
+          : resolveTextFillCssColor(effectiveOverprintColorName, fillPaint.tint);
+      const isHiddenDeco =
+        trimmedColorName === SYSTEM_SWATCH_NONE || resolvedCss === 'transparent';
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');
@@ -3540,8 +3550,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (isTextFillOverprintActive(colorName, colorOverprint, resolvedCss)) decoEl.setAttribute('data-overprint', 'true');
-      else decoEl.removeAttribute('data-overprint');
+      if (!isHiddenDeco && isTextFillOverprintActive(effectiveOverprintColorName, colorOverprint, effectiveOverprintCss)) {
+        decoEl.setAttribute('data-overprint', 'true');
+      } else {
+        decoEl.removeAttribute('data-overprint');
+      }
+      const needDisplay = isHiddenDeco ? 'none' : '';
+      if (decoEl.style.display !== needDisplay) decoEl.style.display = needDisplay;
       if (decoEl.style.top !== needTop) decoEl.style.top = needTop;
       if (decoEl.style.height !== needHeight) decoEl.style.height = needHeight;
       if (decoEl.style.backgroundColor !== cssColor) decoEl.style.backgroundColor = cssColor;

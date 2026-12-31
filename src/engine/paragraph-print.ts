@@ -529,7 +529,7 @@ export function buildFootnotePrintParts(args: {
   const defaultFnStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? fallbackInheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
 
   for (const gArea of glyphAreas) {
-    if (gArea.rule !== null) {
+    if (gArea.rule !== null && gArea.rule.weightMm > 0) {
       const ruleX = absLeftMm + gArea.rule.xMm;
       const ruleW = gArea.rule.widthMm;
       const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, absTransform);

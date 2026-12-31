@@ -1470,7 +1470,7 @@ const collectFootnoteGlyphAreasCore = (
     if (!fnArea || fnArea.blocks.length === 0) {
       continue;
     }
-    const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled
+    const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled && fnArea.rule.weightMm > 0
       ? {
           xMm: colLeftMm + (fnArea.rule.leftIndentMm ?? 0),
           yMm: fnArea.ruleY,

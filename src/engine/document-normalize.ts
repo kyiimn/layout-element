@@ -49,9 +49,12 @@ import {
   isPlainObjectRecord,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
+  normalizeSpotColorantName,
   normalizeSpotPlateKey,
+  resolveEffectiveSpotName,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
+import { visitDocumentColorSlots } from "./color-references";
 import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
@@ -159,30 +162,31 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
 }
 
 /**
- * CMYK 색상 스냅샷 입력을 정규화한다 (omit-when-empty).
- *
- * `undefined`/빈 객체는 `undefined`를 반환해 직렬화 시 키를 방출하지 않게
- * 한다. 비어 있지 않은 객체는 그대로 통과한다 (형식 변환 없음).
- *
- * @param raw - 정규화 전 색상셋 입력
- * @returns 비어 있지 않은 색상셋, 입력이 비어 있으면 undefined
- * @throws 없음 — 순수 패스스루/소거
+ * NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
  */
-const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
-  if (!isPlainObjectRecord(raw)) return undefined;
-  const entries = Object.entries(raw);
-  if (entries.length === 0) return undefined;
-  // NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
-  const orderedEntries = entries
+const orderEntriesNfcFirst = <T>(
+  entries: readonly [string, T][],
+): Array<{ name: string; entry: T }> =>
+  entries
     .map(([name, entry], index) => ({
       name,
       entry,
       index,
       isNfc: name === name.normalize("NFC"),
     }))
-    .sort((a, b) => (a.isNfc === b.isNfc ? a.index - b.index : a.isNfc ? -1 : 1));
+    .sort((a, b) => (a.isNfc === b.isNfc ? a.index - b.index : a.isNfc ? -1 : 1))
+    .map(({ name, entry }) => ({ name, entry }));
+
+const normalizeColorSetWithRemap = (
+  raw: unknown,
+): { colors: CMYKColorSet | undefined; dedupedSpotRemap: Map<string, string> } => {
+  const dedupedSpotRemap = new Map<string, string>();
+  if (!isPlainObjectRecord(raw)) return { colors: undefined, dedupedSpotRemap };
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return { colors: undefined, dedupedSpotRemap };
+  const orderedEntries = orderEntriesNfcFirst(entries);
   const result: CMYKColorSet = {};
-  const seenSpotKeyPlates = new Set<string>();
+  const seenSpotKeyPlates = new Map<string, string>();
   for (const { name, entry } of orderedEntries) {
     if (FORBIDDEN_INK_KEYS.has(name) || name === "default") continue;
     if (!isValidIdentifierString(name)) continue;
@@ -197,9 +201,17 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
         sanitized.colorType === "spot" &&
         sanitized.systemRole === undefined
       ) {
+        const effectiveSpotName = resolveEffectiveSpotName(sanitized.spotName, name);
+        if (normalizeSpotColorantName(effectiveSpotName) === null) {
+          continue;
+        }
         const plateKey = normalizeSpotPlateKey(name);
-        if (seenSpotKeyPlates.has(plateKey)) continue;
-        seenSpotKeyPlates.add(plateKey);
+        const existingCanonical = seenSpotKeyPlates.get(plateKey);
+        if (existingCanonical !== undefined) {
+          dedupedSpotRemap.set(name, existingCanonical);
+          continue;
+        }
+        seenSpotKeyPlates.set(plateKey, name);
       }
       result[name] = sanitized;
     } catch {
@@ -207,8 +219,11 @@ const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
       continue;
     }
   }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
+  return {
+    colors: Object.keys(result).length > 0 ? result : undefined,
+    dedupedSpotRemap,
+  };
+};
 
 /**
  * bleed 4면 입력을 정규화한다 (omit-when-zero + 음수/비숫자 → 소거).
@@ -1302,7 +1317,8 @@ const normalizeInkManager = (
   const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
   if (isPlainObjectRecord(candidate.inks)) {
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
-    for (const [key, rawValue] of Object.entries(candidate.inks)) {
+    const seenInkPlates = new Set<string>();
+    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(Object.entries(candidate.inks))) {
       if (!isValidInkManagerKey(key)) continue;
       const sanitized = sanitizeSpotInkOverride(rawValue);
       if (sanitized === undefined) continue;
@@ -1328,7 +1344,12 @@ const normalizeInkManager = (
         ...rest,
         ...(aliasTo !== undefined && { aliasTo }),
       };
-      if (Object.keys(override).length > 0) inks[key] = override;
+      if (Object.keys(override).length > 0) {
+        const plateKey = normalizeSpotPlateKey(key);
+        if (seenInkPlates.has(plateKey)) continue;
+        seenInkPlates.add(plateKey);
+        inks[key] = override;
+      }
     }
     breakInkAliasCycles(inks);
     for (const [inkKey, override] of Object.entries(inks)) {
@@ -1412,20 +1433,53 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const rawColorsRecord = isPlainObjectRecord(raw.colors) ? raw.colors : undefined;
-  const normalizedColors = normalizeColorSet(raw.colors);
+  const { colors: normalizedColors, dedupedSpotRemap } = normalizeColorSetWithRemap(raw.colors);
   const droppedColorKeys = new Set<string>();
   if (rawColorsRecord !== undefined) {
     for (const key of Object.keys(rawColorsRecord)) {
       if (
-        normalizedColors === undefined ||
-        !Object.prototype.hasOwnProperty.call(normalizedColors, key)
+        !dedupedSpotRemap.has(key) &&
+        (normalizedColors === undefined ||
+          !Object.prototype.hasOwnProperty.call(normalizedColors, key))
       ) {
         droppedColorKeys.add(key);
       }
     }
   }
-  const normalizedMixedInkGroups = normalizeMixedInkGroups(raw.mixedInkGroups, normalizedColors ?? {});
-  const normalizedInkManager = normalizeInkManager(raw.inkManager, normalizedColors, droppedColorKeys);
+  const remapName = (name: string): string => dedupedSpotRemap.get(name) ?? name;
+  let mixedInkGroupsInput: unknown = raw.mixedInkGroups;
+  let inkManagerInput: unknown = raw.inkManager;
+  if (dedupedSpotRemap.size > 0) {
+    if (Array.isArray(raw.mixedInkGroups)) {
+      mixedInkGroupsInput = raw.mixedInkGroups.map((group) => {
+        if (!isPlainObjectRecord(group) || !Array.isArray(group.inks)) return group;
+        return {
+          ...group,
+          inks: group.inks.map((ink) =>
+            isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string"
+              ? { ...ink, name: remapName(ink.name) }
+              : ink,
+          ),
+        };
+      });
+    }
+    if (isPlainObjectRecord(raw.inkManager) && isPlainObjectRecord(raw.inkManager.inks)) {
+      const remappedInks: Record<string, unknown> = {};
+      for (const [inkKey, inkVal] of Object.entries(raw.inkManager.inks)) {
+        const mappedKey = remapName(inkKey);
+        const mappedVal =
+          isPlainObjectRecord(inkVal) && typeof inkVal.aliasTo === "string"
+            ? { ...inkVal, aliasTo: remapName(inkVal.aliasTo) }
+            : inkVal;
+        if (mappedKey === inkKey || !Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
+          remappedInks[mappedKey] = mappedVal;
+        }
+      }
+      inkManagerInput = { ...raw.inkManager, inks: remappedInks };
+    }
+  }
+  const normalizedMixedInkGroups = normalizeMixedInkGroups(mixedInkGroupsInput, normalizedColors ?? {});
+  const normalizedInkManager = normalizeInkManager(inkManagerInput, normalizedColors, droppedColorKeys);
   const normalizedLists = normalizeListDefinitions(raw.lists);
   if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
     base.styleName = base.styleName.trim();
@@ -1442,6 +1496,10 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   else delete base.inkManager;
   if (normalizedLists !== undefined) base.lists = normalizedLists;
   else delete base.lists;
+  if (dedupedSpotRemap.size > 0) {
+    // 중복 제거된 별색 키의 문서 내 모든 참조 슬롯(Tint parentName, MixedInk components, 스타일/프레임/표 등)을 리매핑
+    visitDocumentColorSlots(base, remapName);
+  }
 
   for (const listKey of ["textAnchors", "crossReferenceFormats", "crossReferences", "tocStyles", "tocInstances", "indexTopics", "indexMarkers", "footnotes", "endnotes"] as const) {
     const list = base[listKey];

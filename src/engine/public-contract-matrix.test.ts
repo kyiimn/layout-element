@@ -1802,7 +1802,8 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       });
       expect(plateSpec.kind).toBe("process");
       if (plateSpec.kind === "process") {
-        expect(plateSpec.cmyk.c).toBe(128);
+        // WU-P57-01 (P1A-01): _resolveProcessSpec delegates to scaleCmyk, preserving fractional precision
+        expect(plateSpec.cmyk.c).toBeCloseTo(127.5, 6);
         expect(plateSpec.cmyk.k).toBe(0);
       }
 
@@ -2543,6 +2544,325 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         } | null;
       };
       expect(internal._prefixCache).toBeNull();
+    });
+  });
+
+  describe("Patch 57 — Public Contract Matrix (P57-M-A..G, P57-M-J)", () => {
+    it("P57-M-A (P1A-01): spot -> Black alias triggers auto-overprint only at exact 100% and preserves fractional k", () => {
+      const resolver = new ColorResolver();
+      resolver.init({ ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") });
+      const inkManager = { inks: { SpotA: { aliasTo: "Black" } } };
+
+      const near100 = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 99.85,
+        inkManager,
+      });
+      expect(near100.kind).toBe("process");
+      if (near100.kind === "process") {
+        expect(near100.cmyk.k).toBeCloseTo((99.85 / 100) * 255, 6);
+        expect(near100.overprint).toBeUndefined();
+      }
+
+      const exact100 = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 100,
+        inkManager,
+      });
+      expect(exact100).toMatchObject({ kind: "process", overprint: true, overprintMode: 1 });
+
+      const explicitKo = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 100,
+        overprint: false,
+        inkManager,
+      });
+      expect(explicitKo).toMatchObject({ kind: "process", overprint: false });
+      expect("overprintMode" in explicitKo ? explicitKo.overprintMode : undefined).toBeUndefined();
+    });
+
+    it("P57-M-B (P2A-07): mixed-ink folded to 100% Black triggers auto-overprint; 99.9% does not", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        MixA: { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 100 }] },
+      });
+      const inkManager = { inks: { SpotA: { aliasTo: "Black" } } };
+
+      const exact100 = resolver.getPrintColorSpec("MixA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 100,
+        inkManager,
+      });
+      expect(exact100).toMatchObject({ kind: "process", overprint: true, overprintMode: 1 });
+
+      const near100 = resolver.getPrintColorSpec("MixA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 99.9,
+        inkManager,
+      });
+      expect(near100.kind).toBe("process");
+      if (near100.kind === "process") {
+        expect(near100.overprint).toBeUndefined();
+      }
+
+      const explicitKo = resolver.getPrintColorSpec("MixA", {
+        applyInkManagerOverrides: true,
+        isTextOrLine: true,
+        tint: 100,
+        overprint: false,
+        inkManager,
+      });
+      expect(explicitKo).toMatchObject({ kind: "process", overprint: false });
+    });
+
+    it("P57-M-C (P1A-02): mixed-ink duplicate spotName replaces 0% leading base with positive-tint base", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        KeyRed: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 255, k: 0 },
+          spotName: "SharedSpot",
+        },
+        KeyBlue: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+          spotName: "SharedSpot",
+        },
+        MixZeroFirst: {
+          kind: "mixed-ink",
+          components: [
+            { name: "KeyRed", type: "spot", tint: 0 },
+            { name: "KeyBlue", type: "spot", tint: 50 },
+          ],
+        },
+      });
+      const printSpec = resolver.getPrintColorSpec("MixZeroFirst");
+      expect(printSpec.kind).toBe("devicen");
+      const cssBlue = resolver.getCSSColor("KeyBlue", 50);
+      expect(resolver.getCSSColor("MixZeroFirst")).toBe(cssBlue);
+      expect(resolver.get("MixZeroFirst").c).toBeGreaterThan(0);
+      expect(resolver.get("MixZeroFirst").m).toBe(0);
+    });
+
+    it("P57-M-D (P1A-03, P2A-08): rawEntry clones non-system swatches and padded keys fail spot matching", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        "  SpotA  ": makeSpot("SpotA"),
+      });
+      const raw = resolver.rawEntry("SpotA");
+      expect(raw).toBeDefined();
+      if (raw && "cmyk" in raw && raw.cmyk) {
+        raw.cmyk.c = 999;
+      }
+      const rawAgain = resolver.rawEntry("SpotA");
+      if (rawAgain && "cmyk" in rawAgain && rawAgain.cmyk) {
+        expect(rawAgain.cmyk.c).toBe(0);
+      }
+      expect(resolver.isSpot("  SpotA  ")).toBe(false);
+      expect(resolver.getPrintColorSpec("  SpotA  ").kind).toBe("process");
+    });
+
+    it("P57-M-E (P1B-02, P2A-03, P2A-04): book-sync handles 17ch demotion, NFC case collision, NFD value update, and newly added process aliasTo", () => {
+      // 1) 14-channel mixed-ink + 1 spot demoted to 4ch CMYK -> 17ch deleted
+      const extraSpots: CMYKColorSet = {};
+      const comps: Array<{ name: string; type: "spot"; tint: number }> = [];
+      for (let i = 1; i <= 14; i += 1) {
+        const key = `S${i}`;
+        extraSpots[key] = makeSpot(key);
+        comps.push({ name: key, type: "spot", tint: 10 });
+      }
+      const srcDemote = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          ...extraSpots,
+          S1: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 100, m: 100, y: 100, k: 100 } },
+        },
+      });
+      const tgtDemote = makeMinimalDoc({
+        id: "tgt",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          ...extraSpots,
+          Mix14: { kind: "mixed-ink", components: comps },
+        },
+      });
+      const { document: syncedDemote } = synchronizeBookDocument(srcDemote, tgtDemote, { colors: true });
+      expect(syncedDemote.colors?.Mix14).toBeUndefined();
+
+      // 2) Both NFC case-only collision -> source wins + remap + 0 drift
+      const srcCase = makeMinimalDoc({
+        id: "src",
+        colors: { ...createDefaultSystemSwatches(), "PANTONE 485 C": makeSpot("PANTONE 485 C") },
+      });
+      const tgtCase = makeMinimalDoc({
+        id: "tgt",
+        colors: { ...createDefaultSystemSwatches(), "pantone 485 c": makeSpot("pantone 485 c") },
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "pantone 485 c" },
+      });
+      const { document: syncedCase } = synchronizeBookDocument(srcCase, tgtCase, { colors: true });
+      expect(syncedCase.colors?.["PANTONE 485 C"]).toBeDefined();
+      expect(syncedCase.colors?.["pantone 485 c"]).toBeUndefined();
+      expect(syncedCase.textStyle?.color).toBe("PANTONE 485 C");
+      const caseDrift = detectBookSyncDrift(
+        { id: "b", name: "b", styleSourceDocumentId: "src", documents: [{ id: "src", name: "s", path: "s" }, { id: "tgt", name: "t", path: "t" }] } as never,
+        new Map([["src", srcCase], ["tgt", syncedCase]]),
+        { colors: true },
+      );
+      expect(caseDrift.driftedDocumentIds).toEqual([]);
+
+      // 3) NFD source + NFC target value change -> keeps NFC key, updates value, 0 drift
+      const nfcName = "Caf\u00e9";
+      const nfdName = "Cafe\u0301";
+      const srcNfd = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfdName]: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 10, m: 20, y: 30, k: 0 }, spotName: nfdName },
+        },
+      });
+      const tgtNfc = makeMinimalDoc({
+        id: "tgt",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          [nfcName]: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 99, m: 0, y: 0, k: 0 }, spotName: nfcName },
+        },
+      });
+      const { document: syncedNfc } = synchronizeBookDocument(srcNfd, tgtNfc, { colors: true });
+      expect(syncedNfc.colors?.[nfcName]).toMatchObject({ cmyk: { c: 10, m: 20, y: 30, k: 0 } });
+      expect(syncedNfc.colors?.[nfdName]).toBeUndefined();
+
+      // 4) source.inkManager undefined + newly added process swatch conflicting with target aliasTo
+      const srcProc = makeMinimalDoc({
+        id: "src",
+        colors: {
+          ...createDefaultSystemSwatches(),
+          BrandProc: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 100, m: 0, y: 0, k: 0 } },
+        },
+      });
+      const tgtAlias = makeMinimalDoc({
+        id: "tgt",
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") },
+        inkManager: { inks: { SpotA: { aliasTo: "BrandProc" } } },
+      });
+      const { document: syncedAlias } = synchronizeBookDocument(srcProc, tgtAlias, { colors: true });
+      expect(syncedAlias.inkManager).toBeUndefined();
+      const aliasDrift = detectBookSyncDrift(
+        { id: "b", name: "b", styleSourceDocumentId: "src", documents: [{ id: "src", name: "s", path: "s" }, { id: "tgt", name: "t", path: "t" }] } as never,
+        new Map([["src", srcProc], ["tgt", syncedAlias]]),
+        { colors: true },
+      );
+      expect(aliasDrift.driftedDocumentIds).toEqual([]);
+    });
+
+    it("P57-M-F (P1B-01): mergeColorsInDocumentData only preserves linkedExternal spotName when valid", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          "Brand/Red": {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 255, k: 0 },
+            linkedExternal: true,
+          },
+          "PANTONE 185 C": {
+            kind: "base",
+            colorType: "spot",
+            colorModel: "cmyk",
+            cmyk: { c: 0, m: 255, y: 255, k: 0 },
+            linkedExternal: true,
+          },
+        },
+      });
+      const mergedInvalid = mergeColorsInDocumentData(doc, ["Brand/Red"], "MergedBad");
+      const entryBad = mergedInvalid.colors?.MergedBad;
+      expect(entryBad && "spotName" in entryBad ? entryBad.spotName : undefined).toBeUndefined();
+
+      const mergedValid = mergeColorsInDocumentData(doc, ["PANTONE 185 C"], "MergedGood");
+      const entryGood = mergedValid.colors?.MergedGood;
+      expect(entryGood && "spotName" in entryGood ? entryGood.spotName : undefined).toBe("PANTONE 185 C");
+    });
+
+    it("P57-M-G (P2A-02, P2A-05, P2A-06): normalizeDocumentData drops invalid omitted-spotName keys, dedupes inkManager NFC-first, and remaps deduped spot refs", () => {
+      const nfcKey = "Caf\u00e9";
+      const nfdKey = "Cafe\u0301";
+      const doc = makeMinimalDoc({
+        colors: {
+          ...createDefaultSystemSwatches(),
+          All: makeSpot(),
+          Cyan: makeSpot(),
+          "Spot/Slash": makeSpot(),
+          "Spot#Hash": makeSpot(),
+          "Brand/Red": makeSpot("PANTONE 485 C"),
+          SpotA: makeSpot("SpotA"),
+          spota: makeSpot("spota"),
+          TintOfLower: { kind: "tint", parentName: "spota", tint: 40 },
+        },
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10, color: "spota" },
+        inkManager: {
+          inks: {
+            [nfdKey]: { solidity: 0.4 },
+            [nfcKey]: { solidity: 0.8 },
+          },
+        },
+      });
+      const norm = normalizeDocumentData(doc);
+      expect(norm.colors?.All).toBeUndefined();
+      expect(norm.colors?.Cyan).toBeUndefined();
+      expect(norm.colors?.["Spot/Slash"]).toBeUndefined();
+      expect(norm.colors?.["Spot#Hash"]).toBeUndefined();
+      expect(norm.colors?.["Brand/Red"]).toBeDefined();
+      expect(norm.colors?.SpotA).toBeDefined();
+      expect(norm.colors?.spota).toBeUndefined();
+      expect(norm.colors?.TintOfLower).toMatchObject({ parentName: "SpotA", tint: 40 });
+      expect(norm.textStyle?.color).toBe("SpotA");
+      expect(Object.keys(norm.inkManager?.inks ?? {})).toEqual([nfcKey]);
+      expect(norm.inkManager?.inks?.[nfcKey]).toEqual({ solidity: 0.8 });
+
+      // Legacy CMYK byte-identity check
+      const legacy = {
+        id: "leg",
+        name: "leg",
+        pageWidth: 210,
+        pageHeight: 297,
+        textStyle: { fontFamily: "Noto Sans KR", fontSize: 10 },
+        pages: [],
+        colors: { BodyRed: { c: 0, m: 255, y: 255, k: 0 } },
+        pageStart: "right",
+        spreadPages: 1,
+      } as unknown as DocumentData;
+      const before = JSON.stringify(legacy);
+      const after = JSON.stringify(normalizeDocumentData(legacy));
+      expect(after).toBe(before);
+    });
+
+    it("P57-M-J (P2B-04): TextFrameEngine.getEffectiveStyleAt restores DEFAULT_TEXT_STYLE.colorTint=100 after inline color override", () => {
+      const tf = TextFrameEngine.create({
+        id: "tf-p57j",
+        type: "text-frame",
+        content: ["a", { content: "b", textStyle: { color: "SpotB" } }],
+        column: [40],
+        gap: [],
+        textStyle: { fontSize: 4, color: "", colorTint: 100 },
+        paragraphStyle: {},
+      } as never);
+      expect(tf.getEffectiveStyleAt(1).colorTint).toBe(100);
+      expect(tf.getCommonStyleInRange(0, 2).colorTint).toBe(100);
     });
   });
 });

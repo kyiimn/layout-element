@@ -2,7 +2,28 @@ import { ColorRegistry } from "@/resource";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, SYSTEM_SWATCH_PAPER } from "@/types";
 
 /**
- * 색상 이름이 명시적으로 존재하고 `[None]`/`[Paper]`가 아닐 때만 overprint 활성 여부를 반환한다.
+ * `[None]`/`[Paper]` 리터럴 및 `ColorRegistry`상 `none`/`paper`로 해석되는 스와치
+ * (`Tint([Paper])`, 커스텀 `systemRole: 'paper' | 'none'`, `BrokenMixed` 등)는
+ * 인쇄 스펙(`getPrintColorSpec`)에서 오버프린트가 제거되므로 DOM `data-overprint`도 차단한다.
+ */
+const isNonOverprintableSwatch = (trimmedName: string): boolean => {
+  if (trimmedName === SYSTEM_SWATCH_NONE || trimmedName === SYSTEM_SWATCH_PAPER) {
+    return true;
+  }
+  if (trimmedName === "" || trimmedName === "default") {
+    return false;
+  }
+  try {
+    const spec = ColorRegistry.getInstance().getPrintColorSpec(trimmedName);
+    return spec.kind === "none" || spec.kind === "paper";
+  } catch {
+    // ColorRegistry 미초기화 환경에서는 리터럴/CSS transparent 가드로 안전 폴백
+    return false;
+  }
+};
+
+/**
+ * 색상 이름이 명시적으로 존재하고 `[None]`/`[Paper]`(및 그 파생 스와치)가 아닐 때만 overprint 활성 여부를 반환한다.
  */
 export const isVisibleColorOverprint = (
   colorName: string | undefined,
@@ -11,8 +32,8 @@ export const isVisibleColorOverprint = (
 ): boolean => {
   if (overprint !== true || typeof colorName !== "string") return false;
   const trimmed = colorName.trim();
-  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === SYSTEM_SWATCH_PAPER) return false;
-  if (resolvedCssColor === "transparent") return false;
+  if (trimmed === "" || resolvedCssColor === "transparent") return false;
+  if (isNonOverprintableSwatch(trimmed)) return false;
   return true;
 };
 
@@ -25,8 +46,9 @@ export const isTextFillOverprintActive = (
   resolvedCssColor?: string,
 ): boolean => {
   if (overprint !== true || resolvedCssColor === "transparent") return false;
-  const trimmed = colorName?.trim();
-  return trimmed !== SYSTEM_SWATCH_NONE && trimmed !== SYSTEM_SWATCH_PAPER;
+  const trimmed = colorName?.trim() ?? "";
+  if (trimmed !== "" && isNonOverprintableSwatch(trimmed)) return false;
+  return true;
 };
 
 /**
@@ -67,4 +89,24 @@ export const resolveOptionalCssColor = (
   } catch {
     return undefined;
   }
+};
+
+/**
+ * 텍스트 채움(빈 이름 = 암묵 `[Black]`)의 CSS 색상을 해석한다.
+ * - 명시적 색상명이 있으면 `resolveOptionalCssColor(name, tint)` 사용.
+ * - 색상명이 비어 있고 `tint`가 100이 아닌 유한 수이면 `[Black]` + `tint`로 해석(Print/Canvas 3-Way 패리티).
+ * - 색상명이 비어 있고 `tint`가 미지정 또는 100이면 `undefined`를 반환해 부모 CSS `color` 상속 계약을 보존.
+ */
+export const resolveTextFillCssColor = (
+  name: string | undefined,
+  tint?: number,
+): string | undefined => {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (trimmed !== "") {
+    return resolveOptionalCssColor(trimmed, tint);
+  }
+  if (typeof tint === "number" && Number.isFinite(tint) && tint !== 100) {
+    return resolveCssColorName(SYSTEM_SWATCH_BLACK, tint);
+  }
+  return undefined;
 };

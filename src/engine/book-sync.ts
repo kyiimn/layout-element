@@ -28,6 +28,7 @@ import type {
   TocStyleDefinition,
 } from "../types";
 import {
+  MAX_DEVICEN_CHANNELS,
   PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
@@ -388,13 +389,19 @@ const planColors = (
         ) {
           const incomingIsNfc = name === name.normalize("NFC");
           const existingIsNfc = existingKey === existingKey.normalize("NFC");
-          if (incomingIsNfc && !existingIsNfc) {
+          if (incomingIsNfc || !existingIsNfc) {
+            // 소스가 NFC(타깃 NFD 또는 대소문자만 다른 NFC)이거나 둘 다 NFD인 경우:
+            // 소스 키를 정식 키로 승격하고 타깃 기존 키를 리매핑 맵에 등록한다.
             delete next[existingKey];
             nfcRemapMap.set(existingKey, name);
           } else {
-            // Keep existing NFC key and drop NFD duplicate from source
-            events.push({ category: "colors", kind: "unchanged", key: existingKey });
-            next[existingKey] = next[existingKey]!;
+            // 타깃 NFC 키 보존 + 소스 NFD 값 변경은 반영 (sync ↔ drift 멱등성 보장)
+            if (areStructuredValuesEqual(canonicalizeSyncSwatch(next[existingKey]), incoming)) {
+              events.push({ category: "colors", kind: "unchanged", key: existingKey });
+            } else {
+              next[existingKey] = incoming;
+              events.push({ category: "colors", kind: "updated", key: existingKey });
+            }
             break;
           }
         }
@@ -524,7 +531,7 @@ const planColors = (
         next,
       );
       const hasSpot = validComponents.some((comp) => comp.type === "spot");
-      if (validComponents.length === 0 || !hasSpot) {
+      if (validComponents.length === 0 || !hasSpot || validComponents.length > MAX_DEVICEN_CHANNELS) {
         delete next[entryKey];
         deletedMixedKeys.add(entryKey);
         invalidatedKeys.add(entryKey);
@@ -677,30 +684,8 @@ const planInkManager = (
   if (options.colors === false) {
     return { events: [], next: target };
   }
-  const hasDeletedMixedInTarget =
-    deletedMixedKeys !== undefined
-    && deletedMixedKeys.size > 0
-    && isPlainObjectRecord(target?.inks)
-    && Object.entries(target.inks).some(
-      ([inkName, rawValue]) =>
-        deletedMixedKeys.has(inkName)
-        || (isPlainObjectRecord(rawValue)
-          && typeof rawValue.aliasTo === "string"
-          && deletedMixedKeys.has(rawValue.aliasTo)),
-    );
-  const hasDemotedSpotInTarget =
-    demotedSpotKeys !== undefined
-    && demotedSpotKeys.size > 0
-    && isPlainObjectRecord(target?.inks)
-    && Object.entries(target.inks).some(
-      ([inkName, rawValue]) =>
-        demotedSpotKeys.has(inkName)
-        || (isPlainObjectRecord(rawValue)
-          && typeof rawValue.aliasTo === "string"
-          && demotedSpotKeys.has(rawValue.aliasTo)),
-    );
-  if (source === undefined && !hasDeletedMixedInTarget && !hasDemotedSpotInTarget) {
-    return { events: [], next: target };
+  if (source === undefined && target === undefined) {
+    return { events: [], next: undefined };
   }
   const key = "inkManager";
   const isAdded = target === undefined;
@@ -790,6 +775,12 @@ const planInkManager = (
   }
   const normalizedTarget = normalizeEmptyInks(target);
   const nextValue = hasMergedFields ? merged : undefined;
+  if (source === undefined) {
+    if (!targetHadInvalidEntries && areStructuredValuesEqual(normalizedTarget, merged)) {
+      return { events: [], next: target };
+    }
+    return { events: [{ category: "colors", kind: "updated", key }], next: nextValue };
+  }
   if (!hasMergedFields && Object.keys(normalizedTarget).length === 0) {
     if (targetHadInvalidEntries) {
       return { events: [{ category: "colors", kind: "updated", key }], next: undefined };

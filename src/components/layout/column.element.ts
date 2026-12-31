@@ -1,5 +1,5 @@
 import { resolveTextRunPaint } from "@/engine";
-import { isTextFillOverprintActive, resolveOptionalCssColor } from "@/utils/css-color";
+import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
@@ -794,9 +794,7 @@ export class LayoutColumnElement extends HTMLElement {
       inlineStyle.colorTint !== undefined ||
       inlineStyle.colorOverprint !== undefined;
     if (hasColorOverride) {
-      charEl.style.color = fillPaint.name.trim() !== ''
-        ? ColorRegistry.getInstance().getCSSColor(fillPaint.name, fillPaint.tint)
-        : '';
+      charEl.style.color = resolveTextFillCssColor(fillPaint.name, fillPaint.tint) ?? '';
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== this.model!.fontSize) {
       charEl.style.fontSize = `${inlineStyle.fontSize}mm`;

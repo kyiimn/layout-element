@@ -662,7 +662,7 @@ export function buildTextFrameDrawList(
       )
     : undefined;
   for (const gArea of glyphAreas) {
-    if (gArea.rule !== null) {
+    if (gArea.rule !== null && gArea.rule.weightMm > 0) {
       const rulePaint = resolveInheritedSlotPaint(
         gArea.rule.colorName,
         gArea.rule.tint,

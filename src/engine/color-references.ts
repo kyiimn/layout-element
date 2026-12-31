@@ -424,7 +424,7 @@ const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageDa
  * @returns 없음
  * @throws 없음
  */
-const visitDocumentColorSlots = (
+export const visitDocumentColorSlots = (
   doc: DocumentData,
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
@@ -1180,6 +1180,21 @@ const cleanupDependentsFixpoint = (
   }
 };
 
+const shouldPreserveLinkedExternalSpotName = (
+  entry: unknown,
+  originalName: string,
+): entry is BaseColorSwatch =>
+  entry !== null
+  && typeof entry === "object"
+  && "kind" in entry
+  && (entry as { kind?: unknown }).kind === "base"
+  && (entry as { linkedExternal?: unknown }).linkedExternal === true
+  && (
+    (entry as { spotName?: unknown }).spotName === undefined
+    || (entry as { spotName?: unknown }).spotName === ""
+  )
+  && normalizeSpotColorantName(originalName) !== null;
+
 export const renameColorInDocumentData = (
   doc: DocumentData,
   from: string,
@@ -1250,15 +1265,7 @@ export const renameColorInDocumentData = (
     const renamedEntry = Object.prototype.hasOwnProperty.call(clone.colors, to)
       ? clone.colors[to]
       : undefined;
-    if (
-      renamedEntry !== null
-      && typeof renamedEntry === "object"
-      && "kind" in renamedEntry
-      && renamedEntry.kind === "base"
-      && renamedEntry.linkedExternal === true
-      && (renamedEntry.spotName === undefined || renamedEntry.spotName === "")
-      && normalizeSpotColorantName(from) !== null
-    ) {
+    if (shouldPreserveLinkedExternalSpotName(renamedEntry, from)) {
       renamedEntry.spotName = from;
     }
   }
@@ -1396,14 +1403,7 @@ export const mergeColorsInDocumentData = (
       }
       selectedSourceName = best.name;
       const picked = original[best.name];
-      if (
-        picked !== null &&
-        typeof picked === "object" &&
-        "kind" in picked &&
-        picked.kind === "base" &&
-        picked.linkedExternal === true &&
-        (picked.spotName === undefined || picked.spotName === "")
-      ) {
+      if (shouldPreserveLinkedExternalSpotName(picked, selectedSourceName)) {
         targetEntry = { ...picked, spotName: selectedSourceName };
       } else {
         targetEntry = picked;

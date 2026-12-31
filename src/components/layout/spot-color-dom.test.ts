@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
 import type { CMYKColorSet, TextInlineStyle } from "@/types";
 import { ColorRegistry } from "@/resource/color-registry";
-import { isTextFillOverprintActive, isVisibleColorOverprint } from "@/utils/css-color";
+import { isTextFillOverprintActive, isVisibleColorOverprint, resolveTextFillCssColor } from "@/utils/css-color";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { TextEditController } from "@/edit/text-edit-controller";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
@@ -1596,5 +1596,35 @@ describe("spot color DOM component regressions", () => {
     await Promise.resolve();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     docEl.remove();
+  });
+
+  it("P57-M-H (P1A-04 / P2B-01): blocks data-overprint on Tint([Paper]) and custom systemRole: paper swatches", () => {
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      PaperTint: { kind: "tint", parentName: "[Paper]", tint: 50 },
+      CustomPaper: {
+        kind: "base",
+        colorType: "process",
+        colorModel: "cmyk",
+        systemRole: "paper",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+      },
+      BrokenMixed: { kind: "mixed-ink", components: [] },
+    });
+    for (const name of ["PaperTint", "CustomPaper", "[Paper]", "[None]", "BrokenMixed"]) {
+      expect(isVisibleColorOverprint(name, true)).toBe(false);
+      expect(isTextFillOverprintActive(name, true)).toBe(false);
+    }
+    expect(isVisibleColorOverprint("SpotA", true)).toBe(true);
+    expect(isTextFillOverprintActive("SpotA", true)).toBe(true);
+  });
+
+  it("P57-M-I (P2B-02, P2B-03, P1C-01, P1C-03): resolveTextFillCssColor handles implicit [Black] tint<100 while preserving default inheritance", () => {
+    ColorRegistry.getInstance().init(colorSet);
+    const black50 = ColorRegistry.getInstance().getCSSColor("[Black]", 50);
+    expect(resolveTextFillCssColor("", 50)).toBe(black50);
+    expect(resolveTextFillCssColor("", 100)).toBeUndefined();
+    expect(resolveTextFillCssColor("", undefined)).toBeUndefined();
+    expect(resolveTextFillCssColor("SpotA", 50)).toBe(ColorRegistry.getInstance().getCSSColor("SpotA", 50));
   });
 });

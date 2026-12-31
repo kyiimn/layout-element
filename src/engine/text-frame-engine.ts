@@ -8357,24 +8357,29 @@ export class TextFrameEngine {
    * 메모이제이션: _textStyle/_inheritStyle 변경 시 dirty 플래그로 무효화.
    * @returns 병합된 TextStyle
    */
+  private _finalizeEffectiveTextStyle(merged: Partial<TextStyle>): TextStyle {
+    const result = merged as TextStyle;
+    // undefined 키 제거 + DEFAULT_TEXT_STYLE에 정의된 non-undefined 기본값(colorTint: 100 등) 복원
+    for (const key of Object.keys(result) as (keyof TextStyle)[]) {
+      if (result[key] === undefined) {
+        delete (result as Record<string, unknown>)[key];
+      }
+    }
+    for (const [key, defaultValue] of Object.entries(DEFAULT_TEXT_STYLE)) {
+      if (defaultValue !== undefined && (result as Record<string, unknown>)[key] === undefined) {
+        (result as Record<string, unknown>)[key] = defaultValue;
+      }
+    }
+    return result;
+  }
+
   get effectiveTextStyle(): TextStyle {
     if (this._effectiveTsCache !== null && !this._effectiveTsDirty) {
       return this._effectiveTsCache;
     }
     const withInherit = mergeCoupledTextColorLayer(DEFAULT_TEXT_STYLE, this._inheritStyle);
-    const merged = mergeCoupledTextColorLayer(withInherit, this._textStyle) as TextStyle;
-    // undefined 키 제거 + DEFAULT_TEXT_STYLE에 정의된 non-undefined 기본값(colorTint: 100 등) 복원
-    for (const key of Object.keys(merged) as (keyof TextStyle)[]) {
-      if (merged[key] === undefined) {
-        delete (merged as Record<string, unknown>)[key];
-      }
-    }
-    for (const [key, defaultValue] of Object.entries(DEFAULT_TEXT_STYLE)) {
-      if (defaultValue !== undefined && (merged as Record<string, unknown>)[key] === undefined) {
-        (merged as Record<string, unknown>)[key] = defaultValue;
-      }
-    }
-    this._effectiveTsCache = merged;
+    const merged = mergeCoupledTextColorLayer(withInherit, this._textStyle);
+    this._effectiveTsCache = this._finalizeEffectiveTextStyle(merged);
     this._effectiveTsDirty = false;
     return this._effectiveTsCache;
   }
@@ -8608,7 +8613,7 @@ export class TextFrameEngine {
     const inline = this._getStyleRunEntryAt(sourceOffset)?.style;
     const base = this.effectiveTextStyle;
     if (!inline) return base;
-    return mergeCoupledTextColorLayer(base, inline) as TextStyle;
+    return this._finalizeEffectiveTextStyle(mergeCoupledTextColorLayer(base, inline));
   }
 
   /**
