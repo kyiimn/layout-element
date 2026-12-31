@@ -424,13 +424,25 @@ const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageDa
  * @returns 없음
  * @throws 없음
  */
+/**
+ * `visitDocumentColorSlots` 순회 범위.
+ * - `"all"`: 문서의 모든 색상 참조 슬롯(본문 + 카테고리 계획 대상)을 순회한다.
+ * - `"body"`: `book-sync.ts`에서 별도 카테고리 플래너(`planColors`, `planNamedStyles`,
+ *   `planMasters`, `planOptionsObject`, `planMixedInkGroups`, `planInkManager`)로
+ *   관리되지 않는 본문 슬롯(`textStyle`, `paragraphStyle`, `pages`/`children`,
+ *   `stories`, `footnotes`, `endnotes`, `tableStories`)만 순회한다.
+ */
+export type DocumentColorSlotScope = "all" | "body";
+
 export const visitDocumentColorSlots = (
   doc: DocumentData,
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
   readOnly = false,
   includeInkManager = true,
+  scope: DocumentColorSlotScope = "all",
 ): void => {
+  // 구간 1: 본문 슬롯 SSOT (scope === "body" | "all" 공통)
   visitStyle(doc.textStyle, mapper);
   visitParagraphStyle(doc.paragraphStyle, mapper);
 
@@ -446,6 +458,34 @@ export const visitDocumentColorSlots = (
       visitFrame(frame, mapper, onImage);
     }
   }
+  if (Array.isArray(doc.stories)) {
+    for (const story of doc.stories) {
+      if (!story || typeof story !== "object") continue;
+      visitStory(story, mapper);
+    }
+  }
+  if (Array.isArray(doc.footnotes)) {
+    for (const note of doc.footnotes) {
+      if (!note || typeof note !== "object") continue;
+      visitNoteItem(note, mapper);
+    }
+  }
+  if (Array.isArray(doc.endnotes)) {
+    for (const note of doc.endnotes) {
+      if (!note || typeof note !== "object") continue;
+      visitNoteItem(note, mapper);
+    }
+  }
+  if (Array.isArray(doc.tableStories)) {
+    for (const tableStory of doc.tableStories) {
+      if (!tableStory || typeof tableStory !== "object") continue;
+      if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
+    }
+  }
+
+  if (scope === "body") return;
+
+  // 구간 2: 카테고리-계획 슬롯 (scope === "all" 전용)
   if (Array.isArray(doc.masters)) {
     for (const master of doc.masters) {
       if (!master || typeof master !== "object") continue;
@@ -467,32 +507,8 @@ export const visitDocumentColorSlots = (
       visitParagraphStyle(style.paragraphStyle, mapper);
     }
   }
-  if (Array.isArray(doc.stories)) {
-    for (const story of doc.stories) {
-      if (!story || typeof story !== "object") continue;
-      visitStory(story, mapper);
-    }
-  }
-  if (Array.isArray(doc.footnotes)) {
-    for (const note of doc.footnotes) {
-      if (!note || typeof note !== "object") continue;
-      visitNoteItem(note, mapper);
-    }
-  }
-  if (Array.isArray(doc.endnotes)) {
-    for (const note of doc.endnotes) {
-      if (!note || typeof note !== "object") continue;
-      visitNoteItem(note, mapper);
-    }
-  }
   visitNoteOptions(doc.footnoteOptions, mapper);
   visitNoteOptions(doc.endnoteOptions, mapper);
-  if (Array.isArray(doc.tableStories)) {
-    for (const tableStory of doc.tableStories) {
-      if (!tableStory || typeof tableStory !== "object") continue;
-      if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
-    }
-  }
 
   if (Array.isArray(doc.mixedInkGroups)) {
     for (const group of doc.mixedInkGroups) {

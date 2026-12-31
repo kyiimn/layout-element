@@ -1,100 +1,136 @@
 #!/usr/bin/env node
 /**
- * 엔진 계층 DOM 참조 정적 감시 (엔진 우선 원칙 §3.0 규칙 1).
+ * 엔진 계층 DOM 참조 정적 감시 (엔진 우선 원칙 §3.0 규칙 1) — TypeScript Compiler AST 기반.
  *
- * `src/engine/` 내 소스가 DOM API/요소를 참조하지 않는지 **정적으로** 검사한다.
- * 런타임 검사(`verify-engine-node.mjs`)가 일부 엔진 파일만 import하는 것과 달리,
- * 이 스크립트는 걸침(cross-page-span/cross-page-geometry)·회전(affine-transform) 등
- * 신규 엔진 파일을 포함해 **전수** 스캔한다.
+ * `src/engine/` 내 소스가 DOM API/요소를 참조하지 않는지 AST 수준으로 **정적으로** 검사한다.
+ * 정규식·문자 스캐너 우회(정규식 리터럴 내 `/*`, `globalThis[("document")]`, 삼항, 후위 `!` 등)를
+ * 구조적으로 차단한다.
  *
- * 검사 방식:
- *   1. 주석(라인 주석·블록 주석)과 문자열 리터럴을 제거한다 (오탐 제거).
- *   2. 잔여 코드에서 DOM 전용 토큰(전역 객체·타입명·API 메서드)을 탐지한다.
- *   3. 일치가 있으면 파일:라인과 토큰을 보고하고 비정상 종료한다.
+ * 실행:
+ *   node scripts/verify-engine-dom-free.mjs           # 기본: src/engine/ 전수 스캔
+ *   node scripts/verify-engine-dom-free.mjs <dir>     # 지정 디렉터리 스캔 (테스트 전용)
  *
- * 주의: `textContent`·`style`·`children`은 엔진의 데이터 프로퍼티명
- * (`TextFrameEngine.textContent`, `BorderFace.style`, `FrameData.children`)과
- * 충돌하므로 감시 대상에서 제외한다.
- *
- * 실행: node scripts/verify-engine-dom-free.mjs
  * @file scripts/verify-engine-dom-free.mjs
  */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, dirname, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(process.argv[2] ?? join(__dirname, '..', 'src', 'engine'));
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'engine');
+/**
+ * TypeScript Compiler AST 파서를 로드한다.
+ * - `typescript` 패키지가 `createSourceFile`을 제공하면(TS 5.x/6.x) 직접 사용한다.
+ * - 워크스페이스 기본이 TS 7.x 네이티브 바이너리(JS AST API 미포함)인 경우,
+ *   모노레포 `node_modules/.pnpm/typescript@*` 내 JS 컴파일러(최신 버전 우선)를 폴백으로 사용한다.
+ */
+async function loadTypeScriptParser() {
+  try {
+    const mod = await import('typescript');
+    const ts = mod.default ?? mod;
+    if (typeof ts?.createSourceFile === 'function') return ts;
+  } catch {
+    // fall through to pnpm store lookup
+  }
+  const searchRoots = [
+    join(__dirname, '..', '..', '..', 'node_modules', '.pnpm'),
+    join(__dirname, '..', 'node_modules', '.pnpm'),
+  ];
+  for (const pnpmDir of searchRoots) {
+    if (!existsSync(pnpmDir)) continue;
+    const dirs = readdirSync(pnpmDir)
+      .filter((name) => name.startsWith('typescript@'))
+      .sort()
+      .reverse();
+    for (const name of dirs) {
+      const candidate = join(pnpmDir, name, 'node_modules', 'typescript', 'lib', 'typescript.js');
+      if (!existsSync(candidate)) continue;
+      const mod = await import(pathToFileURL(candidate).href);
+      const ts = mod.default ?? mod;
+      if (typeof ts?.createSourceFile === 'function') return ts;
+    }
+  }
+  throw new Error('Could not locate a TypeScript package exporting createSourceFile().');
+}
 
-// DOM 전용 토큰 (엔진에서 정당하게 등장할 수 없는 것만).
-const TOKENS = [
-  /\bdocument\./,
-  /\bwindow\./,
-  /(?<![.\w$])(?:window|document)(?!\s*\?:|\s*:|\w|\$)/,
-  /\?\s*(?:window|document)\s*:/,
-  /\bcustomElements\b/,
-  /\bgetSelection\b/,
-  /\bnavigator\./,
-  /\blocation\./,
-  /\bscreen\./,
-  /\bglobalThis\.(window|document)\b/,
-  /\blocalStorage\b/,
-  /\bsessionStorage\b/,
-  /\bHTMLElement\b/,
-  /\bHTMLCanvasElement\b/,
-  /\bHTMLImageElement\b/,
-  /\bHTMLDivElement\b/,
-  /\bSVGElement\b/,
-  /\bHTMLOrSVGElement\b/,
-  /\bHTMLElementTagNameMap\b/,
-  /\bElement\b/,
-  /\bquerySelector(All)?\b/,
-  /\bgetAttribute\b/,
-  /\bsetAttribute\b/,
-  /\bgetBoundingClientRect\b/,
-  /\baddEventListener\b/,
-  /\bremoveEventListener\b/,
-  /\bdispatchEvent\b/,
-  /\bclassList\b/,
-  /\bdataset\b/,
-  /\bcreateElement(NS)?\b/,
-  /\bgetElementById\b/,
-  /\bappendChild\b/,
-  /\bremoveChild\b/,
-  /\binsertBefore\b/,
-  /\breplaceChild\b/,
-  /\binnerHTML\b/,
-  /\binnerText\b/,
-  /\bgetComputedStyle\b/,
-  /\bshadowRoot\b/,
-  /\battachShadow\b/,
-  /\brequestAnimationFrame\b/,
-  /\bcancelAnimationFrame\b/,
-  /\blocalName\b/,
-  /\boffset(Width|Height|Left|Top)\b/,
-  /\bclient(Width|Height)\b/,
-  /\bscroll(Width|Height)\b/,
-  /\bFontFace\b/,
-  /\bCustomEvent\b/,
-  /\bMouseEvent\b/,
-  /\bKeyboardEvent\b/,
-  /\bPointerEvent\b/,
-  /\b_rawData\b/,
-  // `.items`(DOM 요소 속성 접근)만 감지한다 — `[...items]` 스프레드 문법과
-  // 옵셔널 체이닝 `?.items`(데이터 프로퍼티 접근)은 음수 룩비하인드로 제외한다.
-  /(?<![.?])\.items\b/,
-  /\bnew\s+Image\b/,
-  /\bself\s*(?:\?\.|\.)\s*(?:window|document)\b/,
-  /\bglobalThis\s*(?:\?\.|\.)\s*(?:window|document|navigator|location|screen|localStorage|sessionStorage)\b/,
-  /\)\s*(?:\?\.|\.)\s*(?:window|document)\b/,
-  /\bOffscreenCanvas\b/,
-  /\bCanvasRenderingContext2D\b/,
-  /\bDOMParser\b/,
-  /\bXMLSerializer\b/,
-  /\bMutationObserver\b/,
-  /\bIntersectionObserver\b/,
-  /\bResizeObserver\b/,
-];
+const FORBIDDEN_GLOBAL_PROPS = new Set([
+  'window',
+  'document',
+  'navigator',
+  'location',
+  'screen',
+  'localStorage',
+  'sessionStorage',
+]);
+const FORBIDDEN_GLOBAL_OBJECT_BASES = new Set(['globalThis', 'self']);
+const FORBIDDEN_MEMBER_ACCESS_BASES = new Set([
+  'window',
+  'document',
+  'navigator',
+  'location',
+  'screen',
+]);
+const FORBIDDEN_IDENTIFIERS = new Set([
+  'customElements',
+  'getSelection',
+  'localStorage',
+  'sessionStorage',
+  'HTMLElement',
+  'HTMLCanvasElement',
+  'HTMLImageElement',
+  'HTMLDivElement',
+  'SVGElement',
+  'HTMLOrSVGElement',
+  'HTMLElementTagNameMap',
+  'Element',
+  'querySelector',
+  'querySelectorAll',
+  'getAttribute',
+  'setAttribute',
+  'getBoundingClientRect',
+  'addEventListener',
+  'removeEventListener',
+  'dispatchEvent',
+  'classList',
+  'dataset',
+  'createElement',
+  'createElementNS',
+  'getElementById',
+  'appendChild',
+  'removeChild',
+  'insertBefore',
+  'replaceChild',
+  'innerHTML',
+  'innerText',
+  'getComputedStyle',
+  'shadowRoot',
+  'attachShadow',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'localName',
+  'offsetWidth',
+  'offsetHeight',
+  'offsetLeft',
+  'offsetTop',
+  'clientWidth',
+  'clientHeight',
+  'scrollWidth',
+  'scrollHeight',
+  'FontFace',
+  'CustomEvent',
+  'MouseEvent',
+  'KeyboardEvent',
+  'PointerEvent',
+  '_rawData',
+  'OffscreenCanvas',
+  'CanvasRenderingContext2D',
+  'DOMParser',
+  'XMLSerializer',
+  'MutationObserver',
+  'IntersectionObserver',
+  'ResizeObserver',
+]);
 
 /** 재귀적으로 `.ts` 파일을 수집한다. */
 function collectTs(dir, out = []) {
@@ -106,300 +142,35 @@ function collectTs(dir, out = []) {
   return out;
 }
 
-const RAW_TOKENS = [
-  /\b(?:globalThis|self)\s*(?:\?\.\s*)?\[\s*['"`](?:window|document|navigator|location|screen|localStorage|sessionStorage)['"`](?:\s+as\s+[^\]\n]+)?\s*\]/,
-];
+const ts = await loadTypeScriptParser();
 
-/** 주석(`//`, `/* *\/`)만 공백으로 치환한 코드를 반환한다 (대괄호 DOM 전역 접근 검사 전용, 문자열 리터럴 보존). */
-function stripCommentsOnly(src) {
-  const out = [];
-  let i = 0;
-  const n = src.length;
-  let inBlock = false;
-  while (i < n) {
-    if (inBlock) {
-      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' ', ' '); }
-      else { out.push(src[i] === '\n' ? '\n' : ' '); i++; }
-      continue;
-    }
-    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' ', ' '); continue; }
-    if (src[i] === '/' && src[i + 1] === '/') {
-      while (i < n && src[i] !== '\n') { out.push(' '); i++; }
-      continue;
-    }
-    if (src[i] === '"' || src[i] === "'" || src[i] === '`') {
-      const q = src[i];
-      out.push(q);
-      i++;
-      while (i < n) {
-        if (src[i] === '\\' && i + 1 < n) {
-          out.push(src[i], src[i + 1]);
-          i += 2;
-          continue;
-        }
-        out.push(src[i]);
-        if (src[i] === q) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    out.push(src[i]);
-    i++;
+function unwrapExpression(expr) {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
   }
-  return out.join('');
+  return current;
 }
 
-const REGEX_PREFIX_KEYWORDS = new Set([
-  'return',
-  'case',
-  'throw',
-  'delete',
-  'void',
-  'typeof',
-  'yield',
-  'await',
-  'in',
-  'instanceof',
-  'new',
-  'of',
-  'else',
-  'do',
-]);
-
-const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
-
-const REGEX_PREFIX_TOKENS = new Set([
-  '', '(', '[', ',', '{', ';', ':', '?', '!', '&', '|', '=', '+', '-', '*', '%', '^', '~', '<', '>',
-  ')_ctrl', '}_block',
-]);
-
-function canStartRegex(prevToken, prevWord, bangIsPostfix) {
-  if (prevToken === '!') return !bangIsPostfix;
-  if (REGEX_PREFIX_TOKENS.has(prevToken)) return true;
-  return REGEX_PREFIX_KEYWORDS.has(prevWord);
-}
-
-/** 주석(`//`, `/* *\/`)과 문자열/정규식 리터럴을 공백으로 치환한 코드를 반환한다 (템플릿 `${...}` 보간 코드는 보존). */
-function stripCommentsAndStrings(src) {
-  const out = [];
-  let i = 0;
-  const n = src.length;
-  let inBlock = false;
-  let prevNonWs = '';
-  let prevWord = '';
-  let prevWasDot = false;
-  let bangIsPostfix = false;
-  const parenIsCtrlStack = [];
-  const braceIsExprStack = [];
-  // Stack of brace depths for active template literal `${ ... }` interpolations.
-  const templateBraceStack = [];
-  const consumeTemplateLiteral = () => {
-    out.push(' ');
-    i++;
-    while (i < n) {
-      if (src[i] === '\\') { out.push(' ', ' '); i += 2; continue; }
-      if (src[i] === '`') { out.push(' '); i++; prevNonWs = '`'; prevWord = ''; return; }
-      if (src[i] === '$' && src[i + 1] === '{') {
-        out.push(' ', ' ');
-        i += 2;
-        templateBraceStack.push(0);
-        prevNonWs = '{';
-        prevWord = '';
-        return;
-      }
-      out.push(src[i] === '\n' ? '\n' : ' ');
-      i++;
-    }
-  };
-  const consumeRegexLiteral = () => {
-    out.push(' ');
-    i++;
-    let inCharClass = false;
-    while (i < n && src[i] !== '\n') {
-      if (src[i] === '\\') {
-        out.push(' ');
-        if (i + 1 < n) {
-          out.push(src[i + 1] === '\n' ? '\n' : ' ');
-          i += 2;
-        } else {
-          i++;
-        }
-        continue;
-      }
-      if (src[i] === '[') {
-        inCharClass = true;
-        out.push(' ');
-        i++;
-        continue;
-      }
-      if (src[i] === ']') {
-        inCharClass = false;
-        out.push(' ');
-        i++;
-        continue;
-      }
-      if (src[i] === '/' && !inCharClass) {
-        out.push(' ');
-        i++;
-        while (i < n && /[a-zA-Z]/.test(src[i])) {
-          out.push(' ');
-          i++;
-        }
-        prevNonWs = '/';
-        prevWord = '';
-        return;
-      }
-      out.push(' ');
-      i++;
-    }
-    prevNonWs = '/';
-    prevWord = '';
-  };
-  while (i < n) {
-    if (inBlock) {
-      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' ', ' '); }
-      else { out.push('\n'.includes(src[i]) ? src[i] : ' '); i++; }
-      continue;
-    }
-    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' ', ' '); continue; }
-    if (src[i] === '/' && src[i + 1] === '/') {
-      while (i < n && src[i] !== '\n') { out.push(' '); i++; }
-      continue;
-    }
-    if (src[i] === '/' && canStartRegex(prevNonWs, prevWord, bangIsPostfix)) {
-      consumeRegexLiteral();
-      continue;
-    }
-    if (src[i] === '"' || src[i] === "'") {
-      const q = src[i];
-      out.push(' ');
-      i++;
-      while (i < n) {
-        if (src[i] === '\\') { out.push(' ', ' '); i += 2; continue; }
-        if (src[i] === q) { out.push(' '); i++; break; }
-        out.push(src[i] === '\n' ? '\n' : ' ');
-        i++;
-      }
-      prevNonWs = q;
-      prevWord = '';
-      continue;
-    }
-    if (src[i] === '`') {
-      consumeTemplateLiteral();
-      continue;
-    }
-    if (templateBraceStack.length > 0) {
-      if (src[i] === '{') {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-        out.push('{');
-        i++;
-        prevNonWs = '{';
-        prevWord = '';
-        continue;
-      }
-      if (src[i] === '}') {
-        const depth = templateBraceStack[templateBraceStack.length - 1];
-        if (depth === 0) {
-          templateBraceStack.pop();
-          consumeTemplateLiteral();
-          continue;
-        }
-        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
-        out.push('}');
-        i++;
-        prevNonWs = '}';
-        prevWord = '';
-        continue;
-      }
-    }
-    const ch = src[i];
-    if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
-      out.push(ch, ch);
-      prevNonWs = ch + ch; // '++' 또는 '--'는 REGEX_PREFIX_TOKENS에 없으므로 후속 '/'는 나눗셈
-      prevWord = '';
-      prevWasDot = false;
-      i += 2;
-      continue;
-    }
-    if (ch === '(') {
-      parenIsCtrlStack.push(CONTROL_PAREN_KEYWORDS.has(prevWord) && !prevWasDot);
-      out.push('(');
-      prevNonWs = '(';
-      prevWord = '';
-      prevWasDot = false;
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      const isCtrl = parenIsCtrlStack.pop() === true;
-      out.push(')');
-      prevNonWs = isCtrl ? ')_ctrl' : ')';
-      prevWord = '';
-      prevWasDot = false;
-      i++;
-      continue;
-    }
-    if (ch === '{') {
-      const isExprObj =
-        (REGEX_PREFIX_TOKENS.has(prevNonWs) &&
-          prevNonWs !== '' &&
-          prevNonWs !== ';' &&
-          prevNonWs !== '{' &&
-          prevNonWs !== ')_ctrl' &&
-          prevNonWs !== '}_block') ||
-        (REGEX_PREFIX_KEYWORDS.has(prevWord) && prevWord !== 'else' && prevWord !== 'do');
-      braceIsExprStack.push(isExprObj);
-      out.push('{');
-      prevNonWs = '{';
-      prevWord = '';
-      prevWasDot = false;
-      i++;
-      continue;
-    }
-    if (ch === '}') {
-      const isExprObj = braceIsExprStack.pop() === true;
-      out.push('}');
-      prevNonWs = isExprObj ? '}' : '}_block';
-      prevWord = '';
-      prevWasDot = false;
-      i++;
-      continue;
-    }
-    if (/[a-zA-Z0-9_$]/.test(ch)) {
-      let word = '';
-      while (i < n && /[a-zA-Z0-9_$]/.test(src[i])) {
-        word += src[i];
-        out.push(src[i]);
-        i++;
-      }
-      prevWord = prevWasDot ? '' : word;
-      prevNonWs = word[word.length - 1];
-      prevWasDot = false;
-      continue;
-    }
-    out.push(ch);
-    if (!/\s/.test(ch)) {
-      if (ch === '!') {
-        bangIsPostfix =
-          prevNonWs === ')' ||
-          prevNonWs === ']' ||
-          prevNonWs === "'" ||
-          prevNonWs === '"' ||
-          prevNonWs === '`' ||
-          (prevWord !== '' && !REGEX_PREFIX_KEYWORDS.has(prevWord));
-      } else {
-        bangIsPostfix = false;
-      }
-      prevNonWs = ch;
-      prevWord = '';
-      prevWasDot = ch === '.';
-    }
-    i++;
-  }
-  return out.join('');
+function isNonReferenceWindowOrDocument(node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isPropertySignature(parent) && parent.name === node) return true;
+  if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+  if (ts.isPropertyDeclaration(parent) && parent.name === node) return true;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+  if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
+  if (ts.isMethodSignature(parent) && parent.name === node) return true;
+  if (ts.isBindingElement(parent) && parent.propertyName === node) return true;
+  if (ts.isImportSpecifier(parent) && parent.propertyName === node) return true;
+  if (ts.isExportSpecifier(parent) && parent.name === node) return true;
+  return false;
 }
 
 const files = collectTs(ROOT);
@@ -407,37 +178,72 @@ let violations = 0;
 
 for (const file of files) {
   const src = readFileSync(file, 'utf8');
-  const stripped = stripCommentsAndStrings(src);
-  const rawNoComments = stripCommentsOnly(src);
-  const lines = stripped.split('\n');
-  const rawLines = rawNoComments.split('\n');
-  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
-    const line = lines[lineNo];
-    let matched = false;
-    for (const token of TOKENS) {
-      if (token.test(line)) {
-        violations++;
-        const rel = file.replace(ROOT + '/', 'src/engine/');
-        console.error(`  ✗ ${rel}:${lineNo + 1} — ${token.source}  →  ${line.trim()}`);
-        matched = true;
-        break; // 라인당 한 번만 보고
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const reportedLines = new Set();
+
+  const report = (node, label) => {
+    const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+    const lineNo = line + 1;
+    if (reportedLines.has(lineNo)) return;
+    reportedLines.add(lineNo);
+    violations++;
+    const rel = file.replace(ROOT + '/', 'src/engine/');
+    const text = node.getText(sf).replace(/\s+/g, ' ').trim();
+    console.error(`  ✗ ${rel}:${lineNo} — ${label}  →  ${text}`);
+  };
+
+  const visit = (node) => {
+    if (ts.isPropertyAccessExpression(node)) {
+      const base = unwrapExpression(node.expression);
+      const prop = node.name.text;
+      if (ts.isIdentifier(base) && FORBIDDEN_MEMBER_ACCESS_BASES.has(base.text)) {
+        report(node, `${base.text}.${prop}`);
+      } else if (
+        ts.isIdentifier(base) &&
+        FORBIDDEN_GLOBAL_OBJECT_BASES.has(base.text) &&
+        FORBIDDEN_GLOBAL_PROPS.has(prop)
+      ) {
+        report(node, `${base.text}.${prop}`);
+      } else if ((prop === 'window' || prop === 'document') && !ts.isIdentifier(base)) {
+        report(node, `expr.${prop}`);
+      } else if (prop === 'items' && !node.questionDotToken) {
+        report(node, '.items');
+      }
+    } else if (ts.isElementAccessExpression(node)) {
+      const base = unwrapExpression(node.expression);
+      const arg = node.argumentExpression ? unwrapExpression(node.argumentExpression) : undefined;
+      if (
+        ts.isIdentifier(base) &&
+        FORBIDDEN_GLOBAL_OBJECT_BASES.has(base.text) &&
+        arg &&
+        (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
+        FORBIDDEN_GLOBAL_PROPS.has(arg.text)
+      ) {
+        report(node, `${base.text}[${JSON.stringify(arg.text)}]`);
+      }
+    } else if (ts.isNewExpression(node)) {
+      const expr = unwrapExpression(node.expression);
+      if (ts.isIdentifier(expr) && expr.text === 'Image') {
+        report(node, 'new Image');
+      }
+    } else if (ts.isIdentifier(node)) {
+      if (FORBIDDEN_IDENTIFIERS.has(node.text)) {
+        report(node, node.text);
+      } else if (
+        (node.text === 'window' || node.text === 'document') &&
+        !isNonReferenceWindowOrDocument(node)
+      ) {
+        report(node, node.text);
       }
     }
-    if (matched) continue;
-    const rawLine = rawLines[lineNo] ?? '';
-    for (const token of RAW_TOKENS) {
-      if (token.test(rawLine)) {
-        violations++;
-        const rel = file.replace(ROOT + '/', 'src/engine/');
-        console.error(`  ✗ ${rel}:${lineNo + 1} — ${token.source}  →  ${rawLine.trim()}`);
-        break;
-      }
-    }
-  }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
 }
 
 if (violations > 0) {
   console.error(`\nFAIL: src/engine/ 에서 DOM 참조 ${violations}건 발견 — 엔진 우선 원칙 §3.0 위반.`);
   process.exit(1);
 }
-console.log('✓ 엔진 계층 DOM 참조 없음 (정적 감시 통과)');
+console.log('✓ 엔진 계층 DOM 참조 없음 (AST 정적 감시 통과)');

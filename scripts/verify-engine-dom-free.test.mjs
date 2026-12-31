@@ -1,24 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const scriptSource = readFileSync(join(__dirname, "verify-engine-dom-free.mjs"), "utf8");
+const scriptPath = join(__dirname, "verify-engine-dom-free.mjs");
 
 function runCheck(code) {
-  const tmp = mkdtempSync(join(tmpdir(), "dom-free-p63-"));
+  const tmp = mkdtempSync(join(tmpdir(), "dom-free-p631-"));
   try {
-    const engDir = join(tmp, "src", "engine");
-    const scriptsDir = join(tmp, "scripts");
-    execFileSync("mkdir", ["-p", engDir, scriptsDir]);
-    const copiedScript = join(scriptsDir, "verify-engine-dom-free.mjs");
-    writeFileSync(copiedScript, scriptSource, "utf8");
-    writeFileSync(join(engDir, "probe.ts"), `${code}\n`, "utf8");
-    execFileSync(process.execPath, [copiedScript], {
-      cwd: tmp,
+    writeFileSync(join(tmp, "probe.ts"), `${code}\n`, "utf8");
+    execFileSync(process.execPath, [scriptPath, tmp], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -30,8 +24,12 @@ function runCheck(code) {
   }
 }
 
-// P63-M-L (T3-05): Bypass attempts must FAIL
+// P63.1-M-F: Blocked cases (10 total)
 const mustFail = [
+  'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
+  'export const g = globalThis[("document")];',
+  'export const g = (globalThis as any)[(("window" as const))];',
+  "export const g = globalThis[`document`];",
   "export const x = width! / 2; export const d = document.body; export const z = a / b;",
   "export const d = ok ? document : null;",
   'const u = "https://x"; export const g = globalThis["document"];',
@@ -43,11 +41,13 @@ for (const snippet of mustFail) {
   assert.equal(runCheck(snippet), false, `Expected violation for: ${snippet}`);
 }
 
-// Legitimate code must PASS (0 false positives)
+// P63.1-M-F: Allowed cases (5 total, 0 false positives)
 const mustPass = [
-  "export const ok = (s: string) => !/foo/.test(s);",
   "export type DocMap = { document: number };",
+  "export const obj = { document: 1 };",
+  "export const ok = (s: string) => !/foo/.test(s);",
   "export const ratio = (a: number, b: number) => a / b;",
+  "export const xs = (data: { items?: number[] }) => data?.items;",
 ];
 for (const snippet of mustPass) {
   assert.equal(runCheck(snippet), true, `Unexpected violation for: ${snippet}`);

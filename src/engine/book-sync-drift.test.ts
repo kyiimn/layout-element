@@ -570,4 +570,153 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     );
     expect(drift2.driftedDocumentIds).toEqual([]);
   });
+
+  it("P63.1-M-B: detectBookSyncDrift and synchronizeBookDocument detect NFD remap in stories, footnotes, endnotes, and tableStories", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const spot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: nfc,
+    };
+    const makeDoc = (id: string, extra: Partial<DocumentData>): DocumentData =>
+      ({
+        id,
+        pageWidth: 210,
+        pageHeight: 297,
+        textStyle: {},
+        pages: [],
+        colors: { [nfc]: spot },
+        ...extra,
+      }) as DocumentData;
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const cases: Array<[string, Partial<DocumentData>]> = [
+      ["stories", { stories: [{ id: "st1", paragraphs: [{ textStyle: { color: nfd }, runs: [] }] }] as never }],
+      ["footnotes", { footnotes: [{ id: "fn1", paragraphs: [{ textStyle: { color: nfd }, runs: [] }] }] as never }],
+      ["endnotes", { endnotes: [{ id: "en1", paragraphs: [{ textStyle: { color: nfd }, runs: [] }] }] as never }],
+      [
+        "tableStories",
+        {
+          tableStories: [
+            {
+              id: "ts1",
+              table: {
+                id: "t1",
+                type: "table",
+                colWidths: [20],
+                rowHeights: [10],
+                children: [{ type: "tr", children: [{ type: "td", backgroundColor: nfd, children: [] }] }],
+              },
+            },
+          ] as never,
+        },
+      ],
+    ];
+    for (const [label, extra] of cases) {
+      const src = makeDoc("doc-source", { colors: { [nfd]: { ...spot, spotName: nfd } } });
+      const tgt = makeDoc("doc-target", extra);
+      const drift1 = detectBookSyncDrift(
+        book,
+        new Map([
+          ["doc-source", src],
+          ["doc-target", tgt],
+        ]),
+        { colors: true },
+      );
+      expect(drift1.driftedDocumentIds, label).toEqual(["doc-target"]);
+      const { document: syncedDoc, report: syncedReport } = synchronizeBookDocument(src, tgt, {
+        colors: true,
+      });
+      expect(syncedReport.updated, label).toContain(`color:${nfc}`);
+      const drift2 = detectBookSyncDrift(
+        book,
+        new Map([
+          ["doc-source", src],
+          ["doc-target", syncedDoc],
+        ]),
+        { colors: true },
+      );
+      expect(drift2.driftedDocumentIds, `${label} 2nd pass`).toEqual([]);
+    }
+  });
+
+  it("P63.1-M-C: deletedMixedKeys does not emit spurious color:[Black] updated event", () => {
+    const spot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: "SpotA",
+    };
+    const proc = {
+      kind: "base" as const,
+      colorType: "process" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+    };
+    const src = {
+      id: "doc-source",
+      pageWidth: 210,
+      pageHeight: 297,
+      textStyle: {},
+      pages: [],
+      colors: { SpotA: proc },
+    } as unknown as DocumentData;
+    const tgt = {
+      id: "doc-target",
+      pageWidth: 210,
+      pageHeight: 297,
+      textStyle: { color: "MixedOnlySpotA" },
+      pages: [],
+      colors: {
+        SpotA: spot,
+        MixedOnlySpotA: { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 50 }] },
+      },
+    } as unknown as DocumentData;
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const drift1 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", tgt],
+      ]),
+      { colors: true },
+    );
+    const driftKeys = drift1.documents.flatMap(({ items: docItems }) =>
+      docItems.map((it) => `${it.category}:${it.key}`),
+    );
+    expect(driftKeys).toContain("colors:MixedOnlySpotA");
+    expect(driftKeys).not.toContain("colors:[Black]");
+
+    const { document: syncedDoc, report: syncedReport } = synchronizeBookDocument(src, tgt, {
+      colors: true,
+    });
+    expect(syncedReport.updated).toContain("color:MixedOnlySpotA");
+    expect(syncedReport.updated).not.toContain("color:[Black]");
+    expect(syncedDoc.textStyle?.color).toBe("[Black]");
+
+    const drift2 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", syncedDoc],
+      ]),
+      { colors: true },
+    );
+    expect(drift2.driftedDocumentIds).toEqual([]);
+  });
 });

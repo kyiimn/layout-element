@@ -138,6 +138,18 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   }
 };
 
+/**
+ * 동일 별색 판 충돌 해소 시 결정론적 정렬 비교기.
+ * 1순위: NFC 정규화 문자열 우선(`a === a.normalize("NFC")`)
+ * 2순위: UTF-16 코드포인트 오름차순(입력 객체 키 삽입 순서에 무관)
+ */
+export const compareSpotPlateKeys = (a: string, b: string): number => {
+  const aNfc = a === a.normalize("NFC") ? 0 : 1;
+  const bNfc = b === b.normalize("NFC") ? 0 : 1;
+  if (aNfc !== bNfc) return aNfc - bNfc;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
 export interface RemapInkOverridesOptions {
   /**
    * 키 자체의 유효성 추가 검사 (예: `color-references.ts`의 `isValidInkManagerKey(nextKey)`).
@@ -187,16 +199,23 @@ export const remapInkOverridesMap = (
   ): Record<string, unknown> | undefined => {
     if (!isPlainObjectRecord(rawValue)) return undefined;
     const entry: Record<string, unknown> = { ...rawValue };
-    if (typeof entry.aliasTo === "string" && entry.aliasTo !== "") {
-      const nextAlias = remapKey(entry.aliasTo);
-      if (
-        options.isAliasTargetInvalid?.(nextAlias) ||
-        isSameInkPlate(mappedKey, nextAlias)
-      ) {
+    if (typeof entry.aliasTo === "string") {
+      if (entry.aliasTo.trim() === "") {
         delete entry.aliasTo;
       } else {
-        entry.aliasTo = nextAlias;
+        const nextAlias = remapKey(entry.aliasTo);
+        if (
+          nextAlias.trim() === "" ||
+          options.isAliasTargetInvalid?.(nextAlias) ||
+          isSameInkPlate(mappedKey, nextAlias)
+        ) {
+          delete entry.aliasTo;
+        } else {
+          entry.aliasTo = nextAlias;
+        }
       }
+    } else if ("aliasTo" in entry) {
+      delete entry.aliasTo;
     }
     return entry;
   };

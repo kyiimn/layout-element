@@ -40,7 +40,7 @@ import {
   remapDocumentColorNamesInPlace,
   visitDocumentColorSlots,
 } from "./color-references";
-import { remapInkOverridesMap } from "./ink-alias";
+import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
 import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
 import {
   cleanMasterColorDefaults,
@@ -543,11 +543,7 @@ const planColors = (
       nonBaseNames.push(name);
     }
   }
-  baseNames.sort((a, b) => {
-    const aNfc = a === a.normalize("NFC") ? 0 : 1;
-    const bNfc = b === b.normalize("NFC") ? 0 : 1;
-    return aNfc - bNfc;
-  });
+  baseNames.sort(compareSpotPlateKeys);
   const handledSourceSpotPlates = new Map<string, string>();
   for (const name of baseNames) {
     const sourceColor = source[name];
@@ -1088,27 +1084,17 @@ const remapInkManagerByNfcMap = (
 const collectRemappedBodyColorKeys = (
   doc: DocumentData,
   nfcRemapMap: ReadonlyMap<string, string> | undefined,
-  deletedMixedKeys: ReadonlySet<string> | undefined,
 ): string[] => {
-  const hasNfc = nfcRemapMap !== undefined && nfcRemapMap.size > 0;
-  const hasDeleted = deletedMixedKeys !== undefined && deletedMixedKeys.size > 0;
-  if (!hasNfc && !hasDeleted) return [];
-  const bodyOnly = {
-    textStyle: doc.textStyle,
-    paragraphStyle: doc.paragraphStyle,
-    pages: doc.pages,
-    children: doc.children,
-  } as DocumentData;
+  if (nfcRemapMap === undefined || nfcRemapMap.size === 0) return [];
   const touchedTargets = new Set<string>();
   const checkMapper = (name: string): string => {
-    const afterNfc = hasNfc ? (nfcRemapMap.get(name) ?? name) : name;
-    const afterDel = hasDeleted && deletedMixedKeys.has(afterNfc) ? SYSTEM_SWATCH_BLACK : afterNfc;
-    if (afterDel !== name) {
-      touchedTargets.add(afterDel);
+    const mapped = nfcRemapMap.get(name);
+    if (mapped !== undefined && mapped !== name) {
+      touchedTargets.add(mapped);
     }
     return name;
   };
-  visitDocumentColorSlots(bodyOnly, checkMapper, undefined, true, false);
+  visitDocumentColorSlots(doc, checkMapper, undefined, true, false, "body");
   return Array.from(touchedTargets).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
@@ -1196,11 +1182,7 @@ export const synchronizeBookDocument = (
   };
 
   const colorsOutcome = planColors(source.colors, working.colors, options);
-  const bodyRemapKeys = collectRemappedBodyColorKeys(
-    target,
-    colorsOutcome.nfcRemapMap,
-    colorsOutcome.deletedMixedKeys,
-  );
+  const bodyRemapKeys = collectRemappedBodyColorKeys(target, colorsOutcome.nfcRemapMap);
   const colors = recordOutcome({
     ...colorsOutcome,
     events: promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys),
@@ -1433,11 +1415,7 @@ const planDocumentSyncEvents = (
   options: BookSyncOptions,
 ): BookSyncPlanEvent[] => {
   const colorsOutcome = planColors(source.colors, target.colors, options);
-  const bodyRemapKeys = collectRemappedBodyColorKeys(
-    target,
-    colorsOutcome.nfcRemapMap,
-    colorsOutcome.deletedMixedKeys,
-  );
+  const bodyRemapKeys = collectRemappedBodyColorKeys(target, colorsOutcome.nfcRemapMap);
   const colorEvents = promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys);
   const validColorNames = buildValidColorNames(colorsOutcome.next);
   const remappedSource = remapColorDependentSlices(

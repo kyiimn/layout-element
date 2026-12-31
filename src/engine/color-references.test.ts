@@ -19,6 +19,7 @@ import {
   remapDocumentColorNamesInPlace,
   renameColorInDocumentData,
   replaceColorInDocumentData,
+  visitDocumentColorSlots,
 } from "./color-references";
 
 const COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
@@ -1487,5 +1488,98 @@ describe("P50 matrix B: color-references input guards, transitive DAG cycles, cl
     expect(changed).toBe(true);
     expect(doc.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
     expect(remapDocumentColorNamesInPlace(doc, (name) => name)).toBe(false);
+  });
+
+  it("P63.1-M-A: visitDocumentColorSlots scope='body' visits only 7 body slots while 'all' visits all 14", () => {
+    const doc = {
+      textStyle: { color: "B_TextStyle" },
+      paragraphStyle: { listStyle: { type: "bullet", markerStyle: { color: "B_ParagraphStyle" } } },
+      pages: [
+        makePage("p1", [
+          {
+            id: "f1",
+            type: "frame",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: 50,
+            height: 50,
+            backgroundColor: "B_Pages",
+            children: [],
+          } as unknown as FrameData,
+        ]),
+      ],
+      stories: [{ id: "st1", paragraphs: [{ textStyle: { color: "B_Stories" }, runs: [] }] }],
+      footnotes: [{ id: "fn1", paragraphs: [{ textStyle: { color: "B_Footnotes" }, runs: [] }] }],
+      endnotes: [{ id: "en1", paragraphs: [{ textStyle: { color: "B_Endnotes" }, runs: [] }] }],
+      tableStories: [
+        {
+          id: "ts1",
+          table: {
+            id: "t1",
+            type: "table",
+            colWidths: [20],
+            rowHeights: [10],
+            children: [{ type: "tr", children: [{ type: "td", backgroundColor: "B_TableStories", children: [] }] }],
+          },
+        },
+      ],
+      masters: [{ id: "m1", prefix: "A", name: "M", textStyle: { color: "C_Masters" }, pages: [] }],
+      styles: [{ id: "s1", name: "S", type: "paragraph", textStyle: { color: "C_Styles" } }],
+      footnoteOptions: { rule: { color: "C_FootnoteOptions" } },
+      endnoteOptions: { rule: { color: "C_EndnoteOptions" } },
+      mixedInkGroups: [{ id: "g1", name: "G", inks: [{ name: "C_MixedInkGroups", type: "spot" }] }],
+      inkManager: { inks: { C_InkManager: { convertToProcess: true } } },
+      colors: { T1: { kind: "tint", parentName: "C_Colors", tint: 50 } },
+    } as unknown as DocumentData;
+
+    const bodySeen = new Set<string>();
+    visitDocumentColorSlots(
+      doc,
+      (name) => {
+        bodySeen.add(name);
+        return name;
+      },
+      undefined,
+      true,
+      false,
+      "body",
+    );
+    const bodyExpected = [
+      "B_TextStyle",
+      "B_ParagraphStyle",
+      "B_Pages",
+      "B_Stories",
+      "B_Footnotes",
+      "B_Endnotes",
+      "B_TableStories",
+    ];
+    const catExpected = [
+      "C_Masters",
+      "C_Styles",
+      "C_FootnoteOptions",
+      "C_EndnoteOptions",
+      "C_MixedInkGroups",
+      "C_InkManager",
+      "C_Colors",
+    ];
+    for (const k of bodyExpected) expect(bodySeen.has(k), `missing body key ${k}`).toBe(true);
+    for (const k of catExpected) expect(bodySeen.has(k), `unexpected cat key ${k}`).toBe(false);
+
+    const allSeen = new Set<string>();
+    visitDocumentColorSlots(
+      doc,
+      (name) => {
+        allSeen.add(name);
+        return name;
+      },
+      undefined,
+      true,
+      true,
+      "all",
+    );
+    for (const k of [...bodyExpected, ...catExpected]) {
+      expect(allSeen.has(k), `missing all key ${k}`).toBe(true);
+    }
   });
 });

@@ -35,6 +35,7 @@ import {
 } from "./color-resolver";
 import {
   breakInkAliasCycles,
+  compareSpotPlateKeys,
   isSameInkPlate,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
@@ -3658,18 +3659,10 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
     });
 
     it("P60-M-I (T3-01): verify-engine-dom-free catches DOM refs after regex literals without division false positives", async () => {
-      const { readFileSync } = await import("node:fs");
-      const scriptSource = readFileSync(
-        join(process.cwd(), "scripts", "verify-engine-dom-free.mjs"),
-        "utf8",
-      );
+      const scriptPath = join(process.cwd(), "scripts", "verify-engine-dom-free.mjs");
       const runCheck = (dir: string): { ok: boolean; output: string } => {
-        const scriptsDir = join(dir, "scripts");
-        execFileSync("mkdir", ["-p", scriptsDir]);
-        const copiedScript = join(scriptsDir, "verify-engine-dom-free.mjs");
-        writeFileSync(copiedScript, scriptSource, "utf8");
         try {
-          const out = execFileSync(process.execPath, [copiedScript], {
+          const out = execFileSync(process.execPath, [scriptPath, join(dir, "src", "engine")], {
             cwd: dir,
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
@@ -3951,21 +3944,14 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
     });
 
     it("P61-M-H (T3-01): verify-engine-dom-free handles member dot, ++/--, else/do, and control paren/block regexes", async () => {
-      const { readFileSync } = await import("node:fs");
-      const scriptSource = readFileSync(
-        join(process.cwd(), "scripts", "verify-engine-dom-free.mjs"),
-        "utf8",
-      );
+      const scriptPath = join(process.cwd(), "scripts", "verify-engine-dom-free.mjs");
       const runCheck = (code: string): { ok: boolean; output: string } => {
         const tmp = mkdtempSync(join(tmpdir(), "dom-free-p61-"));
         try {
           const engDir = join(tmp, "src", "engine");
-          const scriptsDir = join(tmp, "scripts");
-          execFileSync("mkdir", ["-p", engDir, scriptsDir]);
-          const copiedScript = join(scriptsDir, "verify-engine-dom-free.mjs");
-          writeFileSync(copiedScript, scriptSource, "utf8");
+          execFileSync("mkdir", ["-p", engDir]);
           writeFileSync(join(engDir, "probe.ts"), `${code}\n`, "utf8");
-          const out = execFileSync(process.execPath, [copiedScript], {
+          const out = execFileSync(process.execPath, [scriptPath, engDir], {
             cwd: tmp,
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
@@ -4552,6 +4538,56 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const rawPoison = JSON.parse('{"__proto__":{"convertToProcess":true}}') as Record<string, unknown>;
       const cleaned = remapInkOverridesMap(rawPoison, mapFn, { isEntryValid: isValid });
       expect(Object.prototype.hasOwnProperty.call(cleaned, "__proto__")).toBe(false);
+    });
+  });
+
+  describe("Patch 63.1 — Deterministic Plate Sort & Empty aliasTo Guards (P63.1-M-D..E)", () => {
+    it("P63.1-M-D: compareSpotPlateKeys and planColors break non-NFC ties deterministically", () => {
+      const nfc = "Caf\u00e9";
+      const nfdLower = "Cafe\u0301";
+      const nfdUpper = "CAFE\u0301";
+      expect(compareSpotPlateKeys(nfc, nfdLower)).toBeLessThan(0);
+      expect(compareSpotPlateKeys(nfdLower, nfc)).toBeGreaterThan(0);
+      expect(compareSpotPlateKeys(nfdUpper, nfdLower)).toBeLessThan(0);
+      expect(compareSpotPlateKeys(nfdLower, nfdUpper)).toBeGreaterThan(0);
+
+      const spotUpper = makeSpot(nfdUpper);
+      const spotLower = makeSpot(nfdLower);
+      const runSync = (colors: CMYKColorSet) =>
+        synchronizeBookDocument(
+          makeMinimalDoc({ id: "src-p631d", colors }),
+          makeMinimalDoc({ id: "tgt-p631d", colors: {} }),
+          { colors: true },
+        );
+      const { document: d1 } = runSync({ [nfdLower]: spotLower, [nfdUpper]: spotUpper });
+      const { document: d2 } = runSync({ [nfdUpper]: spotUpper, [nfdLower]: spotLower });
+      expect(d1.colors?.[nfdUpper]).toEqual(spotUpper);
+      expect(d2.colors?.[nfdUpper]).toEqual(spotUpper);
+      expect(d1.colors?.[nfdLower]).toBeUndefined();
+      expect(d2.colors?.[nfdLower]).toBeUndefined();
+    });
+
+    it("P63.1-M-E: remapInkOverridesMap strips empty, whitespace, and non-string aliasTo before validity check", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const mapFn = (k: string) => (k === nfd ? nfc : k);
+      const isValid = (_k: string, e: Record<string, unknown>) => Object.keys(e).length > 0;
+
+      for (const badAlias of ["", "   ", 123 as unknown as string, null as unknown as string]) {
+        const res = remapInkOverridesMap(
+          { [nfc]: { aliasTo: badAlias }, [nfd]: { convertToProcess: true } },
+          mapFn,
+          { isEntryValid: isValid },
+        );
+        expect(res[nfc]).toEqual({ convertToProcess: true });
+      }
+
+      const fallback = remapInkOverridesMap(
+        { [nfc]: { aliasTo: "" } },
+        mapFn,
+        { isEntryValid: isValid, preserveInvalidSurvivingFallback: true },
+      );
+      expect(fallback[nfc]).toEqual({});
     });
   });
 });
