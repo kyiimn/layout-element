@@ -62,6 +62,7 @@ const FORBIDDEN_GLOBAL_PROPS = new Set([
   'screen',
   'localStorage',
   'sessionStorage',
+  'Image',
 ]);
 const FORBIDDEN_GLOBAL_OBJECT_BASES = new Set(['globalThis', 'self']);
 const FORBIDDEN_MEMBER_ACCESS_BASES = new Set([
@@ -158,6 +159,27 @@ function unwrapExpression(expr) {
   return current;
 }
 
+function extractStaticString(expr) {
+  if (!expr) return undefined;
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  return undefined;
+}
+
+function extractStaticPropertyName(nameNode) {
+  if (!nameNode) return undefined;
+  if (ts.isIdentifier(nameNode)) return nameNode.text;
+  if (ts.isStringLiteral(nameNode) || ts.isNoSubstitutionTemplateLiteral(nameNode)) {
+    return nameNode.text;
+  }
+  if (ts.isComputedPropertyName(nameNode)) {
+    return extractStaticString(nameNode.expression);
+  }
+  return undefined;
+}
+
 function isNonReferenceWindowOrDocument(node) {
   const parent = node.parent;
   if (!parent) return false;
@@ -192,6 +214,27 @@ for (const file of files) {
     console.error(`  ✗ ${rel}:${lineNo} — ${label}  →  ${text}`);
   };
 
+  const checkGlobalObjectDestructure = (pattern, initExpr) => {
+    const init = unwrapExpression(initExpr);
+    if (!ts.isIdentifier(init) || !FORBIDDEN_GLOBAL_OBJECT_BASES.has(init.text)) return;
+    if (ts.isObjectBindingPattern(pattern)) {
+      for (const el of pattern.elements) {
+        const key = extractStaticPropertyName(el.propertyName ?? el.name);
+        if (key && FORBIDDEN_GLOBAL_PROPS.has(key)) {
+          report(el, `${init.text}.${key} (destructure)`);
+        }
+      }
+    } else if (ts.isObjectLiteralExpression(pattern)) {
+      for (const prop of pattern.properties) {
+        if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
+        const key = extractStaticPropertyName(prop.name);
+        if (key && FORBIDDEN_GLOBAL_PROPS.has(key)) {
+          report(prop, `${init.text}.${key} (destructure)`);
+        }
+      }
+    }
+  };
+
   const visit = (node) => {
     if (ts.isPropertyAccessExpression(node)) {
       const base = unwrapExpression(node.expression);
@@ -211,37 +254,39 @@ for (const file of files) {
       }
     } else if (ts.isElementAccessExpression(node)) {
       const base = unwrapExpression(node.expression);
-      const arg = node.argumentExpression ? unwrapExpression(node.argumentExpression) : undefined;
+      const key = extractStaticString(node.argumentExpression);
       if (
         ts.isIdentifier(base) &&
         FORBIDDEN_GLOBAL_OBJECT_BASES.has(base.text) &&
-        arg &&
-        (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
-        FORBIDDEN_GLOBAL_PROPS.has(arg.text)
+        key !== undefined &&
+        FORBIDDEN_GLOBAL_PROPS.has(key)
       ) {
-        report(node, `${base.text}[${JSON.stringify(arg.text)}]`);
+        report(node, `${base.text}[${JSON.stringify(key)}]`);
       }
-    } else if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer) {
-      const init = unwrapExpression(node.initializer);
-      if (ts.isIdentifier(init) && FORBIDDEN_GLOBAL_OBJECT_BASES.has(init.text)) {
-        for (const el of node.name.elements) {
-          const propName = el.propertyName ?? el.name;
-          if (ts.isIdentifier(propName) && FORBIDDEN_GLOBAL_PROPS.has(propName.text)) {
-            report(el, `${init.text}.${propName.text} (destructure)`);
-          }
-        }
+    } else if (ts.isObjectBindingPattern(node)) {
+      const parent = node.parent;
+      if (
+        parent &&
+        (ts.isVariableDeclaration(parent) ||
+          ts.isParameter(parent) ||
+          ts.isBindingElement(parent)) &&
+        parent.name === node &&
+        parent.initializer
+      ) {
+        checkGlobalObjectDestructure(node, parent.initializer);
+      }
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const left = unwrapExpression(node.left);
+      if (ts.isObjectLiteralExpression(left)) {
+        checkGlobalObjectDestructure(left, node.right);
       }
     } else if (ts.isNewExpression(node)) {
       const expr = unwrapExpression(node.expression);
       if (ts.isIdentifier(expr) && expr.text === 'Image') {
         report(node, 'new Image');
-      } else if (
-        ts.isPropertyAccessExpression(expr) &&
-        ts.isIdentifier(unwrapExpression(expr.expression)) &&
-        FORBIDDEN_GLOBAL_OBJECT_BASES.has(unwrapExpression(expr.expression).text) &&
-        expr.name.text === 'Image'
-      ) {
-        report(node, `new ${unwrapExpression(expr.expression).text}.Image`);
       }
     } else if (ts.isIdentifier(node)) {
       if (FORBIDDEN_IDENTIFIERS.has(node.text)) {

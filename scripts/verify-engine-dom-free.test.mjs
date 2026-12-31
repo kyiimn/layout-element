@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F: Blocked cases (14 total)
+// P63.1-M-F + P63.2-M-A: Blocked cases (24 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -45,6 +45,16 @@ const mustFail = [
   "const { window: w } = self;",
   "const { navigator: n } = globalThis;",
   "export const img = new globalThis.Image();",
+  'export const { "document": d } = globalThis;',
+  'export const { ["document"]: d } = globalThis;',
+  "export const { [`window`]: w } = self;",
+  "let d: unknown; ({ document: d } = globalThis);",
+  'let d: unknown; ({ ["document"]: d } = self);',
+  "export const f = ({ document: d } = globalThis) => d;",
+  "export const { a: { window: w } = globalThis } = { a: undefined as any };",
+  'export const i = new globalThis["Image"]();',
+  "export const I = globalThis.Image;",
+  "export const { Image: Img } = globalThis;",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -53,13 +63,16 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F: Allowed cases (5 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A: Allowed cases (8 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
   "export const ok = (s: string) => !/foo/.test(s);",
   "export const ratio = (a: number, b: number) => a / b;",
   "export const xs = (data: { items?: number[] }) => data?.items;",
+  "export const pick = (res: { document: number }) => { const { document: d } = res; return d; };",
+  "export const assign = (res: { document: number }) => { let d = 0; ({ document: d } = res); return d; };",
+  "export const fromObj = (obj: { Image: string }) => obj.Image;",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);
