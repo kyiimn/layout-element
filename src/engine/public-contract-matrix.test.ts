@@ -3438,7 +3438,9 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(a.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
       expect(b.inkManager?.inks?.[nfc]).toEqual({ solidity: 0.9 });
     });
+  });
 
+  describe("Patch 60 — Public Contract Matrix (P60-M-A..C, G..I)", () => {
     it("P60-M-A (T2-01): updateMasterPage preserves textStyle/paragraphStyle and omits keys when absent", () => {
       const baseMaster = {
         id: "m1",
