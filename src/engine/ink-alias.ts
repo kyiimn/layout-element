@@ -137,3 +137,110 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
     }
   }
 };
+
+export interface RemapInkOverridesOptions {
+  /**
+   * 키 자체의 유효성 추가 검사 (예: `color-references.ts`의 `isValidInkManagerKey(nextKey)`).
+   * 생략 시 `FORBIDDEN_INK_KEYS` 차단만 수행한다.
+   */
+  isKeyAllowed?: (origKey: string, mappedKey: string) => boolean;
+  /**
+   * 비생존(리매핑된) 키의 타깃 허용 여부 (예: `color-references.ts`의 `!isNonSpotInkTarget(doc, nextKey)`).
+   */
+  isRemappedTargetAllowed?: (mappedKey: string) => boolean;
+  /**
+   * 리매핑된 `aliasTo`가 무효한지 판별 (예: `color-references.ts`의 `isInvalidAliasTarget(doc, aliasTo)`).
+   * `true`를 반환하면 해당 `aliasTo`를 제거한다.
+   */
+  isAliasTargetInvalid?: (aliasTo: string) => boolean;
+  /**
+   * 자기-alias 및 무효 aliasTo 제거 후 엔트리가 유효한지 판별.
+   */
+  isEntryValid: (mappedKey: string, entry: Record<string, unknown>) => boolean;
+  /**
+   * Pass 1/Pass 2 이후에도 미점유된 슬롯에 한해 무효 생존 키를 원형 보존할지 여부.
+   * `book-sync.ts`의 `targetHadInvalidEntries` 감지 계약 유지 시 `true`. 기본값 `false`.
+   */
+  preserveInvalidSurvivingFallback?: boolean;
+  /**
+   * 결과 맵을 `Object.create(null)`로 생성할지 여부. 기본값 `true`.
+   */
+  nullPrototype?: boolean;
+}
+
+/**
+ * `inkManager.inks` 맵의 키와 `aliasTo`를 단일 SSOT 3-Pass 규칙으로 리매핑한다.
+ */
+export const remapInkOverridesMap = (
+  inks: Record<string, unknown>,
+  remapKey: (name: string) => string,
+  options: RemapInkOverridesOptions,
+): Record<string, SpotInkOverride> => {
+  const result: Record<string, SpotInkOverride> =
+    options.nullPrototype === false ? {} : Object.create(null);
+  const nonSurviving: Array<[string, string, Record<string, unknown>]> = [];
+  const invalidSurvivingFallback: Array<[string, Record<string, unknown>]> = [];
+
+  const transformEntry = (
+    mappedKey: string,
+    rawValue: unknown,
+  ): Record<string, unknown> | undefined => {
+    if (!isPlainObjectRecord(rawValue)) return undefined;
+    const entry: Record<string, unknown> = { ...rawValue };
+    if (typeof entry.aliasTo === "string" && entry.aliasTo !== "") {
+      const nextAlias = remapKey(entry.aliasTo);
+      if (
+        options.isAliasTargetInvalid?.(nextAlias) ||
+        isSameInkPlate(mappedKey, nextAlias)
+      ) {
+        delete entry.aliasTo;
+      } else {
+        entry.aliasTo = nextAlias;
+      }
+    }
+    return entry;
+  };
+
+  for (const [origKey, rawVal] of Object.entries(inks)) {
+    const mappedKey = origKey !== "" ? remapKey(origKey) : origKey;
+    if (FORBIDDEN_INK_KEYS.has(origKey) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
+    if (options.isKeyAllowed && !options.isKeyAllowed(origKey, mappedKey)) continue;
+
+    const transformed = transformEntry(mappedKey, rawVal);
+    if (origKey === mappedKey) {
+      if (transformed !== undefined && options.isEntryValid(mappedKey, transformed)) {
+        result[mappedKey] = transformed as SpotInkOverride;
+      } else if (options.preserveInvalidSurvivingFallback) {
+        invalidSurvivingFallback.push([
+          mappedKey,
+          (transformed ?? (isPlainObjectRecord(rawVal) ? { ...rawVal } : rawVal)) as Record<string, unknown>,
+        ]);
+      }
+    } else {
+      if (options.isRemappedTargetAllowed && !options.isRemappedTargetAllowed(mappedKey)) continue;
+      if (transformed !== undefined) {
+        nonSurviving.push([origKey, mappedKey, transformed]);
+      }
+    }
+  }
+
+  nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (const [, mappedKey, transformed] of nonSurviving) {
+    if (
+      !Object.prototype.hasOwnProperty.call(result, mappedKey) &&
+      options.isEntryValid(mappedKey, transformed)
+    ) {
+      result[mappedKey] = transformed as SpotInkOverride;
+    }
+  }
+
+  if (options.preserveInvalidSurvivingFallback) {
+    for (const [mappedKey, fallbackVal] of invalidSurvivingFallback) {
+      if (!Object.prototype.hasOwnProperty.call(result, mappedKey)) {
+        result[mappedKey] = fallbackVal as SpotInkOverride;
+      }
+    }
+  }
+
+  return result;
+};

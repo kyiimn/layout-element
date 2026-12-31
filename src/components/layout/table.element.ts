@@ -26,7 +26,7 @@ import {
   strokeDasharrayForBorderStyle,
   resolveTextFramePpm,
   isVisibleColorOverprint,
-  resolveOptionalCssColor,
+  resolveShapePaintCssColor,
 } from "@/utils";
 import {
   resolveNoteHitFromClientPoint,
@@ -616,14 +616,21 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      const trimmedSegColor = seg.color.trim();
-      if (trimmedSegColor === SYSTEM_SWATCH_NONE) continue;
+      const rawSegColor = typeof seg.color === "string" ? seg.color : "";
+      const trimmedSegColor = rawSegColor.trim();
+      if (trimmedSegColor === SYSTEM_SWATCH_NONE || trimmedSegColor === "default") continue;
       const widthPx = Math.ceil(seg.width * ppm);
       if (widthPx <= 0) continue;
-      const resolvedSegColor = trimmedSegColor !== '' ? trimmedSegColor : SYSTEM_SWATCH_BLACK;
-      const cssColor = resolveOptionalCssColor(resolvedSegColor, seg.tint);
-      if (!cssColor || cssColor === 'transparent') continue;
-      const segOverprintActive = isVisibleColorOverprint(resolvedSegColor, seg.overprint, cssColor, seg.tint);
+      // 빈 문자열만 암묵 [Black] 기본값, 커스텀 스와치는 미트림 원본을 유지(WU-P58-04 exact-match)
+      const effectiveSegColor = trimmedSegColor !== "" ? rawSegColor : SYSTEM_SWATCH_BLACK;
+      const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);
+      if (!cssColor || cssColor === "transparent") continue;
+      const segOverprintActive = isVisibleColorOverprint(
+        effectiveSegColor,
+        seg.overprint,
+        cssColor,
+        seg.tint,
+      );
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
       const dasharray = strokeDasharrayForBorderStyle(seg.style, widthPx);

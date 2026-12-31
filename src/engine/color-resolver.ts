@@ -2165,8 +2165,21 @@ export class ColorResolver {
 }
 
 /**
+ * 비텍스트 페인트(배경·테두리·직선·대각선·이미지 착색)에서
+ * 인쇄 색상/스펙 방출을 생략해야 하는 스와치명인지 판별한다.
+ * DOM `resolveShapePaintCssColor`(`P56.1-M-H`)와 1:1 대칭 계약을 유지한다.
+ */
+export function isSkippableShapePaintColorName(colorName: unknown): boolean {
+  if (typeof colorName !== "string") return true;
+  const trimmed = colorName.trim();
+  return trimmed === "" || trimmed === SYSTEM_SWATCH_NONE || trimmed === "default";
+}
+
+/**
  * 선택적 인쇄 색상 스펙을 단일 SSOT로 해석한다.
- * - `colorRegistry` 미준비, 빈 문자열, `[None]` 스와치에서는 `undefined`(키 생략)로 단락한다.
+ * - `colorRegistry` 미준비, 빈 문자열, `[None]`, `"default"` 스와치에서는 `undefined`(키 생략)로 단락한다.
+ * - `WU-P58-04` exact-match 계약: 시스템 4종 trim은 `ColorResolver._canonicalizeLookupName`에 위임하고
+ *   커스텀 스와치명은 미트림 원본을 그대로 전달한다.
  */
 export function resolveOptionalPrintColorSpec(
   colorRegistry: { ready?: boolean; getPrintColorSpec?: ColorResolver["getPrintColorSpec"] } | null | undefined,
@@ -2177,13 +2190,29 @@ export function resolveOptionalPrintColorSpec(
     !colorRegistry ||
     colorRegistry.ready === false ||
     typeof colorRegistry.getPrintColorSpec !== "function" ||
-    typeof colorName !== "string"
+    isSkippableShapePaintColorName(colorName)
   ) {
     return undefined;
   }
-  const trimmed = colorName.trim();
-  if (trimmed === "" || trimmed === SYSTEM_SWATCH_NONE) {
+  return colorRegistry.getPrintColorSpec(colorName as string, options);
+}
+
+/**
+ * 비텍스트 페인트의 레거시 CMYK 값을 단일 SSOT로 해석한다.
+ * - `resolveOptionalPrintColorSpec`과 동일한 단락 조건(`""` / `[None]` / `"default"`)을 공유한다.
+ * - 커스텀 스와치는 미트림 원본을 `colorRegistry.get`에 전달해 `WU-P58-04` exact-match 계약을 보존한다.
+ */
+export function resolveOptionalPrintCmyk(
+  colorRegistry: { ready?: boolean; get?: ColorResolver["get"] } | null | undefined,
+  colorName: string | undefined,
+): CMYKColor | undefined {
+  if (
+    !colorRegistry ||
+    colorRegistry.ready === false ||
+    typeof colorRegistry.get !== "function" ||
+    isSkippableShapePaintColorName(colorName)
+  ) {
     return undefined;
   }
-  return colorRegistry.getPrintColorSpec(trimmed, options);
+  return colorRegistry.get(colorName as string);
 }

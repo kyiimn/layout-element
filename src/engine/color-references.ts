@@ -49,8 +49,8 @@ import {
 } from "./color-resolver";
 import {
   breakInkAliasCycles,
+  remapInkOverridesMap,
   FORBIDDEN_INK_KEYS,
-  isSameInkPlate,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
@@ -514,56 +514,17 @@ export const visitDocumentColorSlots = (
       }
     }
   } else if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks)) {
-    const entries = Object.entries(doc.inkManager.inks)
-      .filter((pair): pair is [string, import("@/types").SpotInkOverride] => isPlainObjectRecord(pair[1]))
-      .map(([key, value]) => ({
-        key,
-        nextKey: key !== "" ? mapper(key) : key,
-        value,
-      }));
-    const mappedInks: Record<string, import("@/types").SpotInkOverride> = {};
-    const remapValue = (
-      value: import("@/types").SpotInkOverride,
-    ): import("@/types").SpotInkOverride => {
-      const nextValue = { ...value };
-      if (typeof nextValue.aliasTo === "string" && nextValue.aliasTo !== "") {
-        nextValue.aliasTo = mapper(nextValue.aliasTo);
-        if (isInvalidAliasTarget(doc, nextValue.aliasTo)) {
-          delete nextValue.aliasTo;
-        }
-      }
-      return nextValue;
-    };
-    // Pass 1: names that survive unchanged take precedence over remapped sources.
-    for (const { key, nextKey, value } of entries) {
-      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey) || !isValidInkManagerKey(nextKey)) continue;
-      if (nextKey !== key) continue;
-      const nextValue = remapValue(value);
-      if (nextValue.aliasTo !== undefined && isSameInkPlate(nextKey, nextValue.aliasTo)) {
-        delete nextValue.aliasTo;
-      }
-      mappedInks[nextKey] = nextValue;
-    }
-    // Pass 2: remapped keys only fill slots not already owned by surviving keys.
-    // Sort by source key so collisions between multiple remapped keys mapping
-    // to the same target are deterministic (alphabetically first source wins)
-    // regardless of object key insertion order. A surviving target key always
-    // takes precedence over remapped sources.
-    const remappedEntries = entries
-      .filter((entry) => entry.nextKey !== entry.key)
-      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    for (const { key, nextKey, value } of remappedEntries) {
-      if (FORBIDDEN_INK_KEYS.has(key) || FORBIDDEN_INK_KEYS.has(nextKey) || !isValidInkManagerKey(nextKey)) continue;
-      if (nextKey === key) continue;
-      if (isNonSpotInkTarget(doc, nextKey)) continue;
-      if (!Object.prototype.hasOwnProperty.call(mappedInks, nextKey)) {
-        const nextValue = remapValue(value);
-        if (nextValue.aliasTo !== undefined && isSameInkPlate(nextKey, nextValue.aliasTo)) {
-          delete nextValue.aliasTo;
-        }
-        mappedInks[nextKey] = nextValue;
-      }
-    }
+    const mappedInks = remapInkOverridesMap(
+      doc.inkManager.inks,
+      mapper,
+      {
+        isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
+        isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
+        isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
+        isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
+        nullPrototype: false,
+      },
+    );
     breakInkAliasCycles(mappedInks);
     for (const [inkKey, override] of Object.entries(mappedInks)) {
       if (Object.keys(override).length === 0) {
@@ -1162,8 +1123,38 @@ const expandTintDependents = (
 export const remapDocumentColorNamesInPlace = (
   doc: DocumentData,
   mapper: (name: string) => string,
-): void => {
-  visitDocumentColorSlots(doc, mapper);
+): boolean => {
+  let changed = false;
+  visitDocumentColorSlots(doc, (name) => {
+    const next = mapper(name);
+    if (next !== name) changed = true;
+    return next;
+  });
+  return changed;
+};
+
+/**
+ * 문서를 변이하지 않고 `mapper`에 의해 변경될 색상 참조 슬롯이 하나 이상 존재하는지 판별한다.
+ * `book-sync.ts`의 2-Phase 드리프트 감지와 동기화 실행 간 1:1 대칭 보장에 사용한다.
+ */
+export const hasRemappableDocumentColorNames = (
+  doc: DocumentData,
+  mapper: (name: string) => string,
+  includeInkManager = false,
+): boolean => {
+  let changed = false;
+  visitDocumentColorSlots(
+    doc,
+    (name) => {
+      const next = mapper(name);
+      if (next !== name) changed = true;
+      return name;
+    },
+    undefined,
+    true,
+    includeInkManager,
+  );
+  return changed;
 };
 
 const cleanupDependentsFixpoint = (

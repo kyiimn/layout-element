@@ -16,6 +16,7 @@ import {
   findUnusedSwatches,
   mergeColorsInDocumentData,
   normalizeColorSetEntries,
+  remapDocumentColorNamesInPlace,
   renameColorInDocumentData,
   replaceColorInDocumentData,
 } from "./color-references";
@@ -1467,5 +1468,24 @@ describe("P50 matrix B: color-references input guards, transitive DAG cycles, cl
     } as unknown as DocumentData;
     const merged = mergeColorsInDocumentData(sharedDoc, ["First", "Second"], "Merged");
     expect(Object.keys(merged.colors ?? {})).toEqual(["Merged", "Middle"]);
+  });
+
+  it("P63-M-E (T2-02, T2-05): remapDocumentColorNamesInPlace preserves valid NFD override over self-alias NFC and returns boolean", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const doc = {
+      pages: [],
+      colors: { [nfc]: baseSpot(nfc), [nfd]: baseSpot(nfd) },
+      inkManager: {
+        inks: {
+          [nfc]: { aliasTo: nfd },
+          [nfd]: { convertToProcess: true },
+        },
+      },
+    } as unknown as DocumentData;
+    const changed = remapDocumentColorNamesInPlace(doc, (name) => (name === nfd ? nfc : name));
+    expect(changed).toBe(true);
+    expect(doc.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
+    expect(remapDocumentColorNamesInPlace(doc, (name) => name)).toBe(false);
   });
 });

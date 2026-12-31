@@ -450,4 +450,124 @@ describe("detectBookSyncDrift — 동기화 패리티", () => {
     expect(JSON.stringify(target)).toBe(targetSnapshot);
     expect(JSON.stringify(book)).toBe(bookSnapshot);
   });
+
+  it("P63-M-F (T2-03): planColors resolves intra-source NFC/NFD collisions NFC-first regardless of key order", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const spotA = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      spotName: nfc,
+    };
+    const spotB = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: nfd,
+    };
+    const makeBaseDoc = (id: string, overrides: Partial<DocumentData>): DocumentData => ({
+      id,
+      pageWidth: 210,
+      pageHeight: 297,
+      textStyle: {},
+      pages: [],
+      ...overrides,
+    } as DocumentData);
+    const run = (colors: NonNullable<DocumentData["colors"]>) => {
+      const src = makeBaseDoc("src", { colors });
+      const tgt = makeBaseDoc("tgt", { colors: {} });
+      return synchronizeBookDocument(src, tgt, { colors: true });
+    };
+    const { document: doc1 } = run({ [nfc]: spotA, [nfd]: spotB });
+    const { document: doc2 } = run({ [nfd]: spotB, [nfc]: spotA });
+    expect(doc1.colors?.[nfc]).toEqual(spotA);
+    expect(doc2.colors?.[nfc]).toEqual(spotA);
+    expect(doc1.colors?.[nfd]).toBeUndefined();
+    expect(doc2.colors?.[nfd]).toBeUndefined();
+  });
+
+  it("P63-M-G (T2-04): remapInkManagerByNfcMap keeps valid NFD override over self-alias-only NFC entry", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const spot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: nfc,
+    };
+    const makeBaseDoc = (id: string, overrides: Partial<DocumentData>): DocumentData => ({
+      id,
+      pageWidth: 210,
+      pageHeight: 297,
+      textStyle: {},
+      pages: [],
+      ...overrides,
+    } as DocumentData);
+    const src = makeBaseDoc("src", { colors: { [nfc]: spot } });
+    const tgt = makeBaseDoc("tgt", {
+      colors: { [nfd]: spot },
+      inkManager: { inks: { [nfc]: { aliasTo: nfd }, [nfd]: { convertToProcess: true } } },
+    });
+    const { document: syncedDoc } = synchronizeBookDocument(src, tgt, { colors: true });
+    expect(syncedDoc.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
+  });
+
+  it("P63-M-H (T2-05): detectBookSyncDrift and synchronizeBookDocument agree on body-only NFD remap", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const spot = {
+      kind: "base" as const,
+      colorType: "spot" as const,
+      colorModel: "cmyk" as const,
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: nfc,
+    };
+    const makeBaseDoc = (id: string, overrides: Partial<DocumentData>): DocumentData => ({
+      id,
+      pageWidth: 210,
+      pageHeight: 297,
+      textStyle: {},
+      pages: [],
+      ...overrides,
+    } as DocumentData);
+    const src = makeBaseDoc("doc-source", { colors: { [nfd]: { ...spot, spotName: nfd } } });
+    const tgt = makeBaseDoc("doc-target", {
+      colors: { [nfc]: spot },
+      textStyle: { color: nfd },
+    });
+    const book = makeBook(
+      [
+        { id: "doc-source", title: "소스", sourceRef: "s.pubx" },
+        { id: "doc-target", title: "대상", sourceRef: "t.pubx" },
+      ],
+      "doc-source",
+    );
+    const drift1 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", tgt],
+      ]),
+      { colors: true },
+    );
+    expect(drift1.driftedDocumentIds).toEqual(["doc-target"]);
+
+    const { document: syncedDoc, report: syncedReport } = synchronizeBookDocument(src, tgt, { colors: true });
+    expect(syncedReport.updated).toContain(`color:${nfc}`);
+    expect(syncedDoc.textStyle?.color).toBe(nfc);
+
+    const drift2 = detectBookSyncDrift(
+      book,
+      new Map([
+        ["doc-source", src],
+        ["doc-target", syncedDoc],
+      ]),
+      { colors: true },
+    );
+    expect(drift2.driftedDocumentIds).toEqual([]);
+  });
 });

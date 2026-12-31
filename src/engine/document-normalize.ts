@@ -58,6 +58,7 @@ import { visitDocumentColorSlots } from "./color-references";
 import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
+  remapInkOverridesMap,
   isSameInkPlate,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
@@ -1488,30 +1489,13 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       });
     }
     if (isPlainObjectRecord(raw.inkManager) && isPlainObjectRecord(raw.inkManager.inks)) {
-      const remappedInks: Record<string, unknown> = Object.create(null);
-      const nonSurviving: Array<[string, string, unknown]> = [];
-      for (const [inkKey, inkVal] of Object.entries(raw.inkManager.inks)) {
-        const mappedKey = remapName(inkKey);
-        if (FORBIDDEN_INK_KEYS.has(inkKey) || FORBIDDEN_INK_KEYS.has(mappedKey)) {
-          continue;
-        }
-        const mappedVal =
-          isPlainObjectRecord(inkVal) && typeof inkVal.aliasTo === "string"
-            ? { ...inkVal, aliasTo: remapName(inkVal.aliasTo) }
-            : inkVal;
-        if (mappedKey === inkKey) {
-          remappedInks[mappedKey] = mappedVal;
-        } else {
-          nonSurviving.push([inkKey, mappedKey, mappedVal]);
-        }
-      }
-      // WU-P59-09B (T2-06): color-references.ts와 동일한 결정론적 코드포인트 정렬로 충돌 해소
-      nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-      for (const [, mappedKey, mappedVal] of nonSurviving) {
-        if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
-          remappedInks[mappedKey] = mappedVal;
-        }
-      }
+      const remappedInks = remapInkOverridesMap(
+        raw.inkManager.inks,
+        remapName,
+        {
+          isEntryValid: (_mappedKey, entry) => sanitizeSpotInkOverride(entry) !== undefined,
+        },
+      );
       inkManagerInput = { ...raw.inkManager, inks: remappedInks };
     }
   }

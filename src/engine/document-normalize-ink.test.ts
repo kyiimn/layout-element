@@ -409,4 +409,40 @@ describe("normalizeDocumentData — strict Ink Manager field normalization (WU-1
       BadAlias: { solidity: 0.3 },
     });
   });
+
+  it("P63-M-D (T2-01/06): normalizeDocumentData strips self-alias before validity check so NFD override survives", () => {
+    const nfc = "Caf\u00e9";
+    const nfd = nfc.normalize("NFD");
+    const baseColors = {
+      [nfc]: {
+        kind: "base" as const,
+        colorType: "spot" as const,
+        colorModel: "cmyk" as const,
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: nfc,
+      },
+      [nfd]: {
+        kind: "base" as const,
+        colorType: "spot" as const,
+        colorModel: "cmyk" as const,
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: nfd,
+      },
+    };
+    const resEmpty = normalizeDocumentData(
+      makeDoc({
+        colors: baseColors,
+        inkManager: { inks: { [nfc]: {} as never, [nfd]: { convertToProcess: true } } },
+      }),
+    );
+    expect(resEmpty.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
+
+    const resSelfAlias = normalizeDocumentData(
+      makeDoc({
+        colors: baseColors,
+        inkManager: { inks: { [nfc]: { aliasTo: nfd }, [nfd]: { convertToProcess: true } } },
+      }),
+    );
+    expect(resSelfAlias.inkManager?.inks?.[nfc]).toEqual({ convertToProcess: true });
+  });
 });

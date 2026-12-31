@@ -26,7 +26,7 @@ import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
 import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
-import { resolveOptionalCssColor } from "@/utils";
+import { normalizeLookupColorName, resolveCssColorName } from "@/utils";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -67,12 +67,14 @@ const resolveCanvasColorSafe = (
   name: string,
   tint: number | undefined,
 ): string => {
-  const trimmed = name.trim();
-  const effective = trimmed !== '' ? trimmed : SYSTEM_SWATCH_BLACK;
+  const lookup = normalizeLookupColorName(name);
+  const effective = lookup !== "" ? lookup : SYSTEM_SWATCH_BLACK;
+  const resolvedName = effective === "default" ? SYSTEM_SWATCH_BLACK : effective;
   try {
-    return colorRegistry.getCSSColor(effective, tint);
+    return colorRegistry.getCSSColor(resolvedName, tint);
   } catch {
-    return resolveOptionalCssColor(effective, tint) ?? 'transparent';
+    const css = resolveCssColorName(resolvedName, tint);
+    return css.startsWith("#") || css === "transparent" ? css : "transparent";
   }
 };
 

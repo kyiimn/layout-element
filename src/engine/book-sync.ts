@@ -38,7 +38,9 @@ import {
   decomposeProcessSwatch,
   mergeMixedComponents,
   remapDocumentColorNamesInPlace,
+  visitDocumentColorSlots,
 } from "./color-references";
+import { remapInkOverridesMap } from "./ink-alias";
 import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
 import {
   cleanMasterColorDefaults,
@@ -527,7 +529,7 @@ const planColors = (
       events.push({ category: "colors", kind: "updated", key: name });
     }
   };
-  // Pass 1: Base 스와치를 먼저 확정해 양방향 NFC/NFD 판 충돌 및 nfcRemapMap을 완전히 구축한다.
+  // Pass 1: Base 스와치를 NFC 우선 정렬로 확정해 비정규 source.colors 내 NFC/NFD 충돌을 결정론적으로 해소한다.
   const baseNames: string[] = [];
   const nonBaseNames: string[] = [];
   for (const name of names) {
@@ -541,7 +543,35 @@ const planColors = (
       nonBaseNames.push(name);
     }
   }
-  for (const name of baseNames) processColorEntry(name, false);
+  baseNames.sort((a, b) => {
+    const aNfc = a === a.normalize("NFC") ? 0 : 1;
+    const bNfc = b === b.normalize("NFC") ? 0 : 1;
+    return aNfc - bNfc;
+  });
+  const handledSourceSpotPlates = new Map<string, string>();
+  for (const name of baseNames) {
+    const sourceColor = source[name];
+    const incomingNorm = sourceColor !== undefined
+      ? tryNormalizeSwatchEntry(canonicalizeSyncSwatch(sourceColor))
+      : undefined;
+    if (
+      incomingNorm?.kind === "base" &&
+      incomingNorm.colorType === "spot" &&
+      incomingNorm.systemRole === undefined
+    ) {
+      const plateKey = normalizeSpotPlateKey(name);
+      const winnerKey = handledSourceSpotPlates.get(plateKey);
+      if (winnerKey !== undefined) {
+        const finalTargetKey = nfcRemapMap.get(winnerKey) ?? winnerKey;
+        if (name !== finalTargetKey && !nfcRemapMap.has(name)) {
+          nfcRemapMap.set(name, finalTargetKey);
+        }
+        continue;
+      }
+      handledSourceSpotPlates.set(plateKey, name);
+    }
+    processColorEntry(name, false);
+  }
   // Pass 2: 의존 tint/mixed-ink는 nfcRemapMap으로 선리매핑한 뒤 비교·반영한다(sync ↔ drift 멱등성 보장).
   for (const name of nonBaseNames) processColorEntry(name, true);
   if (nfcRemapMap.size > 0) {
@@ -1044,49 +1074,63 @@ const remapInkManagerByNfcMap = (
     return inkManager;
   }
   const cloned = clone(inkManager);
-  const remappedInks: Record<string, SpotInkOverride> = Object.create(null);
-  const nonSurviving: Array<[string, string, SpotInkOverride]> = [];
-  const invalidSurvivingFallback: Array<[string, SpotInkOverride]> = [];
-  const remapEntry = (v: SpotInkOverride): SpotInkOverride => {
-    const entry = clone(v);
-    if (entry && typeof entry === "object" && typeof entry.aliasTo === "string") {
-      entry.aliasTo = nfcMap.get(entry.aliasTo) ?? entry.aliasTo;
-    }
-    return entry;
-  };
-  // Pass 1: 유효 생존 키(k === mappedKey && sanitizeSpotInkOverride !== undefined) 최우선 배치
-  for (const [k, v] of Object.entries(cloned.inks ?? {})) {
-    const mappedKey = nfcMap.get(k) ?? k;
-    if (FORBIDDEN_INK_KEYS.has(k) || FORBIDDEN_INK_KEYS.has(mappedKey)) continue;
-    const remapped = remapEntry(v);
-    if (k === mappedKey) {
-      if (sanitizeSpotInkOverride(remapped) !== undefined) {
-        remappedInks[mappedKey] = remapped;
-      } else {
-        invalidSurvivingFallback.push([mappedKey, remapped]);
-      }
-    } else {
-      nonSurviving.push([k, mappedKey, remapped]);
-    }
-  }
-  // Pass 2: 코드포인트 오름차순 유효 비생존 키 병합
-  nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  for (const [, mappedKey, remapped] of nonSurviving) {
-    if (
-      !Object.prototype.hasOwnProperty.call(remappedInks, mappedKey) &&
-      sanitizeSpotInkOverride(remapped) !== undefined
-    ) {
-      remappedInks[mappedKey] = remapped;
-    }
-  }
-  // Pass 3: 미점유 시에만 무효 생존 키를 원형 보존해 targetHadInvalidEntries 정리 계약 유지
-  for (const [mappedKey, remapped] of invalidSurvivingFallback) {
-    if (!Object.prototype.hasOwnProperty.call(remappedInks, mappedKey)) {
-      remappedInks[mappedKey] = remapped;
-    }
-  }
-  cloned.inks = remappedInks;
+  cloned.inks = remapInkOverridesMap(
+    cloned.inks as Record<string, unknown>,
+    (name) => nfcMap.get(name) ?? name,
+    {
+      isEntryValid: (_mappedKey, entry) => sanitizeSpotInkOverride(entry) !== undefined,
+      preserveInvalidSurvivingFallback: true,
+    },
+  );
   return cloned;
+};
+
+const collectRemappedBodyColorKeys = (
+  doc: DocumentData,
+  nfcRemapMap: ReadonlyMap<string, string> | undefined,
+  deletedMixedKeys: ReadonlySet<string> | undefined,
+): string[] => {
+  const hasNfc = nfcRemapMap !== undefined && nfcRemapMap.size > 0;
+  const hasDeleted = deletedMixedKeys !== undefined && deletedMixedKeys.size > 0;
+  if (!hasNfc && !hasDeleted) return [];
+  const bodyOnly = {
+    textStyle: doc.textStyle,
+    paragraphStyle: doc.paragraphStyle,
+    pages: doc.pages,
+    children: doc.children,
+  } as DocumentData;
+  const touchedTargets = new Set<string>();
+  const checkMapper = (name: string): string => {
+    const afterNfc = hasNfc ? (nfcRemapMap.get(name) ?? name) : name;
+    const afterDel = hasDeleted && deletedMixedKeys.has(afterNfc) ? SYSTEM_SWATCH_BLACK : afterNfc;
+    if (afterDel !== name) {
+      touchedTargets.add(afterDel);
+    }
+    return name;
+  };
+  visitDocumentColorSlots(bodyOnly, checkMapper, undefined, true, false);
+  return Array.from(touchedTargets).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+};
+
+const promoteUnchangedColorEventsForBodyRemap = (
+  events: BookSyncPlanEvent[],
+  touchedTargetKeys: readonly string[],
+): BookSyncPlanEvent[] => {
+  if (touchedTargetKeys.length === 0) return events;
+  const next = events.map((e) => ({ ...e }));
+  for (const key of touchedTargetKeys) {
+    const hasMut = next.some(
+      (e) => e.category === "colors" && e.key === key && (e.kind === "added" || e.kind === "updated"),
+    );
+    if (hasMut) continue;
+    const unchanged = next.find((e) => e.category === "colors" && e.key === key && e.kind === "unchanged");
+    if (unchanged) {
+      unchanged.kind = "updated";
+    } else {
+      next.push({ category: "colors", kind: "updated", key });
+    }
+  }
+  return next;
 };
 
 const remapMixedInkGroupsByNfcMap = (
@@ -1152,7 +1196,15 @@ export const synchronizeBookDocument = (
   };
 
   const colorsOutcome = planColors(source.colors, working.colors, options);
-  const colors = recordOutcome(colorsOutcome);
+  const bodyRemapKeys = collectRemappedBodyColorKeys(
+    target,
+    colorsOutcome.nfcRemapMap,
+    colorsOutcome.deletedMixedKeys,
+  );
+  const colors = recordOutcome({
+    ...colorsOutcome,
+    events: promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys),
+  });
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
   if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
@@ -1381,6 +1433,12 @@ const planDocumentSyncEvents = (
   options: BookSyncOptions,
 ): BookSyncPlanEvent[] => {
   const colorsOutcome = planColors(source.colors, target.colors, options);
+  const bodyRemapKeys = collectRemappedBodyColorKeys(
+    target,
+    colorsOutcome.nfcRemapMap,
+    colorsOutcome.deletedMixedKeys,
+  );
+  const colorEvents = promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys);
   const validColorNames = buildValidColorNames(colorsOutcome.next);
   const remappedSource = remapColorDependentSlices(
     source,
@@ -1393,7 +1451,7 @@ const planDocumentSyncEvents = (
     colorsOutcome.deletedMixedKeys,
   );
   return [
-    ...colorsOutcome.events,
+    ...colorEvents,
     ...planNamedStyles(remappedSource.styles, remappedTarget.styles, options).events,
     ...planMixedInkGroups(
       remappedSource.mixedInkGroups,

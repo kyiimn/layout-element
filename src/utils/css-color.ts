@@ -14,7 +14,7 @@ export type DomOverprintOptions = {
   applyInkManagerOverrides?: boolean;
 };
 
-const normalizeLookupColorName = (raw: string): string => {
+export const normalizeLookupColorName = (raw: string): string => {
   const trimmed = raw.trim();
   if (trimmed === "") return "";
   if (
@@ -140,7 +140,12 @@ export const resolveCssColorName = (name: string, tint?: number): string => {
   try {
     return ColorRegistry.getInstance().getCSSColor(effectiveName, tint);
   } catch {
-    return lookup === "" || lookup === "default" ? formatBlackFallbackTintHex(tint) : lookup;
+    if (lookup === "" || lookup === "default" || lookup === SYSTEM_SWATCH_BLACK) {
+      return formatBlackFallbackTintHex(tint);
+    }
+    if (lookup === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
+    if (lookup === SYSTEM_SWATCH_NONE) return "transparent";
+    return lookup;
   }
 };
 

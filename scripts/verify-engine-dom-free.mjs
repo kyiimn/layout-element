@@ -31,6 +31,9 @@ const TOKENS = [
   /\bdocument\./,
   /\bwindow\./,
   /(?<![.\w$])(?:window|document)(?!\s*\?:|\s*:|\w|\$)/,
+  /\?\s*(?:window|document)\s*:/,
+  /\bcustomElements\b/,
+  /\bgetSelection\b/,
   /\bnavigator\./,
   /\blocation\./,
   /\bscreen\./,
@@ -104,10 +107,10 @@ function collectTs(dir, out = []) {
 }
 
 const RAW_TOKENS = [
-  /\b(?:globalThis|self)\s*(?:\?\.\s*)?\[\s*['"`](?:window|document|navigator|location|screen|localStorage|sessionStorage)['"`]\s*\]/,
+  /\b(?:globalThis|self)\s*(?:\?\.\s*)?\[\s*['"`](?:window|document|navigator|location|screen|localStorage|sessionStorage)['"`](?:\s+as\s+[^\]\n]+)?\s*\]/,
 ];
 
-/** 주석(`//`, `/* *\/`)만 공백으로 치환한 코드를 반환한다 (대괄호 DOM 전역 접근 검사 전용). */
+/** 주석(`//`, `/* *\/`)만 공백으로 치환한 코드를 반환한다 (대괄호 DOM 전역 접근 검사 전용, 문자열 리터럴 보존). */
 function stripCommentsOnly(src) {
   const out = [];
   let i = 0;
@@ -122,6 +125,25 @@ function stripCommentsOnly(src) {
     if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' ', ' '); continue; }
     if (src[i] === '/' && src[i + 1] === '/') {
       while (i < n && src[i] !== '\n') { out.push(' '); i++; }
+      continue;
+    }
+    if (src[i] === '"' || src[i] === "'" || src[i] === '`') {
+      const q = src[i];
+      out.push(q);
+      i++;
+      while (i < n) {
+        if (src[i] === '\\' && i + 1 < n) {
+          out.push(src[i], src[i + 1]);
+          i += 2;
+          continue;
+        }
+        out.push(src[i]);
+        if (src[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
       continue;
     }
     out.push(src[i]);
@@ -154,7 +176,8 @@ const REGEX_PREFIX_TOKENS = new Set([
   ')_ctrl', '}_block',
 ]);
 
-function canStartRegex(prevToken, prevWord) {
+function canStartRegex(prevToken, prevWord, bangIsPostfix) {
+  if (prevToken === '!') return !bangIsPostfix;
   if (REGEX_PREFIX_TOKENS.has(prevToken)) return true;
   return REGEX_PREFIX_KEYWORDS.has(prevWord);
 }
@@ -168,6 +191,7 @@ function stripCommentsAndStrings(src) {
   let prevNonWs = '';
   let prevWord = '';
   let prevWasDot = false;
+  let bangIsPostfix = false;
   const parenIsCtrlStack = [];
   const braceIsExprStack = [];
   // Stack of brace depths for active template literal `${ ... }` interpolations.
@@ -245,7 +269,7 @@ function stripCommentsAndStrings(src) {
       while (i < n && src[i] !== '\n') { out.push(' '); i++; }
       continue;
     }
-    if (src[i] === '/' && canStartRegex(prevNonWs, prevWord)) {
+    if (src[i] === '/' && canStartRegex(prevNonWs, prevWord, bangIsPostfix)) {
       consumeRegexLiteral();
       continue;
     }
@@ -358,6 +382,17 @@ function stripCommentsAndStrings(src) {
     }
     out.push(ch);
     if (!/\s/.test(ch)) {
+      if (ch === '!') {
+        bangIsPostfix =
+          prevNonWs === ')' ||
+          prevNonWs === ']' ||
+          prevNonWs === "'" ||
+          prevNonWs === '"' ||
+          prevNonWs === '`' ||
+          (prevWord !== '' && !REGEX_PREFIX_KEYWORDS.has(prevWord));
+      } else {
+        bangIsPostfix = false;
+      }
       prevNonWs = ch;
       prevWord = '';
       prevWasDot = ch === '.';

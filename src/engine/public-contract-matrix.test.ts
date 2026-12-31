@@ -28,6 +28,7 @@ import {
   normalizeSpotPlateKey,
   normalizeSwatchEntry,
   resolveEffectiveSpotName,
+  resolveOptionalPrintCmyk,
   resolveOptionalPrintColorSpec,
   sanitizeSwatchForSerialization,
   tryNormalizeSwatchEntry,
@@ -38,6 +39,7 @@ import {
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
+  remapInkOverridesMap,
 } from "./ink-alias";
 import { clampTintPercent, clampUnitTint, normalizeOptionalTint } from "./tint";
 import {
@@ -4370,6 +4372,186 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolveOptionalPrintColorSpec(resolver, "[None]")).toBeUndefined();
       expect(resolveOptionalPrintColorSpec(resolver, " [None] ")).toBeUndefined();
       expect(resolveOptionalPrintColorSpec(resolver, "SpotRed")?.kind).toBe("spot");
+    });
+  });
+
+  describe("Patch 63 — Shape Paint & Ink Override SSOT Matrix (P63-M-A..C)", () => {
+    it("P63-M-A (T1-01, T1-02): resolveOptionalPrintColorSpec and resolveOptionalPrintCmyk share short-circuit and exact-match contract", () => {
+      const resolver = new ColorResolver();
+      resolver.init({ ...createDefaultSystemSwatches(), SpotRed: makeSpot("SpotRed") });
+      for (const skipped of ["", "   ", "[None]", " [None] ", "default", " default "]) {
+        expect(resolveOptionalPrintColorSpec(resolver, skipped)).toBeUndefined();
+        expect(resolveOptionalPrintCmyk(resolver, skipped)).toBeUndefined();
+      }
+      expect(resolveOptionalPrintColorSpec(resolver, " [Paper] ")?.kind).toBe("paper");
+      // Padded custom spot fails exact-match and falls back to K100 process
+      const paddedSpec = resolveOptionalPrintColorSpec(resolver, " SpotRed ");
+      expect(paddedSpec?.kind).toBe("process");
+      if (paddedSpec?.kind === "process") {
+        expect(paddedSpec.cmyk).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+      }
+      expect(resolveOptionalPrintCmyk(resolver, " SpotRed ")).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+    });
+
+    it("P63-M-B (T1-01, T1-02): FrameEngine and TableEngine omit default and keep exact-match for padded custom spot", () => {
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotRed: makeSpot("SpotRed") });
+      const fontEng = FontLoaderEngineImpl.create();
+      const pageData = {
+        id: "p-p63b",
+        pageNumber: 1,
+        width: 210,
+        height: 297,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            id: "f-def",
+            type: "frame",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: 50,
+            height: 50,
+            borderTopWidth: 1,
+            borderStyle: "solid",
+            borderColor: "default",
+            backgroundColor: " default ",
+            children: [],
+          },
+          {
+            id: "l-def",
+            type: "frame",
+            shape: "line",
+            position: "absolute",
+            left: 0,
+            top: 60,
+            width: 50,
+            height: 1,
+            lineStyle: { strokeColor: "default", strokeWidth: 1 },
+            children: [],
+          },
+          {
+            id: "f-pad",
+            type: "frame",
+            position: "absolute",
+            left: 0,
+            top: 70,
+            width: 50,
+            height: 50,
+            borderTopWidth: 1,
+            borderStyle: "solid",
+            borderColor: " SpotRed ",
+            backgroundColor: " SpotRed ",
+            children: [],
+          },
+          {
+            id: "tbl-p63b",
+            type: "table",
+            position: "absolute",
+            left: 60,
+            top: 0,
+            width: 40,
+            height: 20,
+            colWidths: [40],
+            rowHeights: [20],
+            children: [
+              {
+                type: "tr",
+                children: [
+                  {
+                    type: "td",
+                    backgroundColor: "default",
+                    diagonals: ["tl-br"],
+                    diagonalColor: " default ",
+                    diagonalWidth: 0.5,
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const docEng = DocumentEngine.create(makeMinimalDoc({ pages: [pageData as never] }), fontEng, colorEng);
+      const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+      pe.layout(pageData.children as never);
+      docEng.adoptPageEngines([pe]);
+      docEng.layout();
+
+      const fDef = pe.printPostData.find((it) => it.data.id === "f-def");
+      expect(fDef?.colorSpec).toBeUndefined();
+      expect(fDef?.backgroundColorSpec).toBeUndefined();
+      expect(fDef?.color).toBeUndefined();
+      expect(fDef?.backgroundColor).toBeUndefined();
+
+      const lDef = pe.printPostData.find((it) => it.data.id === "l-def");
+      expect(lDef?.colorSpec).toBeUndefined();
+      expect(lDef?.color).toBeUndefined();
+
+      const fPad = pe.printPostData.find((it) => it.data.id === "f-pad");
+      expect(fPad?.colorSpec?.kind).toBe("process");
+      expect(fPad?.backgroundColorSpec?.kind).toBe("process");
+
+      const tblCell = pe.printPostData.find((it) => it.diagonals !== undefined);
+      expect(tblCell?.backgroundColorSpec).toBeUndefined();
+      expect(tblCell?.backgroundColor).toBeUndefined();
+      expect(tblCell?.diagonals?.length ?? 0).toBe(0);
+    });
+
+    it("P63-M-C (T2-01/06, T2-02, T2-04): remapInkOverridesMap 3-pass removes self-alias before validity check", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const mapFn = (k: string) => (k === nfd ? nfc : k);
+      const isValid = (_k: string, e: Record<string, unknown>) =>
+        Object.keys(e).length > 0 && (e.convertToProcess === true || typeof e.aliasTo === "string");
+
+      // Empty surviving entry yields to valid NFD entry
+      expect(
+        remapInkOverridesMap({ [nfc]: {}, [nfd]: { convertToProcess: true } }, mapFn, { isEntryValid: isValid }),
+      ).toEqual({ [nfc]: { convertToProcess: true } });
+
+      // Self-alias-only surviving entry becomes empty first, yielding to valid NFD entry
+      expect(
+        remapInkOverridesMap(
+          { [nfc]: { aliasTo: nfd }, [nfd]: { convertToProcess: true } },
+          mapFn,
+          { isEntryValid: isValid },
+        ),
+      ).toEqual({ [nfc]: { convertToProcess: true } });
+
+      // Surviving entry with self-alias + convertToProcess keeps convertToProcess
+      expect(
+        remapInkOverridesMap(
+          { [nfc]: { aliasTo: nfd, convertToProcess: true }, [nfd]: { aliasTo: "Cyan" } },
+          mapFn,
+          { isEntryValid: isValid },
+        ),
+      ).toEqual({ [nfc]: { convertToProcess: true } });
+
+      // Non-object surviving entry yields to valid NFD entry
+      expect(
+        remapInkOverridesMap(
+          { [nfc]: null, [nfd]: { convertToProcess: true } },
+          mapFn,
+          { isEntryValid: isValid },
+        ),
+      ).toEqual({ [nfc]: { convertToProcess: true } });
+
+      // preserveInvalidSurvivingFallback preserves lone invalid surviving entry
+      const withFallback = remapInkOverridesMap(
+        { [nfc]: {} },
+        mapFn,
+        { isEntryValid: isValid, preserveInvalidSurvivingFallback: true },
+      );
+      expect(withFallback[nfc]).toEqual({});
+
+      // Forbidden keys are stripped
+      const rawPoison = JSON.parse('{"__proto__":{"convertToProcess":true}}') as Record<string, unknown>;
+      const cleaned = remapInkOverridesMap(rawPoison, mapFn, { isEntryValid: isValid });
+      expect(Object.prototype.hasOwnProperty.call(cleaned, "__proto__")).toBe(false);
     });
   });
 });

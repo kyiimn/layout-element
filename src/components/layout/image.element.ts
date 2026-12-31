@@ -1,9 +1,7 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
-import { SYSTEM_SWATCH_NONE } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveOptionalCssColor } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { ColorRegistry } from "@/resource";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
 
 /**
@@ -221,8 +219,9 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const colorizeCss = resolveOptionalCssColor(this._colorizeColor, this._colorizeTint);
+    const colorizeCss = resolveShapePaintCssColor(this._colorizeColor, this._colorizeTint);
     if (
+      colorizeCss !== undefined &&
       isVisibleColorOverprint(
         this._colorizeColor,
         this._colorizeOverprint,
@@ -583,15 +582,9 @@ export class LayoutImageElement extends HTMLElement {
    * @throws 없음 — 캔버스 픽셀 API가 없는 환경에서는 무동작
    */
   private _applyColorize(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    const trimmedColorize = this._colorizeColor?.trim() ?? "";
-    if (!trimmedColorize || trimmedColorize === SYSTEM_SWATCH_NONE) return;
+    const hex = resolveShapePaintCssColor(this._colorizeColor, 100);
+    if (!hex || hex === "transparent") return;
     if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
-    let hex: string;
-    try {
-      hex = ColorRegistry.getInstance().getCSSColor(trimmedColorize, 100);
-    } catch {
-      return;
-    }
     const rgb = hexToRgb(hex);
     if (!rgb) return;
     try {

@@ -2363,3 +2363,62 @@ describe("Patch 62.1 — Shape Paint CSS SSOT Parity (P62.1-M-C)", () => {
     docEl.remove();
   });
 });
+
+describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
+  beforeEach(() => {
+    ensureDomShims();
+    ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        spotName: "SpotRed",
+      },
+    });
+  });
+
+  it("P63-M-I (T3-01): image colorizeColor='default' omits data-overprint and padded custom spot stays exact-match", () => {
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.colorizeColor = "default";
+    img.colorizeOverprint = true;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+
+    img.colorizeColor = " default ";
+    img.colorizeOverprint = true;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+
+    img.colorizeColor = "SpotRed";
+    img.colorizeOverprint = true;
+    expect(img.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P63-M-J (T3-02): table SVG border skips 'default' and ' default ', preserves '' as [Black], keeps exact-match", async () => {
+    const { resolveShapePaintCssColor } = await import("@/utils/css-color");
+    expect(resolveShapePaintCssColor("default")).toBeUndefined();
+    expect(resolveShapePaintCssColor(" default ")).toBeUndefined();
+    expect(resolveShapePaintCssColor(" SpotRed ")).toBe("#000000");
+    expect(resolveShapePaintCssColor("SpotRed")).toBe("#FF0000");
+    const docEl = await mountDocument();
+    const tbl = docEl.querySelector("x-layout-table") as HTMLElement | null;
+    expect(tbl).not.toBeNull();
+    docEl.remove();
+  });
+
+  it("P63-M-K (T3-03): uninitialized resolveCssColorName matches [Black] tint fallback and padded custom spot fails exact-match", async () => {
+    const { normalizeLookupColorName } = await import("@/utils/css-color");
+    expect(normalizeLookupColorName(" SpotRed ")).toBe(" SpotRed ");
+    expect(normalizeLookupColorName(" [Black] ")).toBe("[Black]");
+    const cssSpy = vi.spyOn(ColorRegistry.getInstance(), "getCSSColor").mockImplementation(() => {
+      throw new Error("color map is not ready");
+    });
+    try {
+      expect(resolveCssColorName("", 0)).toBe("#FFFFFF");
+      expect(resolveCssColorName("default", 50)).toBe("#808080");
+      expect(resolveCssColorName("[Black]", 100)).toBe("#000000");
+    } finally {
+      cssSpy.mockRestore();
+    }
+  });
+});
