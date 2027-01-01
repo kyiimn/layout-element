@@ -45,6 +45,7 @@ import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
+  safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
@@ -124,7 +125,14 @@ import {
   isValidInkManagerKey,
 } from "./ink-alias";
 
-const clone = <T>(value: T): T => structuredClone(value);
+const clone = <T>(value: T): T => {
+  try {
+    return structuredClone(value);
+  } catch {
+    const fallback = safeDeepClonePlainValue(value, "skip");
+    return (fallback !== undefined ? fallback : value) as T;
+  }
+};
 
 const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
   if (cfg.inks !== undefined && safeObjectKeys(cfg.inks).length === 0) {

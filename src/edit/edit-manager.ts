@@ -29,6 +29,7 @@ import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
 import { createLogger } from "@/utils/logger";
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
 import { ThreadLinkController } from "./thread-link-controller";
 import { threadtextFrameCoverage, filterTopLevelLayouts, findStoryByTextFrameId, resolveThreadFocusTarget } from "./edit-manager-introspect";
 import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
@@ -3431,10 +3432,10 @@ export class EditManager {
         ...(padRight !== undefined && { paddingRight: padRight }),
         ...(padBottom !== undefined && { paddingBottom: padBottom }),
         ...(padLeft !== undefined && { paddingLeft: padLeft }),
-        ...(bleedTop !== undefined && bleedTop > 0 && { bleedTop }),
-        ...(bleedRight !== undefined && bleedRight > 0 && { bleedRight }),
-        ...(bleedBottom !== undefined && bleedBottom > 0 && { bleedBottom }),
-        ...(bleedLeft !== undefined && bleedLeft > 0 && { bleedLeft }),
+        ...(bleedTop !== undefined && isPositiveFiniteNumber(bleedTop) && { bleedTop }),
+        ...(bleedRight !== undefined && isPositiveFiniteNumber(bleedRight) && { bleedRight }),
+        ...(bleedBottom !== undefined && isPositiveFiniteNumber(bleedBottom) && { bleedBottom }),
+        ...(bleedLeft !== undefined && isPositiveFiniteNumber(bleedLeft) && { bleedLeft }),
         ...(sourcePage?.styleName !== undefined && { styleName: sourcePage.styleName }),
         ...(sourcePage?.masterId !== undefined && { masterId: sourcePage.masterId }),
         ...(sourcePage?.sectionName !== undefined && { sectionName: sourcePage.sectionName }),

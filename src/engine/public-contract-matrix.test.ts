@@ -15,6 +15,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ColorResolver,
+  cloneInkManagerConfig,
   combineSubtractiveTintPercent,
   createDefaultSystemSwatches,
   isForbiddenSwatchKey,
@@ -6096,7 +6097,6 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
 
     it("P71.1-M-D (Class 2/3): sanitizeInkManagerScalars(null) and cloneInkManagerConfig/cellDiagonals isolate mutations", async () => {
       const { sanitizeInkManagerScalars } = await import("./document-normalize");
-      const { cloneInkManagerConfig } = await import("./color-resolver");
 
       expect(sanitizeInkManagerScalars(null as never)).toEqual({});
       const original = {
@@ -6106,6 +6106,263 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const cloned = cloneInkManagerConfig(original as never)!;
       cloned.inks!.SpotA!.solidity = 0.99;
       expect(original.inks.SpotA.solidity).toBe(0.5);
+
+      let inksReads = 0;
+      const throwingInkManager: Record<string, unknown> = {};
+      Object.defineProperty(throwingInkManager, "inks", {
+        enumerable: true,
+        get() {
+          inksReads += 1;
+          if (inksReads === 1) throw new Error("inks boom");
+          return { SpotA: { solidity: 0.5 } };
+        },
+      });
+      expect(() => normalizeDocumentData(makeMinimalDoc({
+        id: "p71-1-d-throwing-inks",
+        inkManager: throwingInkManager as never,
+      }))).not.toThrow();
+      expect(inksReads).toBe(1);
+
+      const throwingInksProxy = new Proxy({}, {
+        ownKeys() {
+          throw new Error("boom:ownKeys");
+        },
+      });
+      expect(() => normalizeDocumentData(makeMinimalDoc({
+        id: "p71-1-d-proxy-inks",
+        inkManager: { inks: throwingInksProxy } as never,
+      }))).not.toThrow();
+
+      const fontEng = FontLoaderEngineImpl.create();
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") });
+      const docEngine = DocumentEngine.create(
+        makeMinimalDoc({
+          id: "p71-1-d-doc-res",
+          inkManager: { inks: { SpotA: { solidity: 0.5, aliasTo: "SpotB" } } },
+        }),
+        fontEng,
+        colorEng,
+      );
+      const docResources = docEngine.resources.inkManager!;
+      docResources.inks!.SpotA!.solidity = 0.99;
+      docResources.inks!.SpotA!.aliasTo = "MUTATED";
+      expect(docEngine.resources.inkManager?.inks?.SpotA?.solidity).toBe(0.5);
+      expect(docEngine.resources.inkManager?.inks?.SpotA?.aliasTo).toBe("SpotB");
+
+      const pageEngine = PageEngine.create(
+        {
+          id: "p71-1-d-page",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [],
+        } as never,
+        fontEng,
+        colorEng,
+      );
+      pageEngine.docDefaults = { inkManager: { inks: { SpotA: { solidity: 0.5 } } } };
+      const pageInk = pageEngine.inkManager!;
+      pageInk.inks!.SpotA!.solidity = 0.99;
+      expect(pageEngine.inkManager?.inks?.SpotA?.solidity).toBe(0.5);
+
+      const cell = new TableCellEngine();
+      cell.cellDiagonals = [{ direction: "tl-br", width: 0.5, meta: { x: 1 } }] as never;
+      const firstRead = cell.cellDiagonals![0] as unknown as { meta: { x: number } };
+      firstRead.meta.x = 777;
+      const secondRead = cell.cellDiagonals![0] as unknown as { meta: { x: number } };
+      expect(secondRead.meta.x).toBe(1);
+
+      const diagonalInput = [{ direction: "tl-br", width: 0.5, meta: { x: 2 } }] as never;
+      cell.cellDiagonals = diagonalInput;
+      (diagonalInput as unknown as Array<{ meta: { x: number } }>)[0]!.meta.x = 777;
+      const afterInputMutation = cell.cellDiagonals![0] as unknown as { meta: { x: number } };
+      expect(afterInputMutation.meta.x).toBe(2);
+    });
+  });
+
+  describe("Patch 71.2 — Public Contract Matrix (P71.2-M-A..C)", () => {
+    it("P71.2-M-A: cloneInkManagerConfig reads stateful inks/ink getters exactly once and deep-isolates", () => {
+      let inksReads = 0;
+      let spotAReads = 0;
+      const inkEntry = {
+        solidity: 0.5,
+        alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+      };
+      const inksContainer: Record<string, unknown> = {};
+      Object.defineProperty(inksContainer, "SpotA", {
+        enumerable: true,
+        get() {
+          spotAReads += 1;
+          return inkEntry;
+        },
+      });
+      const raw: Record<string, unknown> = { allSpotsToProcess: false };
+      Object.defineProperty(raw, "inks", {
+        enumerable: true,
+        get() {
+          inksReads += 1;
+          return inksContainer;
+        },
+      });
+
+      const cloned = cloneInkManagerConfig(raw as never)!;
+      expect(cloned.allSpotsToProcess).toBe(false);
+      expect(inksReads).toBe(1);
+      expect(spotAReads).toBe(1);
+      expect(cloned.inks?.SpotA?.solidity).toBe(0.5);
+
+      const clonedEntry = cloned.inks!.SpotA as unknown as {
+        solidity: number;
+        alternate: { cmyk: { m: number } };
+      };
+      clonedEntry.solidity = 0.99;
+      clonedEntry.alternate.cmyk.m = 999;
+      expect(inkEntry.solidity).toBe(0.5);
+      expect(inkEntry.alternate.cmyk.m).toBe(255);
+      expect(inksReads).toBe(1);
+      expect(spotAReads).toBe(1);
+    });
+
+    it("P71.2-M-B: proxy/throwing-getter safe normalization, rename, book-sync clone, and padded reserved target", () => {
+      const tableStoryProxy = new Proxy({ frameIds: ["f1"] }, {
+        ownKeys() {
+          throw new Error("boom:tableStories");
+        },
+      });
+      expect(() => normalizeDocumentData(makeMinimalDoc({
+        id: "p71-2-table-story-proxy",
+        tableStories: [tableStoryProxy as never],
+      }))).not.toThrow();
+
+      const colors: Record<string, unknown> = { SpotA: makeSpot("SpotA"), SpotB: makeSpot("SpotB") };
+      Object.defineProperty(colors, "SpotA", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("from boom");
+        },
+      });
+      const renameDoc = makeMinimalDoc({ id: "p71-2-rename-throwing", colors: colors as never });
+      expect(() => renameColorInDocumentData(renameDoc, "SpotA", "SpotC")).not.toThrow();
+
+      const source = makeMinimalDoc({
+        id: "src-p71-2",
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") },
+      });
+      const proxyColors = new Proxy({ SpotA: makeSpot("SpotA") }, {
+        ownKeys() {
+          throw new Error("boom:clone");
+        },
+      });
+      const target = makeMinimalDoc({ id: "tgt-p71-2", colors: proxyColors as never });
+      expect(() => synchronizeBookDocument(source, target, { colors: true })).not.toThrow();
+
+      const paddedDoc = makeMinimalDoc({
+        id: "p71-2-padded-none",
+        colors: {
+          SpotA: makeSpot("SpotA"),
+          TintA: { kind: "tint", parentName: "SpotA", tint: 50 } as never,
+        },
+        pages: [
+          {
+            id: "p1",
+            pageNumber: 1,
+            width: 100,
+            height: 100,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: {},
+            textStyle: {},
+            children: [
+              {
+                type: "frame",
+                id: "f-padded",
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 10,
+                height: 10,
+                backgroundColor: "SpotA",
+              },
+            ],
+          } as never,
+        ],
+      });
+      const replaced = replaceColorInDocumentData(paddedDoc, "SpotA", " [None] ");
+      expect(replaced.colors?.TintA).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(replaced.colors ?? {}, " [None] ")).toBe(false);
+      const frame = replaced.pages?.[0]?.children?.[0] as { backgroundColor?: string };
+      expect(frame.backgroundColor).toBe("[None]");
+    });
+
+    it("P71.2-M-C: non-finite geometry guards across overlap, ellipse, corner-radius, and column rule", async () => {
+      const { computeTextWrapSizeMm } = await import("./overlap-engine");
+      const { isPointInsideEllipseMm } = await import("./ellipse-geometry");
+      const { hasNonZeroCornerRadius, isPointInsideRoundedRectMm, computeRoundedRectOverlaySpanMm } = await import("./corner-radius");
+      const { normalizeColumnRule } = await import("./text-frame-engine");
+
+      const rgbaData = { width: 2, height: 2, data: new Uint8Array(16).fill(255) };
+      const contourImage = { rgbaData, textWrapMode: "contour" } as never;
+      const lineRect = { left: 0, top: 0, right: 100, bottom: 10, width: 100, height: 10 };
+      for (const width of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        const overlap = computeTextWrapSizeMm(lineRect, {
+          absRect: { absLeft: 0, absTop: 0, absWidth: width, absHeight: 10 },
+          textWrapMode: "contour",
+          contentType: "image",
+          image: contourImage,
+        } as never);
+        expect(overlap).toEqual({ direction: "NONE", parts: [] });
+      }
+
+      expect(isPointInsideEllipseMm(1, 1, {
+        left: 0, top: 0, right: Number.POSITIVE_INFINITY, bottom: 20,
+      })).toBe(false);
+      expect(isPointInsideEllipseMm(1, 1, {
+        left: 0, top: 0, right: Number.NaN, bottom: 20,
+      })).toBe(false);
+
+      const nonFiniteRadii = {
+        tl: Number.POSITIVE_INFINITY,
+        tr: Number.NaN,
+        br: Number.POSITIVE_INFINITY,
+        bl: Number.NEGATIVE_INFINITY,
+      } as never;
+      expect(hasNonZeroCornerRadius(nonFiniteRadii)).toBe(false);
+      const rect = { left: 0, top: 0, right: 40, bottom: 20 };
+      expect(isPointInsideRoundedRectMm(5, 5, rect, nonFiniteRadii)).toBe(true);
+      expect(() => computeRoundedRectOverlaySpanMm({
+        rect,
+        radii: nonFiniteRadii,
+        bandTop: 0,
+        bandBottom: 4,
+      })).not.toThrow();
+
+      expect(normalizeColumnRule({ width: Number.NaN, color: "SpotA" })).toBeUndefined();
+      expect(normalizeColumnRule({ width: Number.POSITIVE_INFINITY, color: "SpotA" })).toBeUndefined();
+      const tf = TextFrameEngine.create({
+        id: "tf-p712-colrule",
+        type: "text-frame",
+        content: "ABCDEF",
+        column: [20, 20],
+        gap: [2],
+        textStyle: { fontSize: 4 },
+        paragraphStyle: {},
+        inheritStyle: { parentHeight: 50 },
+      } as never);
+      tf.columnRule = { width: Number.NaN, color: "SpotA" };
+      expect(tf.computeColumnRuleSegments()).toEqual([]);
+      tf.columnRule = { width: Number.POSITIVE_INFINITY, color: "SpotA" };
+      expect(tf.computeColumnRuleSegments()).toEqual([]);
+      (tf as unknown as { _columnRule: { width: number; color: string } })._columnRule = {
+        width: Number.NaN,
+        color: "SpotA",
+      };
+      expect(tf.computeColumnRuleSegments()).toEqual([]);
     });
   });
 });

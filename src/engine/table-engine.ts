@@ -21,6 +21,7 @@ import {
   isSkippableShapePaintColorName,
   resolveOptionalPrintCmyk,
   resolveOptionalPrintColorSpec,
+  safeDeepClonePlainValue,
 } from "./color-resolver";
 import { normalizeOptionalTint } from "./tint";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
@@ -200,15 +201,19 @@ export class TableCellEngine {
   }
 
   get cellDiagonals(): TableCellData['diagonals'] {
-    return this._cellData?.diagonals
-      ? this._cellData.diagonals.map((d) => (d && typeof d === "object" ? { ...(d as Record<string, unknown>) } : d)) as TableCellData['diagonals']
-      : undefined;
+    const diagonals = this._cellData?.diagonals;
+    if (!Array.isArray(diagonals)) return undefined;
+    return diagonals.map((d) =>
+      d && typeof d === "object" ? (safeDeepClonePlainValue(d, "skip") ?? d) : d,
+    ) as TableCellData['diagonals'];
   }
   set cellDiagonals(value: TableCellData['diagonals']) {
     if (this._cellData?.diagonals === value) return;
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
     if (value !== undefined) {
-      next.diagonals = value.map((d) => (d && typeof d === "object" ? { ...(d as Record<string, unknown>) } : d)) as TableCellData['diagonals'];
+      next.diagonals = (Array.isArray(value) ? value : []).map((d) =>
+        d && typeof d === "object" ? (safeDeepClonePlainValue(d, "skip") ?? d) : d,
+      ) as TableCellData['diagonals'];
     } else {
       delete next.diagonals;
     }

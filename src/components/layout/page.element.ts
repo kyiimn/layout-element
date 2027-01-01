@@ -1,6 +1,7 @@
 import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, Z_INDEX_TEXT_HIGHLIGHT, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, PageGuide, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { normalizePageGuides } from "@/engine";
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
 import type { TextHighlightItem } from "@/types";
 import type { ActiveSmartGuide } from "@/edit/snap-engine";
 import { LayoutFrameElement } from "./frame.element";
@@ -396,7 +397,12 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    */
   private _renderBleedGuide(): void {
     const b = this._displayBleed();
-    const active = b.top > 0 || b.right > 0 || b.bottom > 0 || b.left > 0;
+    const bt = isPositiveFiniteNumber(b.top) ? b.top : 0;
+    const br = isPositiveFiniteNumber(b.right) ? b.right : 0;
+    const bb = isPositiveFiniteNumber(b.bottom) ? b.bottom : 0;
+    const bl = isPositiveFiniteNumber(b.left) ? b.left : 0;
+    const active = isPositiveFiniteNumber(bt) || isPositiveFiniteNumber(br)
+      || isPositiveFiniteNumber(bb) || isPositiveFiniteNumber(bl);
     if (!active || !this._bleedGuideVisible || !this._root) {
       if (this._bleedTrimEl) {
         this._bleedTrimEl.remove();
@@ -443,20 +449,20 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     trimEl.style.top = '0mm';
     trimEl.style.width = `${this._width}mm`;
     trimEl.style.height = `${this._height}mm`;
-    trimEl.style.borderTop = b.top > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderTop = isPositiveFiniteNumber(bt) ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderRight = isPositiveFiniteNumber(br) ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderBottom = isPositiveFiniteNumber(bb) ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderLeft = isPositiveFiniteNumber(bl) ? BLEED_GUIDE_TRIM_BORDER : '0 none';
 
     const boxEl = this._bleedBoxEl;
-    boxEl.style.left = `${-b.left}mm`;
-    boxEl.style.top = `${-b.top}mm`;
-    boxEl.style.width = `${this._width + b.left + b.right}mm`;
-    boxEl.style.height = `${this._height + b.top + b.bottom}mm`;
-    boxEl.style.borderTop = b.top > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
-    boxEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
-    boxEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
-    boxEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.left = `${-bl}mm`;
+    boxEl.style.top = `${-bt}mm`;
+    boxEl.style.width = `${this._width + bl + br}mm`;
+    boxEl.style.height = `${this._height + bt + bb}mm`;
+    boxEl.style.borderTop = isPositiveFiniteNumber(bt) ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderRight = isPositiveFiniteNumber(br) ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderBottom = isPositiveFiniteNumber(bb) ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderLeft = isPositiveFiniteNumber(bl) ? BLEED_GUIDE_BOX_BORDER : '0 none';
   }
 
   /**
@@ -656,10 +662,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paddingBottom: this._paddingBottom,
       paddingLeft: this._paddingLeft,
       paddingRight: this._paddingRight,
-      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
-      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
-      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
-      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
+      ...(isPositiveFiniteNumber(this._bleedTop) && { bleedTop: this._bleedTop }),
+      ...(isPositiveFiniteNumber(this._bleedRight) && { bleedRight: this._bleedRight }),
+      ...(isPositiveFiniteNumber(this._bleedBottom) && { bleedBottom: this._bleedBottom }),
+      ...(isPositiveFiniteNumber(this._bleedLeft) && { bleedLeft: this._bleedLeft }),
       columns: this._columns,
       gap: this._gap,
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
@@ -1591,15 +1597,15 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
       if (data.paddingRight !== undefined) this._paddingRight = data.paddingRight;
 
-      this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
-      this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
-      this._bleedBottom = data.bleedBottom !== undefined && data.bleedBottom > 0 ? data.bleedBottom : 0;
-      this._bleedLeft = data.bleedLeft !== undefined && data.bleedLeft > 0 ? data.bleedLeft : 0;
+      this._bleedTop = isPositiveFiniteNumber(data.bleedTop) ? data.bleedTop : 0;
+      this._bleedRight = isPositiveFiniteNumber(data.bleedRight) ? data.bleedRight : 0;
+      this._bleedBottom = isPositiveFiniteNumber(data.bleedBottom) ? data.bleedBottom : 0;
+      this._bleedLeft = isPositiveFiniteNumber(data.bleedLeft) ? data.bleedLeft : 0;
       // InDesign식 — 내부(거터) 변 bleed는 편집 표시에서 제외한다(§4.3/§4.5).
       // PDF 출력(pdf-gen)은 내부 bleed를 보존하므로 이 클램프를 쓰지 않는다.
       const displayBleed = this._displayBleed();
-      const bleedActive = displayBleed.top > 0 || displayBleed.right > 0
-        || displayBleed.bottom > 0 || displayBleed.left > 0;
+      const bleedActive = isPositiveFiniteNumber(displayBleed.top) || isPositiveFiniteNumber(displayBleed.right)
+        || isPositiveFiniteNumber(displayBleed.bottom) || isPositiveFiniteNumber(displayBleed.left);
       if (this._bleedActive !== bleedActive) {
         this._bleedActive = bleedActive;
         this._refreshContainment();
@@ -1634,10 +1640,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         paddingBottom: this._paddingBottom,
         paddingLeft: this._paddingLeft,
         paddingRight: this._paddingRight,
-        ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
-        ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
-        ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
-        ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
+        ...(isPositiveFiniteNumber(this._bleedTop) && { bleedTop: this._bleedTop }),
+        ...(isPositiveFiniteNumber(this._bleedRight) && { bleedRight: this._bleedRight }),
+        ...(isPositiveFiniteNumber(this._bleedBottom) && { bleedBottom: this._bleedBottom }),
+        ...(isPositiveFiniteNumber(this._bleedLeft) && { bleedLeft: this._bleedLeft }),
         columns: this._columns,
         gap: this._gap,
         ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
@@ -1807,7 +1813,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    */
   private _refreshBleedState(): void {
     const b = this._displayBleed();
-    const active = b.top > 0 || b.right > 0 || b.bottom > 0 || b.left > 0;
+    const active = isPositiveFiniteNumber(b.top) || isPositiveFiniteNumber(b.right)
+      || isPositiveFiniteNumber(b.bottom) || isPositiveFiniteNumber(b.left);
     if (this._bleedActive !== active) {
       this._bleedActive = active;
       this._refreshContainment();
@@ -1817,7 +1824,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   set bleedTop(value: number) {
-    const clamped = value > 0 ? value : 0;
+    const clamped = isPositiveFiniteNumber(value) ? value : 0;
     if (this._bleedTop === clamped) return;
     this._bleedTop = clamped;
     this._structureDirty = true;
@@ -1827,7 +1834,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   set bleedRight(value: number) {
-    const clamped = value > 0 ? value : 0;
+    const clamped = isPositiveFiniteNumber(value) ? value : 0;
     if (this._bleedRight === clamped) return;
     this._bleedRight = clamped;
     this._structureDirty = true;
@@ -1837,7 +1844,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   set bleedBottom(value: number) {
-    const clamped = value > 0 ? value : 0;
+    const clamped = isPositiveFiniteNumber(value) ? value : 0;
     if (this._bleedBottom === clamped) return;
     this._bleedBottom = clamped;
     this._structureDirty = true;
@@ -1847,7 +1854,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   set bleedLeft(value: number) {
-    const clamped = value > 0 ? value : 0;
+    const clamped = isPositiveFiniteNumber(value) ? value : 0;
     if (this._bleedLeft === clamped) return;
     this._bleedLeft = clamped;
     this._structureDirty = true;
@@ -1916,10 +1923,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paddingBottom: this.paddingBottom,
       paddingLeft: this.paddingLeft,
       paddingRight: this.paddingRight,
-      ...(this.bleedTop > 0 && { bleedTop: this.bleedTop }),
-      ...(this.bleedRight > 0 && { bleedRight: this.bleedRight }),
-      ...(this.bleedBottom > 0 && { bleedBottom: this.bleedBottom }),
-      ...(this.bleedLeft > 0 && { bleedLeft: this.bleedLeft }),
+      ...(isPositiveFiniteNumber(this.bleedTop) && { bleedTop: this.bleedTop }),
+      ...(isPositiveFiniteNumber(this.bleedRight) && { bleedRight: this.bleedRight }),
+      ...(isPositiveFiniteNumber(this.bleedBottom) && { bleedBottom: this.bleedBottom }),
+      ...(isPositiveFiniteNumber(this.bleedLeft) && { bleedLeft: this.bleedLeft }),
       columns: this.columns,
       gap: this.gap,
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),

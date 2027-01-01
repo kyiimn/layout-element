@@ -30,7 +30,7 @@ import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
 import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
 import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
-import { cloneInkManagerConfig } from "./color-resolver";
+import { cloneInkManagerConfig, isPositiveFiniteNumber } from "./color-resolver";
 import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
@@ -234,10 +234,10 @@ export class PageEngine {
     } = this._data;
     return {
       ...rest,
-      ...(bleedTop !== undefined && bleedTop > 0 && { bleedTop }),
-      ...(bleedRight !== undefined && bleedRight > 0 && { bleedRight }),
-      ...(bleedBottom !== undefined && bleedBottom > 0 && { bleedBottom }),
-      ...(bleedLeft !== undefined && bleedLeft > 0 && { bleedLeft }),
+      ...(bleedTop !== undefined && isPositiveFiniteNumber(bleedTop) && { bleedTop }),
+      ...(bleedRight !== undefined && isPositiveFiniteNumber(bleedRight) && { bleedRight }),
+      ...(bleedBottom !== undefined && isPositiveFiniteNumber(bleedBottom) && { bleedBottom }),
+      ...(bleedLeft !== undefined && isPositiveFiniteNumber(bleedLeft) && { bleedLeft }),
       ...(detachedMasterFrameIds && detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds }),
       ...(marginOverridden === true && rest.masterId !== undefined && { marginOverridden: true }),
       ...(guides && guides.length > 0 && { guides }),

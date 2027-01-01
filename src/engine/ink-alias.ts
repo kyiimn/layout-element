@@ -20,6 +20,7 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
   safeReadAliasTo,
@@ -106,7 +107,12 @@ const clearAliasToSafe = (
   if (!Object.isFrozen(inks)) {
     const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
     if (!keyDesc || keyDesc.writable) {
-      const copy = safeShallowClonePlainRecord(entry, "skip") as SpotInkOverride | undefined;
+      const deepCloned = safeDeepClonePlainValue(entry, "skip");
+      const copy = (
+        isPlainObjectRecord(deepCloned)
+          ? deepCloned
+          : safeShallowClonePlainRecord(entry, "skip")
+      ) as SpotInkOverride | undefined;
       if (copy !== undefined) {
         delete copy.aliasTo;
         inks[key] = copy;

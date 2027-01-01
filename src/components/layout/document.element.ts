@@ -2,6 +2,8 @@ import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPR
 import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition, MixedInkGroupDef, InkManagerConfig } from "@/types";
 import { normalizeDocumentData } from "@/engine";
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
+
 import type { BookDocumentRuntimeContext, MasterPageData, PageVariableContext } from "@/types";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
@@ -438,10 +440,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       spreadPages: this._spreadPages,
       ...(this._slotMode === 'positional' && { slotMode: 'positional' as const }),
       ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
-      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
-      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
-      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
-      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
+      ...(isPositiveFiniteNumber(this._bleedTop) && { bleedTop: this._bleedTop }),
+      ...(isPositiveFiniteNumber(this._bleedRight) && { bleedRight: this._bleedRight }),
+      ...(isPositiveFiniteNumber(this._bleedBottom) && { bleedBottom: this._bleedBottom }),
+      ...(isPositiveFiniteNumber(this._bleedLeft) && { bleedLeft: this._bleedLeft }),
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
     });
@@ -912,7 +914,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ?? this._parkedPages.get(id)?.element;
     if (!page) return 1;
     const rect = page.getBoundingClientRect();
-    if (rect.width <= 0 && rect.height <= 0) return 1;
+    if (!isPositiveFiniteNumber(rect.width) && !isPositiveFiniteNumber(rect.height)) return 1;
     const intersects = rect.left < viewport.right && rect.right > viewport.left
       && rect.top < viewport.bottom && rect.bottom > viewport.top;
     return intersects ? 0 : 1;
@@ -1210,11 +1212,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       : 0;
     const hostStyle = this.style;
     // bleed만큼 확장한 문서 크기 — bleed가 편집 영역(문서 경계) 안에 오게 한다(§18.4).
-    if (totalW > 0 && hostStyle.width !== `${totalW + docBleedLeft + docBleedRight}mm`) {
+    if (isPositiveFiniteNumber(totalW) && hostStyle.width !== `${totalW + docBleedLeft + docBleedRight}mm`) {
       hostStyle.width = `${totalW + docBleedLeft + docBleedRight}mm`;
       dirty = true;
     }
-    if (totalH > 0 && hostStyle.height !== `${totalH + docBleedTop + docBleedBottom}mm`) {
+    if (isPositiveFiniteNumber(totalH) && hostStyle.height !== `${totalH + docBleedTop + docBleedBottom}mm`) {
       hostStyle.height = `${totalH + docBleedTop + docBleedBottom}mm`;
       dirty = true;
     }
@@ -1263,10 +1265,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       el.style.height = `${b.height}mm`;
       // bleed(재단 점선) 경계 — bleedGuideVisible일 때만 스프레드 바깥 경계에 그린다.
       const show = this._bleedGuideVisible;
-      el.style.borderTop = show && b.bleedTop > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-      el.style.borderRight = show && b.bleedRight > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-      el.style.borderBottom = show && b.bleedBottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-      el.style.borderLeft = show && b.bleedLeft > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderTop = show && isPositiveFiniteNumber(b.bleedTop) ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderRight = show && isPositiveFiniteNumber(b.bleedRight) ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderBottom = show && isPositiveFiniteNumber(b.bleedBottom) ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderLeft = show && isPositiveFiniteNumber(b.bleedLeft) ? BLEED_GUIDE_CUT_BORDER : '0 none';
     });
   }
 
@@ -1839,10 +1841,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingRight: paddingRight ?? this._paddingRight,
       paddingBottom: paddingBottom ?? this._paddingBottom,
       paddingLeft: paddingLeft ?? this._paddingLeft,
-      ...((bleedTop ?? this._bleedTop) > 0 && { bleedTop: bleedTop ?? this._bleedTop }),
-      ...((bleedRight ?? this._bleedRight) > 0 && { bleedRight: bleedRight ?? this._bleedRight }),
-      ...((bleedBottom ?? this._bleedBottom) > 0 && { bleedBottom: bleedBottom ?? this._bleedBottom }),
-      ...((bleedLeft ?? this._bleedLeft) > 0 && { bleedLeft: bleedLeft ?? this._bleedLeft }),
+      ...(isPositiveFiniteNumber(bleedTop ?? this._bleedTop) && { bleedTop: bleedTop ?? this._bleedTop }),
+      ...(isPositiveFiniteNumber(bleedRight ?? this._bleedRight) && { bleedRight: bleedRight ?? this._bleedRight }),
+      ...(isPositiveFiniteNumber(bleedBottom ?? this._bleedBottom) && { bleedBottom: bleedBottom ?? this._bleedBottom }),
+      ...(isPositiveFiniteNumber(bleedLeft ?? this._bleedLeft) && { bleedLeft: bleedLeft ?? this._bleedLeft }),
       paragraphStyle: paragraphStyle ?? this._paragraphStyle,
       textStyle: textStyle ?? this._textStyle,
     };
@@ -1998,10 +2000,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         ...(data.endnoteOptions !== undefined && { endnoteOptions: data.endnoteOptions }),
       };
       this._outputMode = data.outputMode;
-      this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
-      this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
-      this._bleedBottom = data.bleedBottom !== undefined && data.bleedBottom > 0 ? data.bleedBottom : 0;
-      this._bleedLeft = data.bleedLeft !== undefined && data.bleedLeft > 0 ? data.bleedLeft : 0;
+      this._bleedTop = isPositiveFiniteNumber(data.bleedTop) ? data.bleedTop : 0;
+      this._bleedRight = isPositiveFiniteNumber(data.bleedRight) ? data.bleedRight : 0;
+      this._bleedBottom = isPositiveFiniteNumber(data.bleedBottom) ? data.bleedBottom : 0;
+      this._bleedLeft = isPositiveFiniteNumber(data.bleedLeft) ? data.bleedLeft : 0;
 
       const normalized = normalizeDocumentData(data);
       const docData: DocumentData = {
@@ -2180,10 +2182,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       spreadPages: this._spreadPages,
       ...(this._slotMode === 'positional' && { slotMode: 'positional' as const }),
       ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
-      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
-      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
-      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
-      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
+      ...(isPositiveFiniteNumber(this._bleedTop) && { bleedTop: this._bleedTop }),
+      ...(isPositiveFiniteNumber(this._bleedRight) && { bleedRight: this._bleedRight }),
+      ...(isPositiveFiniteNumber(this._bleedBottom) && { bleedBottom: this._bleedBottom }),
+      ...(isPositiveFiniteNumber(this._bleedLeft) && { bleedLeft: this._bleedLeft }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
       ...(this._styleName !== undefined && { styleName: this._styleName }),

@@ -1,7 +1,11 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
 import { SYSTEM_SWATCH_BLACK, type InheritStyle, type TextStyle } from "@/types/style";
-import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  isPositiveFiniteNumber,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+} from "@/engine/color-resolver";
 import { FontLoader } from "@/resource";
 import {
   isTextFillOverprintActive,
@@ -204,7 +208,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             "outline",
             fallbackInheritStyle,
           );
-          if (!(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))) {
+          if (!isSkippableTextOutlineColorName(outlinePaint.name)) {
             const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
             const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
             if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {

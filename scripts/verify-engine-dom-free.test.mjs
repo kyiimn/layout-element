@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G: Blocked cases (79 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2: Blocked cases (179 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -192,6 +192,31 @@ const mustFail = [
   "const arr = [globalThis]; export const ds = arr.map((g) => g.document);",
   "const arr = [globalThis]; export const ds = arr.forEach((g) => { void g['document']; });",
   "const { get: rg } = Reflect; export const d = rg(globalThis, 'document');",
+  // P71.2-M-I (WU-P71.2-07): +24 structural evaluator blocked cases
+  "const idx = 0; export const x = [eval][idx]('1');",
+  "export const x = [eval].at(0)('1');",
+  "const arr = [eval]; export const x = arr.pop()('1');",
+  "const [e] = [eval]; export const x = e('1');",
+  "const obj = { e: eval }; export const x = obj.e('1');",
+  "const obj = { e: eval }; export const x = obj['e']('1');",
+  "const getE = () => eval; export const x = getE()('1');",
+  "export const x = ((a) => a)(eval)('1');",
+  "const f = eval || Function; export const x = f('1');",
+  "const f = true ? eval : Function; export const x = f('1');",
+  "const r = globalThis.require; export const m = r('../utils/css-color');",
+  "const r = globalThis['require']; export const m = r('../utils/css-color');",
+  "const { require: r } = globalThis; export const m = r('../utils/css-color');",
+  "const { getBuiltinModule: gbm } = process; export const bm = gbm('node:fs');",
+  "const { mainModule: mm } = process; export const x = mm;",
+  "const im = import.meta; export const u = im.resolve('../utils/css-color');",
+  "const im = import.meta; export const u = im['resolve']('../utils/css-color');",
+  "const { resolve } = import.meta; export const u = resolve('../utils/css-color');",
+  "const arr = [globalThis]; export const d = arr.at(0)['document'];",
+  "const arr = [globalThis]; export const d = arr[0]['document'];",
+  "const arr = [globalThis]; export const ds = arr.reduce((acc, g) => g['document'], 0);",
+  "const getK = () => 'document'; export const d = globalThis[getK()];",
+  "const make = (x) => x; export const d = make(globalThis)['document'];",
+  "const handlers = { get: () => globalThis }; export const p = new Proxy({}, handlers);",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -200,7 +225,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G: Allowed cases (30 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2: Allowed cases (47 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -253,6 +278,8 @@ const mustPass = [
   "import { clampTintPercent } from './tint'; export const t = clampTintPercent(50);",
   // P71-M-I (WU-P71-11): +1 allowed case (image-decoder.ts:57 g.require('pngjs'))
   "const g = globalThis as { require?: (id: string) => unknown }; export const png = g.require?.('pngjs');",
+  // P71.2-M-I (WU-P71.2-07): FP-03 receiver-aware .constructor (user object method call)
+  "export const m = (obj: { constructor: () => number }) => obj.constructor();",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

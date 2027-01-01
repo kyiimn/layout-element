@@ -15,6 +15,7 @@
  */
 
 import type { FrameBorderRadius, ResolvedCornerRadii } from "../types/layout/frame.type";
+import { isPositiveFiniteNumber } from "./color-resolver";
 
 /**
  * 네 모서리가 모두 0인 반경 객체 — 정규화/계산의 공유 0값 (동결 불변).
@@ -42,7 +43,7 @@ const CORNER_VALUE_PRECISION = 1000;
  * @throws 없음
  */
 export const sanitizeCornerValue = (v: number | undefined): number => {
-  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return 0;
+  if (!isPositiveFiniteNumber(v)) return 0;
   return Math.round(v * CORNER_VALUE_PRECISION) / CORNER_VALUE_PRECISION;
 };
 
@@ -107,10 +108,10 @@ export const normalizeBorderRadius = (
   if (tl === 0 && tr === 0 && br === 0 && bl === 0) return undefined;
   if (tl === tr && tr === br && br === bl) return tl;
   return {
-    ...(tl > 0 && { tl }),
-    ...(tr > 0 && { tr }),
-    ...(br > 0 && { br }),
-    ...(bl > 0 && { bl }),
+    ...(isPositiveFiniteNumber(tl) && { tl }),
+    ...(isPositiveFiniteNumber(tr) && { tr }),
+    ...(isPositiveFiniteNumber(br) && { br }),
+    ...(isPositiveFiniteNumber(bl) && { bl }),
   };
 };
 
@@ -123,7 +124,8 @@ export const normalizeBorderRadius = (
  */
 export const hasNonZeroCornerRadius = (radii: ResolvedCornerRadii | undefined): boolean => {
   if (!radii) return false;
-  return radii.tl > 0 || radii.tr > 0 || radii.br > 0 || radii.bl > 0;
+  return isPositiveFiniteNumber(radii.tl) || isPositiveFiniteNumber(radii.tr)
+    || isPositiveFiniteNumber(radii.br) || isPositiveFiniteNumber(radii.bl);
 };
 
 /**
@@ -396,7 +398,7 @@ export const computeCornerLineInsetsMm = (
   let xFrameMax = W - pRight;
 
   // 1. 좌상단 (tl): 상단 모서리는 y가 작을수록(yInkTop) 원호가 가장 많이 안쪽으로 들어온다.
-  if (R.tl > 0 && yInkTop < R.tl) {
+  if (isPositiveFiniteNumber(R.tl) && yInkTop < R.tl) {
     const rInTl = Math.max(0, R.tl - Math.min(pLeft, pTop));
     if (rInTl > 0) {
       const dy = R.tl - yInkTop;
@@ -406,7 +408,7 @@ export const computeCornerLineInsetsMm = (
   }
 
   // 2. 우상단 (tr): yInkTop에서 평가
-  if (R.tr > 0 && yInkTop < R.tr) {
+  if (isPositiveFiniteNumber(R.tr) && yInkTop < R.tr) {
     const rInTr = Math.max(0, R.tr - Math.min(pRight, pTop));
     if (rInTr > 0) {
       const dy = R.tr - yInkTop;
@@ -417,7 +419,7 @@ export const computeCornerLineInsetsMm = (
   }
 
   // 3. 좌하단 (bl): 하단 모서리는 y가 클수록(yInkBottom) 원호가 가장 많이 안쪽으로 들어온다.
-  if (R.bl > 0 && yInkBottom > H - R.bl) {
+  if (isPositiveFiniteNumber(R.bl) && yInkBottom > H - R.bl) {
     const rInBl = Math.max(0, R.bl - Math.min(pLeft, pBottom));
     if (rInBl > 0) {
       const dy = yInkBottom - (H - R.bl);
@@ -427,7 +429,7 @@ export const computeCornerLineInsetsMm = (
   }
 
   // 4. 우하단 (br): yInkBottom에서 평가
-  if (R.br > 0 && yInkBottom > H - R.br) {
+  if (isPositiveFiniteNumber(R.br) && yInkBottom > H - R.br) {
     const rInBr = Math.max(0, R.br - Math.min(pRight, pBottom));
     if (rInBr > 0) {
       const dy = yInkBottom - (H - R.br);
@@ -520,14 +522,14 @@ export const computeRoundedRectOverlaySpanMm = (
   }
 
   // 외곽 확장된 각 코너의 타원 반경 (가로 rx = r + padX, 세로 ry = r + padY)
-  const tlRx = radii.tl > 0 ? radii.tl + pLeft : 0;
-  const tlRy = radii.tl > 0 ? radii.tl + pTop : 0;
-  const trRx = radii.tr > 0 ? radii.tr + pRight : 0;
-  const trRy = radii.tr > 0 ? radii.tr + pTop : 0;
-  const blRx = radii.bl > 0 ? radii.bl + pLeft : 0;
-  const blRy = radii.bl > 0 ? radii.bl + pBottom : 0;
-  const brRx = radii.br > 0 ? radii.br + pRight : 0;
-  const brRy = radii.br > 0 ? radii.br + pBottom : 0;
+  const tlRx = isPositiveFiniteNumber(radii.tl) ? radii.tl + pLeft : 0;
+  const tlRy = isPositiveFiniteNumber(radii.tl) ? radii.tl + pTop : 0;
+  const trRx = isPositiveFiniteNumber(radii.tr) ? radii.tr + pRight : 0;
+  const trRy = isPositiveFiniteNumber(radii.tr) ? radii.tr + pTop : 0;
+  const blRx = isPositiveFiniteNumber(radii.bl) ? radii.bl + pLeft : 0;
+  const blRy = isPositiveFiniteNumber(radii.bl) ? radii.bl + pBottom : 0;
+  const brRx = isPositiveFiniteNumber(radii.br) ? radii.br + pRight : 0;
+  const brRy = isPositiveFiniteNumber(radii.br) ? radii.br + pBottom : 0;
 
   // 좌측 경계 minX 계산 (밴드 내에서 가장 왼쪽으로 많이 튀어나온 점 = 가장 넓은 차단 폭)
   let minX = expLeft;
@@ -600,25 +602,25 @@ export const isPointInsideRoundedRectMm = (
   if (!radii || !hasNonZeroCornerRadius(radii)) return true;
 
   // 좌상단 (tl)
-  if (radii.tl > 0 && x < rect.left + radii.tl && y < rect.top + radii.tl) {
+  if (isPositiveFiniteNumber(radii.tl) && x < rect.left + radii.tl && y < rect.top + radii.tl) {
     const dx = rect.left + radii.tl - x;
     const dy = rect.top + radii.tl - y;
     if (dx * dx + dy * dy > radii.tl * radii.tl) return false;
   }
   // 우상단 (tr)
-  if (radii.tr > 0 && x > rect.right - radii.tr && y < rect.top + radii.tr) {
+  if (isPositiveFiniteNumber(radii.tr) && x > rect.right - radii.tr && y < rect.top + radii.tr) {
     const dx = x - (rect.right - radii.tr);
     const dy = rect.top + radii.tr - y;
     if (dx * dx + dy * dy > radii.tr * radii.tr) return false;
   }
   // 우하단 (br)
-  if (radii.br > 0 && x > rect.right - radii.br && y > rect.bottom - radii.br) {
+  if (isPositiveFiniteNumber(radii.br) && x > rect.right - radii.br && y > rect.bottom - radii.br) {
     const dx = x - (rect.right - radii.br);
     const dy = y - (rect.bottom - radii.br);
     if (dx * dx + dy * dy > radii.br * radii.br) return false;
   }
   // 좌하단 (bl)
-  if (radii.bl > 0 && x < rect.left + radii.bl && y > rect.bottom - radii.bl) {
+  if (isPositiveFiniteNumber(radii.bl) && x < rect.left + radii.bl && y > rect.bottom - radii.bl) {
     const dx = rect.left + radii.bl - x;
     const dy = y - (rect.bottom - radii.bl);
     if (dx * dx + dy * dy > radii.bl * radii.bl) return false;

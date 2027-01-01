@@ -252,8 +252,7 @@ export type ColumnRuleLocalSegment = {
 export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): TextFrameColumnRule | undefined => {
   if (
     !rule ||
-    !Number.isFinite(rule.width) ||
-    rule.width <= 0 ||
+    !isPositiveFiniteNumber(rule.width) ||
     typeof rule.color !== 'string' ||
     rule.color.trim() === ''
   ) {
@@ -5664,7 +5663,7 @@ export class TextFrameEngine {
     const ol = this._resolveOutlineEm(inlineStyle);
     const { name, tint: outlineTint } =
       resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
-    const outlineColorName = ol > 0 ? name : '';
+    const outlineColorName = isPositiveFiniteNumber(ol) ? name : '';
     return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}`;
   }
 
@@ -8306,7 +8305,7 @@ export class TextFrameEngine {
    */
   public computeColumnRuleSegments(): ColumnRuleLocalSegment[] {
     const rule = this._columnRule;
-    if (!rule || rule.width <= 0 || this._columnWidths.length < 2) return [];
+    if (!rule || !isPositiveFiniteNumber(rule.width) || this._columnWidths.length < 2) return [];
     const parentH = this._inheritStyle?.parentHeight ?? 0;
     const y1 = Math.max(0, rule.insetTop ?? 0);
     const y2 = Math.max(y1, parentH - Math.max(0, rule.insetBottom ?? 0));

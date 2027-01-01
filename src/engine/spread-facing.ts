@@ -6,6 +6,7 @@ import {
 } from "./master-resolver";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { pageSpreadRowOf } from "./cross-page-geometry";
+import { isPositiveFiniteNumber } from "./color-resolver";
 
 /** 면의 제본선 기준 방향. 'single'은 단면(좌/우), 'left'는 왼면(Verso), 'right'는 오른면(Recto). */
 export type FacingSide = "single" | "left" | "right";
@@ -51,9 +52,9 @@ export const mirrorGeometryForFacingSide = <T extends Partial<EdgeMarginsAndBlee
     else delete next.paddingRight;
   }
   if (hasHorizontalBleed) {
-    if (geom.bleedRight !== undefined && geom.bleedRight > 0) next.bleedLeft = geom.bleedRight;
+    if (geom.bleedRight !== undefined && isPositiveFiniteNumber(geom.bleedRight)) next.bleedLeft = geom.bleedRight;
     else delete next.bleedLeft;
-    if (geom.bleedLeft !== undefined && geom.bleedLeft > 0) next.bleedRight = geom.bleedLeft;
+    if (geom.bleedLeft !== undefined && isPositiveFiniteNumber(geom.bleedLeft)) next.bleedRight = geom.bleedLeft;
     else delete next.bleedRight;
   }
   return next as T;

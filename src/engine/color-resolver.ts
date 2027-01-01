@@ -314,6 +314,23 @@ export const safeReadProp = (record: unknown, key: string): unknown => {
   }
 };
 
+/**
+ * plain JSON-like 값(원시값·배열·plain object)을 getter 예외와 순환 참조를 방어하며
+ * 깊게 복제하는 단일 SSOT.
+ *
+ * - `onThrow === "abort"` 모드에서는 plain JSON-like 값이 아닌 객체(`Date`, `Map`,
+ *   `RegExp` 등 plain object/배열이 아닌 값)를 만나면 의도적으로 `undefined`를 반환해
+ *   부모 레코드 전체를 거부한다(`placedSpotInks.alternate` 무결성 검증 계약과 일치).
+ * - `onThrow === "skip"` 모드에서는 throwing getter 프로퍼티와 비-plain 객체 값을
+ *   건너뛰거나 `undefined`로 두고 나머지 값을 복제한다.
+ *
+ * @param value - 복제 대상 값
+ * @param onThrow - getter 예외/비-plain 객체 조우 시 처리 정책 (`"abort"` | `"skip"`, 기본 `"skip"`)
+ * @param seen - 순환 참조 복제 캐시 (내부 재귀용)
+ * @param depth - 현재 재귀 깊이 (내부 재귀용)
+ * @returns 깊게 복제된 값, `onThrow === "abort"`에서 계약 위반 시 `undefined`
+ * @throws 없음
+ */
 export const safeDeepClonePlainValue = (
   value: unknown,
   onThrow: "abort" | "skip" = "skip",
@@ -377,29 +394,38 @@ export const safeDeepClonePlainValue = (
 };
 
 /**
- * `InkManagerConfig`를 `safeReadProp`/`safeObjectEntries`/`safeDeepClonePlainValue`로
- * 깊은 방어 복제하는 단일 SSOT (`@throws 없음`).
+ * `InkManagerConfig`를 `safeObjectEntries`/`safeDeepClonePlainValue`로
+ * 깊은 방어 복제하는 단일 SSOT.
+ *
+ * - `raw`와 `raw.inks`, 각 잉크 항목을 각각 정확히 1회만 읽는 단일 패스로 복제한다
+ *   (stateful getter를 2회 호출하지 않는다).
+ * - plain object가 아닌 `raw`는 `undefined`, plain object가 아닌 `inks`는 생략으로 처리한다.
+ *
+ * @param raw - 복제할 InkManagerConfig (비신뢰 입력 가능)
+ * @returns 깊은 복제본 또는 `undefined`
+ * @throws 없음
  */
 export const cloneInkManagerConfig = (
   raw: import("@/types").InkManagerConfig | undefined,
 ): import("@/types").InkManagerConfig | undefined => {
-  if (!raw || typeof raw !== "object") return undefined;
-  const base = safeDeepClonePlainValue(raw, "skip");
-  if (!isPlainObjectRecord(base)) return undefined;
-  const rawInks = safeReadProp(raw, "inks");
-  if (rawInks !== undefined) {
-    if (isPlainObjectRecord(rawInks)) {
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of safeObjectEntries(raw)) {
+    if (isPrototypePollutionKey(key)) continue;
+    if (key === "inks") {
+      if (!isPlainObjectRecord(val)) continue;
       const clonedInks: Record<string, unknown> = {};
-      for (const [k, v] of safeObjectEntries(rawInks)) {
-        if (isPrototypePollutionKey(k)) continue;
-        clonedInks[k] = safeDeepClonePlainValue(v, "skip");
+      for (const [ik, iv] of safeObjectEntries(val)) {
+        if (isPrototypePollutionKey(ik)) continue;
+        clonedInks[ik] = safeDeepClonePlainValue(iv, "skip");
       }
-      base.inks = clonedInks;
-    } else {
-      delete base.inks;
+      out[key] = clonedInks;
+      continue;
     }
+    const cloned = safeDeepClonePlainValue(val, "skip");
+    if (cloned !== undefined || val === undefined) out[key] = cloned;
   }
-  return base as unknown as import("@/types").InkManagerConfig;
+  return out as unknown as import("@/types").InkManagerConfig;
 };
 
 export function safeShallowClonePlainRecord(
@@ -2490,6 +2516,19 @@ export function isSkippableShapePaintColorName(colorName: unknown): boolean {
   const normalized = normalizeReservedLookupName(colorName);
   return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || normalized === "default";
 }
+
+/**
+ * 텍스트 외곽선 색상명이 명시적 스킵 대상(`[None]` 등)인지 판정한다.
+ * 빈 문자열/공백 문자열은 텍스트 외곽선 암묵 `[Black]` 폴백을 보존하기 위해 `false`를 반환한다.
+ *
+ * @param name - 텍스트 외곽선 색상명 (비문자열 포함 가능)
+ * @returns 명시적 스킵 대상이면 `true`, 빈 문자열/비문자열/일반 스와치명이면 `false`
+ * @throws 없음
+ */
+export const isSkippableTextOutlineColorName = (name: string | undefined | null): boolean => {
+  if (typeof name !== "string" || name.trim() === "") return false;
+  return isSkippableShapePaintColorName(name);
+};
 
 /**
  * 선택적 인쇄 색상 스펙을 단일 SSOT로 해석한다.

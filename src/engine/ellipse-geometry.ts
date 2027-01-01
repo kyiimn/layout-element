@@ -20,6 +20,7 @@
  */
 
 import type { FrameShape } from "../types";
+import { isPositiveFiniteNumber } from "./color-resolver";
 import { sanitizeCornerValue, type FramePaddingMm } from "./corner-radius";
 
 /**
@@ -259,7 +260,7 @@ export const isPointInsideEllipseMm = (
   }
   const rx = (rect.right - rect.left) / 2;
   const ry = (rect.bottom - rect.top) / 2;
-  if (rx <= 0 || ry <= 0) return false;
+  if (!isPositiveFiniteNumber(rx) || !isPositiveFiniteNumber(ry)) return false;
   const cx = (rect.left + rect.right) / 2;
   const cy = (rect.top + rect.bottom) / 2;
   const nx = (x - cx) / rx;

@@ -48,9 +48,11 @@ import {
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
   MAX_RECURSION_DEPTH,
+  normalizeReservedLookupName,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
@@ -76,7 +78,7 @@ const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlin
  * @throws 없음
  */
 const isProtectedSwatchName = (name: string): boolean =>
-  SYSTEM_SWATCH_NAMES.has(name)
+  SYSTEM_SWATCH_NAMES.has(normalizeReservedLookupName(name))
   || isReservedSpotColorantName(name);
 
 /**
@@ -629,16 +631,24 @@ const renameColorSetKey = (
   if (isForbiddenSwatchKey(to)) {
     throw new Error(`Invalid target swatch name "${to}"`);
   }
-  if (!colors || !Object.prototype.hasOwnProperty.call(colors, from) || from === to) return colors;
-  if (Object.prototype.hasOwnProperty.call(colors, to)) {
+  if (!colors || from === to) return colors;
+  let hasFrom = false;
+  let hasTo = false;
+  try {
+    hasFrom = Object.prototype.hasOwnProperty.call(colors, from);
+    if (!hasFrom) return colors;
+    hasTo = Object.prototype.hasOwnProperty.call(colors, to);
+  } catch {
+    return colors;
+  }
+  if (hasTo) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
   const next: CMYKColorSet = {};
-  const sourceEntry = colors[from];
   for (const [key, value] of safeObjectEntries(colors)) {
     if (isForbiddenSwatchKey(key)) continue;
     if (key === from) {
-      next[to] = sourceEntry as ColorSwatchEntry;
+      next[to] = value as ColorSwatchEntry;
       continue;
     }
     next[key] = value as ColorSwatchEntry;
@@ -957,11 +967,30 @@ const collectAffectedMixedInkKeys = (
  * @throws {Error} 보호된 스와치를 조작하거나 대상 이름이 이미 존재할 때
  */
 const assertValidMutationTargetName = (name: string): void => {
+  const normalized = normalizeReservedLookupName(name);
   if (
     isForbiddenSwatchKey(name) ||
-    (!SYSTEM_SWATCH_NAMES.has(name) && !isValidIdentifierString(name))
+    (!SYSTEM_SWATCH_NAMES.has(normalized) && !isValidIdentifierString(normalized))
   ) {
     throw new Error(`Invalid target swatch name "${String(name)}"`);
+  }
+};
+
+const cloneDocumentData = (doc: DocumentData): DocumentData => {
+  try {
+    return structuredClone(doc);
+  } catch {
+    const fallback = safeDeepClonePlainValue(doc, "skip");
+    return (isPlainObjectRecord(fallback) ? fallback : {}) as DocumentData;
+  }
+};
+
+const safeHasOwn = (record: unknown, key: string): boolean => {
+  if (record === null || record === undefined || typeof record !== "object") return false;
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return false;
   }
 };
 
@@ -1041,10 +1070,11 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
     : undefined;
   const targetNormalized =
     rawTarget !== undefined ? tryNormalizeSwatchEntry(rawTarget) : undefined;
+  const normalizedTarget = normalizeReservedLookupName(targetName);
   const targetSystemRole =
-    targetName === SYSTEM_SWATCH_NONE
+    normalizedTarget === SYSTEM_SWATCH_NONE
       ? "none"
-      : targetName === SYSTEM_SWATCH_PAPER
+      : normalizedTarget === SYSTEM_SWATCH_PAPER
         ? "paper"
         : targetNormalized?.kind === "base"
           ? targetNormalized.systemRole
@@ -1072,7 +1102,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
       }
       if (
         targetNormalized === undefined &&
-        SYSTEM_SWATCH_NAMES.has(targetName) &&
+        SYSTEM_SWATCH_NAMES.has(normalizedTarget) &&
         targetSystemRole !== "none" &&
         targetSystemRole !== "paper"
       ) {
@@ -1249,17 +1279,17 @@ export const renameColorInDocumentData = (
   if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
     throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
   }
-  if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, to)) {
+  if (from !== to && doc.colors && safeHasOwn(doc.colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
-  if (from !== to && doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, from)) {
-    const fromNorm = tryNormalizeSwatchEntry(doc.colors[from]);
+  if (from !== to && doc.colors && safeHasOwn(doc.colors, from)) {
+    const rawFrom = safeReadProp(doc.colors, from);
+    const fromNorm = rawFrom !== undefined ? tryNormalizeSwatchEntry(rawFrom as ColorSwatchEntry) : undefined;
     const isCustomSpot =
       fromNorm?.kind === "base" &&
       fromNorm.colorType === "spot" &&
       fromNorm.systemRole === undefined;
     if (isCustomSpot) {
-      const rawFrom = doc.colors[from];
       const isLinkedExternalWithoutSpotName =
         isPlainObjectRecord(rawFrom) &&
         "linkedExternal" in rawFrom &&
@@ -1298,16 +1328,16 @@ export const renameColorInDocumentData = (
     }
   }
   if (from === to) {
-    const clone = structuredClone(doc);
+    const clone = cloneDocumentData(doc);
     stripForbiddenColorKeys(clone);
     return clone;
   }
-  const clone = structuredClone(doc);
+  const clone = cloneDocumentData(doc);
   if (clone.colors) {
     const renamed = renameColorSetKey(clone.colors, from, to);
     if (renamed) clone.colors = renamed;
-    const renamedEntry = Object.prototype.hasOwnProperty.call(clone.colors, to)
-      ? clone.colors[to]
+    const renamedEntry = safeHasOwn(clone.colors, to)
+      ? safeReadProp(clone.colors, to)
       : undefined;
     if (shouldPreserveLinkedExternalSpotName(renamedEntry, from)) {
       renamedEntry.spotName = from;
@@ -1357,20 +1387,21 @@ export const replaceColorInDocumentData = (
   if (isProtectedSwatchName(from)) {
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
   }
-  assertReplacementTargetSafe(doc.colors, new Set([from]), to);
-  if (from === to) {
-    const clone = structuredClone(doc);
+  const targetName = normalizeReservedLookupName(to);
+  assertReplacementTargetSafe(doc.colors, new Set([from]), targetName);
+  if (from === targetName) {
+    const clone = cloneDocumentData(doc);
     stripForbiddenColorKeys(clone);
     return clone;
   }
-  const clone = structuredClone(doc);
+  const clone = cloneDocumentData(doc);
   const expandedSources = expandTintDependents(clone.colors, new Set([from]));
   const affectedMixed = collectAffectedMixedInkKeys(clone, expandedSources);
   if (clone.colors) {
     clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
   }
-  visitDocumentColorSlots(clone, (name) => (name === from ? to : name));
-  cleanupDependentsFixpoint(clone, affectedMixed, to);
+  visitDocumentColorSlots(clone, (name) => (name === from ? targetName : name));
+  cleanupDependentsFixpoint(clone, affectedMixed, targetName);
   return clone;
 };
 
@@ -1386,9 +1417,10 @@ export const replaceColorInDocumentData = (
 export const mergeColorsInDocumentData = (
   doc: DocumentData,
   sourceNames: string[],
-  targetName: string,
+  rawTargetName: string,
 ): DocumentData => {
-  assertValidMutationTargetName(targetName);
+  assertValidMutationTargetName(rawTargetName);
+  const targetName = normalizeReservedLookupName(rawTargetName);
   if (!Array.isArray(sourceNames)) {
     throw new Error("Invalid merge sourceNames: expected an array of swatch names");
   }
@@ -1404,7 +1436,7 @@ export const mergeColorsInDocumentData = (
     }
   }
   assertReplacementTargetSafe(doc.colors, sourceSet, targetName);
-  const clone = structuredClone(doc);
+  const clone = cloneDocumentData(doc);
   if (sourceSet.size === 0) {
     stripForbiddenColorKeys(clone);
     return clone;

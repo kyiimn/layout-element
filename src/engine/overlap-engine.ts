@@ -36,6 +36,7 @@ import {
   isPointInsideRoundedRectMm,
 } from "./corner-radius";
 import { computeEllipseOverlaySpanMm, isPointInsideEllipseMm } from "./ellipse-geometry";
+import { isPositiveFiniteNumber } from "./color-resolver";
 
 /**
  * 두 사각형이 교차하는지 판정한다.
@@ -243,7 +244,7 @@ function computePixelTextWrap(
   const imgRectMm: MmRect = r2;
 
   const rgba = image.rgbaData!;
-  if (imgRectMm.width <= 0 || imgRectMm.height <= 0) {
+  if (!isPositiveFiniteNumber(imgRectMm.width) || !isPositiveFiniteNumber(imgRectMm.height)) {
     return { direction: 'NONE', parts: [] };
   }
 
@@ -254,7 +255,7 @@ function computePixelTextWrap(
     ? absRectToMmRect(image.displayRect)
     : imgRectMm;
 
-  if (pixelRectMm.width <= 0 || pixelRectMm.height <= 0) {
+  if (!isPositiveFiniteNumber(pixelRectMm.width) || !isPositiveFiniteNumber(pixelRectMm.height)) {
     return { direction: 'NONE', parts: [] };
   }
 

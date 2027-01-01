@@ -1,4 +1,5 @@
 import { genUUID } from "@/utils/gen-uuid";
+import { isPositiveFiniteNumber } from "./color-resolver";
 import type {
   DocumentData,
   FrameData,
@@ -112,10 +113,10 @@ const createEmptySlotPage = (
   ...(spec.paddingRight !== undefined && { paddingRight: spec.paddingRight }),
   ...(spec.paddingBottom !== undefined && { paddingBottom: spec.paddingBottom }),
   ...(spec.paddingLeft !== undefined && { paddingLeft: spec.paddingLeft }),
-  ...(spec.bleedTop !== undefined && spec.bleedTop > 0 && { bleedTop: spec.bleedTop }),
-  ...(spec.bleedRight !== undefined && spec.bleedRight > 0 && { bleedRight: spec.bleedRight }),
-  ...(spec.bleedBottom !== undefined && spec.bleedBottom > 0 && { bleedBottom: spec.bleedBottom }),
-  ...(spec.bleedLeft !== undefined && spec.bleedLeft > 0 && { bleedLeft: spec.bleedLeft }),
+  ...(spec.bleedTop !== undefined && isPositiveFiniteNumber(spec.bleedTop) && { bleedTop: spec.bleedTop }),
+  ...(spec.bleedRight !== undefined && isPositiveFiniteNumber(spec.bleedRight) && { bleedRight: spec.bleedRight }),
+  ...(spec.bleedBottom !== undefined && isPositiveFiniteNumber(spec.bleedBottom) && { bleedBottom: spec.bleedBottom }),
+  ...(spec.bleedLeft !== undefined && isPositiveFiniteNumber(spec.bleedLeft) && { bleedLeft: spec.bleedLeft }),
   columns: spec.columns,
   gap: spec.gap,
   ...((spec.styleName ?? doc.styleName) !== undefined && { styleName: spec.styleName ?? doc.styleName }),

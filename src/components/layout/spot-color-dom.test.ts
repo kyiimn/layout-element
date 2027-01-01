@@ -15,8 +15,11 @@ import { TextEditController } from "@/edit/text-edit-controller";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
+import type { LayoutPageElement } from "./page.element";
 import type { LayoutTableCellElement } from "./td.element";
 import type { LayoutImageElement } from "./image.element";
+import { updateLockupBoxOverlay, type LockupBoxMember } from "@/utils/lockup-box";
+import { createSvgRect } from "@/utils/guide-overlay";
 import { ensureDomShims } from "./dom-test-shims";
 
 const colorSet: CMYKColorSet = {
@@ -2943,13 +2946,143 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     expect(read2[0]?.alternate?.model === "cmyk" ? read2[0].alternate.cmyk.m : undefined).toBe(255);
   });
 
-  it("P71.1-M-F (Class 4B): FrameElement _renderRoundedBorder never emits Infinitypx on huge border width", () => {
-    const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
-    frame.borderTopWidth = 1e308;
-    frame.borderRadius = 2;
-    frame.borderColor = "SpotP69";
-    expect(() => frame.layout()).not.toThrow();
-    const html = frame.shadowRoot?.innerHTML ?? "";
-    expect(html).not.toContain("Infinitypx");
+  it("P71.1-M-F (Class 4B): FrameElement _renderRoundedBorder never emits Infinitypx on huge border width", async () => {
+    const docEl = await mountDocument();
+    const frame = docEl.querySelector("#f-dom") as LayoutFrameElement | null;
+    if (!frame) throw new Error("frame element missing");
+    try {
+      frame.borderRadius = 2;
+      frame.borderStyle = "solid";
+      frame.borderColor = "SpotA";
+      frame.borderTopWidth = 1;
+      frame.layout();
+      const rounded = frame.shadowRoot?.querySelector('div[border="rounded"]') as HTMLDivElement | null;
+      expect(rounded).not.toBeNull();
+      expect(rounded?.style.borderTopWidth).not.toBe("");
+      expect(rounded?.style.borderTopWidth).not.toBe("0px");
+      expect(rounded?.style.borderTopWidth).not.toContain("Infinity");
+
+      frame.borderTopWidth = 1e308;
+      frame.layout();
+      const html = frame.shadowRoot?.innerHTML ?? "";
+      expect(html).not.toContain("Infinitypx");
+      const roundedAfter = frame.shadowRoot?.querySelector('div[border="rounded"]') as HTMLDivElement | null;
+      expect(roundedAfter?.style.borderTopWidth).toBe("0px");
+    } finally {
+      frame.remove();
+      docEl.remove();
+    }
+  });
+
+  it("P71.2-M-D (Class 4B): non-finite geometry never leaks Infinity/NaN into frame, outline, bleed, lockup, or guide CSS", async () => {
+    const docEl = await mountDocument();
+    try {
+      const page = docEl.querySelector("x-layout-page") as LayoutPageElement | null;
+      if (!page) throw new Error("page element missing");
+      const frame = docEl.querySelector("#f-dom") as LayoutFrameElement;
+
+      frame.backgroundColor = "[None]";
+      frame.shape = "ellipse";
+      frame.borderColor = "SpotA";
+      frame.borderTopWidth = 1;
+      frame.width = Number.POSITIVE_INFINITY;
+      frame.height = Number.POSITIVE_INFINITY;
+      expect(() => frame.layout()).not.toThrow();
+      expect(frame.shadowRoot?.innerHTML ?? "").not.toContain('rx="Infinity"');
+      expect(frame.shadowRoot?.innerHTML ?? "").not.toContain('ry="Infinity"');
+      frame.shape = "rect";
+      frame.width = 50;
+      frame.height = 20;
+
+      const controller = Object.create(TextEditController.prototype) as {
+        _textFrame: { model: unknown };
+        _applyOptimisticInlineOverrides(span: HTMLSpanElement, style: TextInlineStyle | undefined, model: unknown): void;
+      };
+      const model = {
+        fontSize: 4,
+        effectiveTextStyle: {},
+        declaredTextStyle: { outline: 0.1, outlineColor: "SpotA" },
+        inheritStyle: {},
+      };
+      controller._textFrame = { model };
+      for (const outline of [Number.POSITIVE_INFINITY, 1e308]) {
+        const span = document.createElement("span");
+        controller._applyOptimisticInlineOverrides(span, { outline, outlineColor: "SpotA" }, model);
+        expect(span.style.webkitTextStroke ?? "").not.toContain("Infinitymm");
+      }
+
+      page.bleedGuideVisible = true;
+      page.bleedRight = 2;
+      page.bleedTop = Number.POSITIVE_INFINITY;
+      page.layout();
+      const pageHtml = page.shadowRoot?.innerHTML ?? "";
+      expect(pageHtml).not.toContain("Infinitymm");
+      expect(pageHtml).not.toContain("-Infinitymm");
+      expect(page.bleedTop).toBe(0);
+
+      docEl.bleedGuideVisible = true;
+      docEl.data = { ...docEl.data, bleedTop: Number.POSITIVE_INFINITY, bleedRight: 2 };
+      docEl.layout();
+      const docHtml = docEl.shadowRoot?.innerHTML ?? "";
+      expect(docHtml).not.toContain("Infinitymm");
+      expect(docHtml).not.toContain("-Infinitymm");
+      const pageHtmlAfter = docEl.querySelector("x-layout-page")?.shadowRoot?.innerHTML ?? "";
+      expect(pageHtmlAfter).not.toContain("Infinitymm");
+      expect(pageHtmlAfter).not.toContain("-Infinitymm");
+
+      const makeMember = (): LockupBoxMember => {
+        const el = document.createElement("div");
+        Object.defineProperty(el, "engine", {
+          configurable: true,
+          value: { relLeft: 0, relTop: 0, absWidth: 10, absHeight: 10 },
+        });
+        return el as unknown as LockupBoxMember;
+      };
+      const members = [makeMember(), makeMember()];
+      const overlayRoot = document.createElement("div").attachShadow({ mode: "open" });
+      expect(updateLockupBoxOverlay(overlayRoot, null, members, Number.NaN, 99996)).toBeNull();
+      expect(updateLockupBoxOverlay(overlayRoot, null, members, Number.POSITIVE_INFINITY, 99996)).toBeNull();
+      const layer = updateLockupBoxOverlay(overlayRoot, null, members, 4, 99996);
+      expect(layer).not.toBeNull();
+      expect(updateLockupBoxOverlay(overlayRoot, layer, members, Number.NaN, 99996)).toBeNull();
+
+      for (const opts of [
+        {
+          x: 0,
+          y: 0,
+          width: Number.POSITIVE_INFINITY,
+          height: Number.NaN,
+          stroke: "#000",
+          strokeWidth: 1,
+          radiiPx: {
+            tl: Number.POSITIVE_INFINITY,
+            tr: Number.NaN,
+            br: Number.POSITIVE_INFINITY,
+            bl: Number.NaN,
+          },
+        },
+        {
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+          stroke: "#000",
+          strokeWidth: 1,
+          radiiPx: {
+            tl: Number.POSITIVE_INFINITY,
+            tr: Number.NaN,
+            br: Number.NEGATIVE_INFINITY,
+            bl: 0,
+          },
+        },
+      ]) {
+        const svg = createSvgRect(opts as never);
+        const attrs = `${svg.getAttribute("d") ?? ""} ${svg.getAttribute("width") ?? ""} ${svg.getAttribute("height") ?? ""}`;
+        expect(attrs).not.toContain("NaN");
+        expect(attrs).not.toContain("Infinity");
+      }
+    } finally {
+      docEl.remove();
+    }
   });
 });

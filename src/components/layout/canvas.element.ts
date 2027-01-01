@@ -25,6 +25,7 @@
 import {
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
   normalizeReservedLookupName,
 } from "@/engine/color-resolver";
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
@@ -590,7 +591,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const rawOutlineCss =
       isPositiveFiniteNumber(ol) &&
       outlinePaint !== null &&
-      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+      !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
         : 'transparent';
     const hasOutline = rawOutlineCss !== 'transparent';
@@ -702,7 +703,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const rawOutlineCss =
       isPositiveFiniteNumber(ol) &&
       outlinePaint !== null &&
-      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+      !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
         : 'transparent';
     const hasOutline = rawOutlineCss !== 'transparent';

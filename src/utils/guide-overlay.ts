@@ -1,4 +1,5 @@
 import type { FrameBorderStyle, ResolvedCornerRadii } from "@/types";
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -123,21 +124,23 @@ const buildRoundedRectPathData = (
   h: number,
   r: ResolvedCornerRadii,
 ): string => {
-  const maxR = Math.max(0, Math.min(w, h) / 2);
-  const tl = Math.min(Math.max(0, r.tl), maxR);
-  const tr = Math.min(Math.max(0, r.tr), maxR);
-  const br = Math.min(Math.max(0, r.br), maxR);
-  const bl = Math.min(Math.max(0, r.bl), maxR);
+  const safeW = isPositiveFiniteNumber(w) ? w : 0;
+  const safeH = isPositiveFiniteNumber(h) ? h : 0;
+  const maxR = Math.max(0, Math.min(safeW, safeH) / 2);
+  const tl = Math.min(isPositiveFiniteNumber(r.tl) ? r.tl : 0, maxR);
+  const tr = Math.min(isPositiveFiniteNumber(r.tr) ? r.tr : 0, maxR);
+  const br = Math.min(isPositiveFiniteNumber(r.br) ? r.br : 0, maxR);
+  const bl = Math.min(isPositiveFiniteNumber(r.bl) ? r.bl : 0, maxR);
   return [
     `M ${x + tl} ${y}`,
-    `L ${x + w - tr} ${y}`,
-    ...(tr > 0 ? [`A ${tr} ${tr} 0 0 1 ${x + w} ${y + tr}`] : []),
-    `L ${x + w} ${y + h - br}`,
-    ...(br > 0 ? [`A ${br} ${br} 0 0 1 ${x + w - br} ${y + h}`] : []),
-    `L ${x + bl} ${y + h}`,
-    ...(bl > 0 ? [`A ${bl} ${bl} 0 0 1 ${x} ${y + h - bl}`] : []),
+    `L ${x + safeW - tr} ${y}`,
+    ...(isPositiveFiniteNumber(tr) ? [`A ${tr} ${tr} 0 0 1 ${x + safeW} ${y + tr}`] : []),
+    `L ${x + safeW} ${y + safeH - br}`,
+    ...(isPositiveFiniteNumber(br) ? [`A ${br} ${br} 0 0 1 ${x + safeW - br} ${y + safeH}`] : []),
+    `L ${x + bl} ${y + safeH}`,
+    ...(isPositiveFiniteNumber(bl) ? [`A ${bl} ${bl} 0 0 1 ${x} ${y + safeH - bl}`] : []),
     `L ${x} ${y + tl}`,
-    ...(tl > 0 ? [`A ${tl} ${tl} 0 0 1 ${x + tl} ${y}`] : []),
+    ...(isPositiveFiniteNumber(tl) ? [`A ${tl} ${tl} 0 0 1 ${x + tl} ${y}`] : []),
     "Z",
   ].join(" ");
 };
@@ -146,10 +149,13 @@ const buildRoundedRectPathData = (
  * SVG 사각형(또는 둥근 모서리 경로) 스트로크 요소를 생성한다.
  */
 export const createSvgRect = (opts: OverlayRectOptions): SVGElement => {
-  const w = Math.max(0, opts.width);
-  const h = Math.max(0, opts.height);
+  const w = isPositiveFiniteNumber(opts.width) ? opts.width : 0;
+  const h = isPositiveFiniteNumber(opts.height) ? opts.height : 0;
   const r = opts.radiiPx;
-  const hasRadius = r && (r.tl > 0 || r.tr > 0 || r.br > 0 || r.bl > 0);
+  const hasRadius = r && (
+    isPositiveFiniteNumber(r.tl) || isPositiveFiniteNumber(r.tr)
+    || isPositiveFiniteNumber(r.br) || isPositiveFiniteNumber(r.bl)
+  );
 
   let el: SVGElement;
   if (hasRadius) {

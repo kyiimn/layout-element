@@ -1655,7 +1655,8 @@ const normalizeInkManager = (
   if (!isPlainObjectRecord(raw)) return undefined;
   const candidate = raw as Partial<InkManagerConfig>;
   const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
-  if (isPlainObjectRecord(candidate.inks)) {
+  const rawInks = safeReadProp(candidate, "inks");
+  if (isPlainObjectRecord(rawInks)) {
     const droppedPlateKeys = droppedColorKeys
       ? new Set(Array.from(droppedColorKeys, (k) => normalizeSpotPlateKey(k)))
       : undefined;
@@ -1670,7 +1671,7 @@ const normalizeInkManager = (
     }
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     const seenInkPlates = new Set<string>();
-    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(safeObjectEntries(safeReadProp(candidate, "inks")))) {
+    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(safeObjectEntries(rawInks))) {
       if (!isValidInkManagerKey(key)) continue;
       const sanitized = sanitizeSpotInkOverride(rawValue);
       if (sanitized === undefined) continue;
@@ -2021,13 +2022,12 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       delete base.tableStories;
     } else {
       const validStories = base.tableStories
-        .filter((s): s is NonNullable<DocumentData["tableStories"]>[number] =>
-          s !== null && typeof s === "object" && !Array.isArray(s) && Array.isArray(safeReadOwnProp(s, "frameIds")),
-        )
-        .map((s) => {
-          const rawFrameIds = safeReadOwnProp(s, "frameIds") as unknown[];
+        .map((s): NonNullable<DocumentData["tableStories"]>[number] | undefined => {
+          if (s === null || typeof s !== "object" || Array.isArray(s)) return undefined;
+          const rawFrameIds = safeReadOwnProp(s, "frameIds");
+          if (!Array.isArray(rawFrameIds)) return undefined;
           const out: Record<string, unknown> = {};
-          for (const k of Object.keys(s)) {
+          for (const k of safeObjectKeys(s)) {
             if (k === "frameIds" || isPrototypePollutionKey(k)) continue;
             const v = safeReadOwnProp(s, k);
             if (v !== undefined) out[k] = v;
@@ -2035,6 +2035,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
           out.frameIds = rawFrameIds.filter((id): id is string => typeof id === "string" && id.length > 0);
           return out as NonNullable<DocumentData["tableStories"]>[number];
         })
+        .filter((s): s is NonNullable<DocumentData["tableStories"]>[number] => s !== undefined)
         .filter((s) => s.frameIds.length > 0);
       if (validStories.length === 0) {
         delete base.tableStories;

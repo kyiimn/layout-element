@@ -7,6 +7,8 @@
  * @file src/utils/measure-ppm.ts
  */
 
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
+
 /**
  * 브라우저 DPI를 측정하여 ppm(pixels-per-mm)을 계산한다.
  *
@@ -29,7 +31,7 @@ export function measurePpm(label: string): number {
   document.body.removeChild(div);
 
   const ppm = pxWidth100mm / 100;
-  if (ppm <= 0) {
+  if (!isPositiveFiniteNumber(ppm)) {
     throw new Error(`${label}: ppm 측정 실패 (${ppm}). 브라우저 렌더링 컨텍스트를 확인하세요.`);
   }
   return ppm;

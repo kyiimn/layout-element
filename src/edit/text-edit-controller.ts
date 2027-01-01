@@ -1,7 +1,11 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
-import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  isPositiveFiniteNumber,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+} from "@/engine/color-resolver";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -3399,16 +3403,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
     const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+    const hasValidOutlineSize = isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs);
     const outlineCss =
-      isPositiveFiniteNumber(outlineEm) &&
-      isPositiveFiniteNumber(fs) &&
-      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+      hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
         : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
     const outlineOverprintActive =
-      outlineEm > 0 &&
-      fs > 0 &&
+      hasValidOutlineSize &&
       outlineCss !== undefined &&
       isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
@@ -3448,14 +3450,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       inlineStyle.outlineColorTint !== undefined ||
       inlineStyle.outlineColorOverprint !== undefined ||
       (!hasExplicitOutlineColor &&
-        outlineEm > 0 &&
+        isPositiveFiniteNumber(outlineEm) &&
         (inlineStyle.color !== undefined ||
           inlineStyle.colorTint !== undefined ||
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
+      const strokeMm = outlineEm * fs;
       span.style.webkitTextStroke =
-        outlineEm > 0 && fs > 0 && outlineCss !== undefined && outlineCss !== 'transparent'
-          ? `${outlineEm * fs}mm ${outlineCss}`
+        hasValidOutlineSize && isPositiveFiniteNumber(strokeMm) && outlineCss !== undefined && outlineCss !== 'transparent'
+          ? `${strokeMm}mm ${outlineCss}`
           : '';
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {

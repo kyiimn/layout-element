@@ -208,6 +208,18 @@ function extractStaticString(expr, scopeStack) {
     }
     return out;
   }
+  if (ts.isCallExpression(unwrapped) && Array.isArray(scopeStack)) {
+    const callee = unwrapExpression(unwrapped.expression);
+    if (ts.isIdentifier(callee)) {
+      for (let i = scopeStack.length - 1; i >= 0; i--) {
+        const scope = scopeStack[i];
+        if (scope.stringFactories && scope.stringFactories.has(callee.text)) {
+          return scope.stringFactories.get(callee.text);
+        }
+        if (scope.bindings && scope.bindings.has(callee.text)) break;
+      }
+    }
+  }
   return undefined;
 }
 
@@ -422,7 +434,7 @@ for (const file of files) {
     reportedLines.add(lineNo);
     violations++;
     const rel = file.replace(ROOT + '/', 'src/engine/');
-    const text = node.getText(sf).replace(/\s+/g, ' ').trim();
+    const text = src.slice(node.getStart(sf), node.getEnd()).replace(/\s+/g, ' ').trim();
     console.error(`  ✗ ${rel}:${lineNo} — ${label}  →  ${text}`);
   };
 
@@ -565,9 +577,17 @@ for (const file of files) {
   };
 
   const ARRAY_HOF_METHODS = new Set([
-    'map', 'forEach', 'filter', 'flatMap', 'some', 'every', 'find', 'reduce',
+    'map', 'forEach', 'filter', 'flatMap', 'some', 'every', 'find', 'reduce', 'reduceRight',
   ]);
   const DYNAMIC_EXEC_WRAPPERS = new Set(['call', 'apply', 'bind']);
+  const ARRAY_DYNAMIC_EXEC_RETURN_METHODS = new Set([
+    'at', 'pop', 'shift', 'slice', 'find', 'findLast', 'filter', 'splice',
+    'concat', 'flat', 'flatMap', 'reverse', 'sort', 'with', 'toSorted', 'toReversed', 'toSpliced',
+  ]);
+  const CONTAINER_ELEMENT_RETURN_METHODS = new Set([
+    'at', 'pop', 'shift', 'slice', 'find', 'findLast', 'filter', 'splice',
+    'concat', 'flat', 'flatMap', 'reverse', 'sort', 'with', 'toSorted', 'toReversed', 'toSpliced',
+  ]);
 
   const recordScopedSet = (field, name) => {
     for (let i = scopeStack.length - 1; i >= 0; i--) {
@@ -614,19 +634,357 @@ for (const file of files) {
     return matchStaticMemberCall(u, 'Reflect', REFLECT_ACCESS_METHODS, scopeStack) !== null;
   };
 
+  const evalStaticNumber = (expr, depth = 0) => {
+    if (!expr || depth > 8) return undefined;
+    const u = unwrapExpression(expr);
+    if (ts.isNumericLiteral(u)) return Number(u.text);
+    if (ts.isPrefixUnaryExpression(u)) {
+      const operand = evalStaticNumber(u.operand, depth + 1);
+      if (operand === undefined) return undefined;
+      if (u.operator === ts.SyntaxKind.MinusToken) return -operand;
+      if (u.operator === ts.SyntaxKind.PlusToken) return operand;
+      return undefined;
+    }
+    if (ts.isIdentifier(u)) {
+      for (let i = scopeStack.length - 1; i >= 0; i--) {
+        const scope = scopeStack[i];
+        if (scope.numericConsts && scope.numericConsts.has(u.text)) {
+          return scope.numericConsts.get(u.text);
+        }
+        if (scope.bindings.has(u.text)) return undefined;
+      }
+    }
+    return undefined;
+  };
+
+  const recordNumericConst = (name, value) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].numericConsts.set(name, value);
+        return;
+      }
+    }
+    if (scopeStack.length > 0) scopeStack[scopeStack.length - 1].numericConsts.set(name, value);
+  };
+
+  const recordStringFactory = (name, value, skipTopScope = false) => {
+    const startIdx = skipTopScope ? scopeStack.length - 2 : scopeStack.length - 1;
+    for (let i = startIdx; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].stringFactories.set(name, value);
+        return;
+      }
+    }
+    if (startIdx >= 0) scopeStack[startIdx].stringFactories.set(name, value);
+  };
+
+  const getStringFactoryValue = (fnNode) => {
+    if (!fnNode || !fnNode.body) return undefined;
+    const returns = extractReturnExprsFromBody(fnNode.body);
+    if (returns.length === 0) return undefined;
+    const values = returns.map((r) => extractStaticString(r, scopeStack));
+    if (values.some((v) => v === undefined)) return undefined;
+    if (!values.every((v) => v === values[0])) return undefined;
+    return values[0];
+  };
+
+  const recordFunctionBinding = (name, fnNode, skipTopScope = false) => {
+    const startIdx = skipTopScope ? scopeStack.length - 2 : scopeStack.length - 1;
+    for (let i = startIdx; i >= 0; i--) {
+      if (scopeStack[i].bindings.has(name)) {
+        scopeStack[i].functionBindings.set(name, fnNode);
+        return;
+      }
+    }
+    if (startIdx >= 0) scopeStack[startIdx].functionBindings.set(name, fnNode);
+  };
+
+  const lookupFunctionBinding = (name) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.functionBindings.has(name)) return scope.functionBindings.get(name);
+      if (scope.bindings.has(name)) return undefined;
+    }
+    return undefined;
+  };
+
+  const isDynamicExecFactory = (name) => hasScopedSet('dynamicExecFactoryIds', name);
+
+  const isImportMetaExpr = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isMetaProperty(u)) return true;
+    if (ts.isIdentifier(u) && hasScopedSet('taintedImportMetaIds', u.text)) return true;
+    return false;
+  };
+
+  const isRequireAliasExpr = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isIdentifier(u)) return u.text === 'require' || hasScopedSet('taintedRequireIds', u.text);
+    if (ts.isPropertyAccessExpression(u)) {
+      return u.name.text === 'require' && isForbiddenGlobalObjectBase(u.expression);
+    }
+    if (ts.isElementAccessExpression(u)) {
+      return extractStaticString(u.argumentExpression, scopeStack) === 'require'
+        && isForbiddenGlobalObjectBase(u.expression);
+    }
+    return false;
+  };
+
+  const isDynamicExecArrayLike = (expr, depth = 0) => {
+    if (!expr || depth > 8) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isArrayLiteralExpression(u)) {
+      return u.elements.some((el) =>
+        isTaintedDynamicExecExpr(ts.isSpreadElement(el) ? el.expression : el, depth + 1),
+      );
+    }
+    if (ts.isIdentifier(u)) return hasScopedSet('taintedDynamicExecContainers', u.text);
+    if (ts.isCallExpression(u)) {
+      const callee = unwrapExpression(u.expression);
+      if (ts.isPropertyAccessExpression(callee)) {
+        return ARRAY_DYNAMIC_EXEC_RETURN_METHODS.has(callee.name.text)
+          && isDynamicExecArrayLike(callee.expression, depth + 1);
+      }
+      if (ts.isElementAccessExpression(callee)) {
+        const method = extractStaticString(callee.argumentExpression, scopeStack);
+        return method !== undefined
+          && ARRAY_DYNAMIC_EXEC_RETURN_METHODS.has(method)
+          && isDynamicExecArrayLike(callee.expression, depth + 1);
+      }
+    }
+    return false;
+  };
+
+  const isConstructorAccess = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isPropertyAccessExpression(u)) return u.name.text === 'constructor';
+    if (ts.isElementAccessExpression(u)) {
+      return extractStaticString(u.argumentExpression, scopeStack) === 'constructor';
+    }
+    return false;
+  };
+
+  const isFunctionLikeConstructorReceiver = (expr, depth = 0) => {
+    if (!expr || depth > 8) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return true;
+    if (ts.isIdentifier(u)) {
+      if (isTaintedDynamicExec(u.text)) return true;
+      if (lookupFunctionBinding(u.text)) return true;
+      if (resolveBuiltinName(u, scopeStack) !== null) return true;
+      return isForbiddenGlobalObjectBase(u);
+    }
+    if (ts.isPropertyAccessExpression(u)) {
+      if (u.name.text === 'constructor') return true;
+      if (u.name.text === 'prototype' && isTaintedDynamicExecExpr(u.expression, depth + 1)) return true;
+      return isTaintedDynamicExecExpr(u, depth + 1);
+    }
+    if (ts.isElementAccessExpression(u)) {
+      const key = extractStaticString(u.argumentExpression, scopeStack);
+      if (key === 'constructor') return true;
+      if (key === 'prototype' && isTaintedDynamicExecExpr(u.expression, depth + 1)) return true;
+      return isTaintedDynamicExecExpr(u, depth + 1);
+    }
+    if (ts.isCallExpression(u)) {
+      const callee = unwrapExpression(u.expression);
+      if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) return true;
+      if (ts.isIdentifier(callee)) {
+        const fnNode = lookupFunctionBinding(callee.text);
+        if (
+          fnNode &&
+          extractReturnExprsFromBody(fnNode.body).some((r) => {
+            const ru = unwrapExpression(r);
+            return ts.isArrowFunction(ru) || ts.isFunctionExpression(ru);
+          })
+        ) {
+          return true;
+        }
+      }
+      return isTaintedDynamicExecExpr(u, depth + 1);
+    }
+    if (isForbiddenGlobalObjectBase(u)) return true;
+    return isTaintedDynamicExecExpr(u, depth + 1);
+  };
+
+  const isIdentityFnReturningTaintedArg = (fnNode, args, predicate) => {
+    if (!fnNode || !args || !fnNode.parameters || fnNode.parameters.length === 0) return false;
+    const returns = extractReturnExprsFromBody(fnNode.body);
+    if (returns.length === 0) return false;
+    for (let i = 0; i < fnNode.parameters.length; i++) {
+      const param = fnNode.parameters[i];
+      if (!ts.isIdentifier(param.name)) continue;
+      const arg = args[i];
+      if (!arg) continue;
+      const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
+      const returnsParam = returns.some((r) => {
+        const ru = unwrapExpression(r);
+        return ts.isIdentifier(ru) && ru.text === param.name.text;
+      });
+      if (!returnsParam) continue;
+      if (predicate(argExpr)) return true;
+    }
+    return false;
+  };
+
+  const recordBindingNamesAsDynamicExec = (nameNode) => {
+    if (!nameNode) return;
+    if (ts.isIdentifier(nameNode)) {
+      recordTaintedDynamicExec(nameNode.text);
+      return;
+    }
+    if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+      for (const el of nameNode.elements) {
+        if (ts.isBindingElement(el)) recordBindingNamesAsDynamicExec(el.name);
+      }
+    }
+  };
+
+  const trackDynamicExecFromBinding = (pattern, initExpr) => {
+    if (!pattern || !initExpr) return;
+    const p = unwrapExpression(pattern);
+    const init = unwrapExpression(initExpr);
+    if (ts.isIdentifier(p)) {
+      if (isTaintedDynamicExecExpr(init)) recordTaintedDynamicExec(p.text);
+      return;
+    }
+    if (ts.isArrayBindingPattern(p)) {
+      const initArr = ts.isArrayLiteralExpression(init) ? init : undefined;
+      for (let i = 0; i < p.elements.length; i++) {
+        const el = p.elements[i];
+        if (!ts.isBindingElement(el)) continue;
+        let tainted = false;
+        if (initArr && i < initArr.elements.length) {
+          const src = initArr.elements[i];
+          tainted = isTaintedDynamicExecExpr(ts.isSpreadElement(src) ? src.expression : src);
+        }
+        if (el.initializer && isTaintedDynamicExecExpr(el.initializer)) tainted = true;
+        if (tainted) recordBindingNamesAsDynamicExec(el.name);
+      }
+      return;
+    }
+    if (ts.isObjectBindingPattern(p)) {
+      const pm = ts.isObjectLiteralExpression(init) ? buildObjectLiteralPropMap(init) : undefined;
+      for (const el of p.elements) {
+        if (!ts.isBindingElement(el)) continue;
+        const key = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
+        const val = key !== undefined && pm ? pm.get(key) : undefined;
+        if ((val && isTaintedDynamicExecExpr(val)) || (el.initializer && isTaintedDynamicExecExpr(el.initializer))) {
+          recordBindingNamesAsDynamicExec(el.name);
+        }
+      }
+      return;
+    }
+    if (ts.isArrayLiteralExpression(p)) {
+      const initArr = ts.isArrayLiteralExpression(init) ? init : undefined;
+      for (let i = 0; i < p.elements.length; i++) {
+        const target = unwrapExpression(p.elements[i]);
+        if (!ts.isIdentifier(target)) continue;
+        const src = initArr && i < initArr.elements.length ? initArr.elements[i] : undefined;
+        if (src && isTaintedDynamicExecExpr(ts.isSpreadElement(src) ? src.expression : src)) {
+          recordTaintedDynamicExec(target.text);
+        }
+      }
+    }
+  };
+
+  const isTaintedContainerExpr = (expr) => {
+    if (!expr) return false;
+    const u = unwrapExpression(expr);
+    if (ts.isIdentifier(u)) return isTaintedContainer(u.text);
+    if (ts.isArrayLiteralExpression(u)) {
+      return u.elements.some((el) =>
+        containsForbiddenGlobalExpr(ts.isSpreadElement(el) ? el.expression : el),
+      );
+    }
+    return false;
+  };
+
+  const isTaintedContainerElementReturnCall = (callExpr) => {
+    if (!ts.isCallExpression(callExpr)) return false;
+    const callee = unwrapExpression(callExpr.expression);
+    let method;
+    let base;
+    if (ts.isPropertyAccessExpression(callee)) {
+      method = callee.name.text;
+      base = callee.expression;
+    } else if (ts.isElementAccessExpression(callee)) {
+      method = extractStaticString(callee.argumentExpression, scopeStack);
+      base = callee.expression;
+    } else {
+      return false;
+    }
+    if (method === undefined || !CONTAINER_ELEMENT_RETURN_METHODS.has(method)) return false;
+    return isTaintedContainerExpr(base);
+  };
+
+  const isProxyHandlerTaintingGlobal = (handlerExpr, visited = new Set()) => {
+    if (!handlerExpr) return false;
+    const h = unwrapExpression(handlerExpr);
+    if (ts.isIdentifier(h)) {
+      if (visited.has(h.text)) return false;
+      visited.add(h.text);
+      const bound = lookupObjectLiteralBinding(h.text);
+      if (bound) return isProxyHandlerTaintingGlobal(bound, visited);
+      return false;
+    }
+    if (!ts.isObjectLiteralExpression(h)) return false;
+    for (const prop of h.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        if (isProxyHandlerTaintingGlobal(prop.expression, visited)) return true;
+        continue;
+      }
+      const k = ts.isShorthandPropertyAssignment(prop)
+        ? prop.name.text
+        : extractStaticPropertyName(prop.name, scopeStack);
+      if (k !== 'get' && k !== 'apply') continue;
+      if (ts.isShorthandPropertyAssignment(prop) && isExprReturningGlobalFn(prop.name)) return true;
+      if (ts.isPropertyAssignment(prop) && isExprReturningGlobalFn(prop.initializer)) return true;
+      for (const ret of extractGetterReturnExprs(prop)) {
+        if (containsForbiddenGlobalExpr(ret) || isExprReturningGlobalFn(ret)) return true;
+      }
+    }
+    return false;
+  };
+
   const isTaintedDynamicExecExpr = (expr, depth = 0) => {
     if (!expr || depth > 8) return false;
     const u = unwrapExpression(expr);
-    if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.CommaToken) {
-      return isTaintedDynamicExecExpr(u.right, depth + 1);
+    if (ts.isBinaryExpression(u)) {
+      const op = u.operatorToken.kind;
+      if (op === ts.SyntaxKind.CommaToken) {
+        return isTaintedDynamicExecExpr(u.right, depth + 1);
+      }
+      if (
+        op === ts.SyntaxKind.BarBarToken ||
+        op === ts.SyntaxKind.AmpersandAmpersandToken ||
+        op === ts.SyntaxKind.QuestionQuestionToken
+      ) {
+        return isTaintedDynamicExecExpr(u.left, depth + 1)
+          || isTaintedDynamicExecExpr(u.right, depth + 1);
+      }
+    }
+    if (ts.isConditionalExpression(u)) {
+      return isTaintedDynamicExecExpr(u.whenTrue, depth + 1)
+        || isTaintedDynamicExecExpr(u.whenFalse, depth + 1);
     }
     if (ts.isIdentifier(u)) return isTaintedDynamicExec(u.text);
     if (ts.isPropertyAccessExpression(u)) {
-      if (u.name.text === 'constructor') return true;
+      if (u.name.text === 'constructor') {
+        return isFunctionLikeConstructorReceiver(u.expression, depth + 1);
+      }
       if (DYNAMIC_EXEC_WRAPPERS.has(u.name.text) && isTaintedDynamicExecExpr(u.expression, depth + 1)) {
         return true;
       }
       if (isForbiddenGlobalObjectBase(u.expression) && FORBIDDEN_DYNAMIC_EXEC_GLOBALS.has(u.name.text)) {
+        return true;
+      }
+      if (
+        ARRAY_DYNAMIC_EXEC_RETURN_METHODS.has(u.name.text) &&
+        isDynamicExecArrayLike(u.expression, depth + 1)
+      ) {
         return true;
       }
       const base = unwrapExpression(u.expression);
@@ -635,10 +993,21 @@ for (const file of files) {
         const val = pm.get(u.name.text);
         if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
       }
+      if (ts.isIdentifier(base)) {
+        const bound = lookupObjectLiteralBinding(base.text);
+        if (bound) {
+          const pm = buildObjectLiteralPropMap(bound);
+          const val = pm.get(u.name.text);
+          if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
+        }
+      }
+      return false;
     }
     if (ts.isElementAccessExpression(u)) {
       const key = extractStaticString(u.argumentExpression, scopeStack);
-      if (key === 'constructor') return true;
+      if (key === 'constructor') {
+        return isFunctionLikeConstructorReceiver(u.expression, depth + 1);
+      }
       if (key !== undefined && DYNAMIC_EXEC_WRAPPERS.has(key) && isTaintedDynamicExecExpr(u.expression, depth + 1)) {
         return true;
       }
@@ -646,17 +1015,67 @@ for (const file of files) {
         return true;
       }
       const base = unwrapExpression(u.expression);
-      if (ts.isArrayLiteralExpression(base) && key === undefined) {
-        const idx = Number(unwrapExpression(u.argumentExpression).getText(sf));
+      if (ts.isArrayLiteralExpression(base)) {
+        const idx = evalStaticNumber(u.argumentExpression);
         if (Number.isInteger(idx) && idx >= 0 && idx < base.elements.length) {
-          return isTaintedDynamicExecExpr(base.elements[idx], depth + 1);
+          const el = base.elements[idx];
+          return isTaintedDynamicExecExpr(ts.isSpreadElement(el) ? el.expression : el, depth + 1);
         }
+        return base.elements.some((el) =>
+          isTaintedDynamicExecExpr(ts.isSpreadElement(el) ? el.expression : el, depth + 1),
+        );
       }
+      if (isDynamicExecArrayLike(base, depth + 1)) return true;
       if (ts.isObjectLiteralExpression(base) && key !== undefined) {
         const pm = buildObjectLiteralPropMap(base);
         const val = pm.get(key);
         if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
       }
+      if (ts.isIdentifier(base) && key !== undefined) {
+        const bound = lookupObjectLiteralBinding(base.text);
+        if (bound) {
+          const pm = buildObjectLiteralPropMap(bound);
+          const val = pm.get(key);
+          if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
+        }
+      }
+      return false;
+    }
+    if (ts.isCallExpression(u)) {
+      const callee = unwrapExpression(u.expression);
+      if (ts.isCallExpression(callee) && isConstructorAccess(unwrapExpression(callee.expression))) {
+        return true;
+      }
+      if (ts.isIdentifier(callee)) {
+        if (isDynamicExecFactory(callee.text)) return true;
+        if (isTaintedDynamicExec(callee.text)) return true;
+      }
+      if (isTaintedDynamicExecExpr(callee, depth + 1)) return true;
+      if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
+        const method = ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : extractStaticString(callee.argumentExpression, scopeStack);
+        if (
+          method !== undefined &&
+          ARRAY_DYNAMIC_EXEC_RETURN_METHODS.has(method) &&
+          isDynamicExecArrayLike(callee.expression, depth + 1)
+        ) {
+          return true;
+        }
+      }
+      const fnNode = ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)
+        ? callee
+        : ts.isIdentifier(callee)
+          ? lookupFunctionBinding(callee.text)
+          : undefined;
+      if (
+        fnNode &&
+        isIdentityFnReturningTaintedArg(fnNode, u.arguments, (arg) =>
+          isTaintedDynamicExecExpr(arg, depth + 1))
+      ) {
+        return true;
+      }
+      return false;
     }
     return false;
   };
@@ -690,18 +1109,8 @@ for (const file of files) {
     if (newExpr.arguments.length >= 2 && isPropertyDescriptorMapTaintingGlobal(newExpr.arguments[1])) {
       return true;
     }
-    if (newExpr.arguments.length >= 2) {
-      const handler = unwrapExpression(newExpr.arguments[1]);
-      if (ts.isObjectLiteralExpression(handler)) {
-        for (const prop of handler.properties) {
-          const k = extractStaticPropertyName(prop.name, scopeStack);
-          if (k !== 'get') continue;
-          if (ts.isPropertyAssignment(prop) && isExprReturningGlobalFn(prop.initializer)) return true;
-          for (const ret of extractGetterReturnExprs(prop)) {
-            if (containsForbiddenGlobalExpr(ret)) return true;
-          }
-        }
-      }
+    if (newExpr.arguments.length >= 2 && isProxyHandlerTaintingGlobal(newExpr.arguments[1])) {
+      return true;
     }
     return false;
   };
@@ -733,6 +1142,7 @@ for (const file of files) {
       if (ts.isIdentifier(baseExpr) && key !== undefined && isTaintedMember(baseExpr.text, key)) {
         return true;
       }
+      if (isTaintedContainerExpr(u.expression)) return true;
       return (
         isForbiddenGlobalObjectBase(u.expression) &&
         key !== undefined &&
@@ -766,9 +1176,19 @@ for (const file of files) {
     }
     if (ts.isCallExpression(u)) {
       const callee = unwrapExpression(u.expression);
-      if (ts.isIdentifier(callee) && isFnReturningGlobal(callee.text)) {
+      if (ts.isIdentifier(callee)) {
+        if (isFnReturningGlobal(callee.text)) return true;
+        const fnNode = lookupFunctionBinding(callee.text);
+        if (fnNode && isIdentityFnReturningTaintedArg(fnNode, u.arguments, isForbiddenGlobalObjectBase)) {
+          return true;
+        }
+      } else if (
+        (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) &&
+        isIdentityFnReturningTaintedArg(callee, u.arguments, isForbiddenGlobalObjectBase)
+      ) {
         return true;
       }
+      if (isTaintedContainerElementReturnCall(u)) return true;
       const assignMethod = matchStaticMemberCall(u.expression, 'Object', new Set(['assign']), scopeStack);
       if (assignMethod !== null) {
         return u.arguments.some((arg) => isForbiddenGlobalObjectBase(arg));
@@ -1085,16 +1505,22 @@ for (const file of files) {
         bindings,
         globalAliases: new Set(),
         stringConsts: new Map(),
+        numericConsts: new Map(),
+        stringFactories: new Map(),
+        functionBindings: new Map(),
         builtinAliases: new Map(),
         fnReturningGlobal: new Set(),
         objectLiteralBindings: new Map(),
         taintedMembers: new Map(),
         taintedContainers: new Set(),
         taintedDynamicExecIds: new Set(),
+        taintedDynamicExecContainers: new Set(),
+        dynamicExecFactoryIds: new Set(),
         taintedRequireIds: new Set(),
         taintedCreateRequireIds: new Set(),
         taintedProcessIds: new Set(),
         taintedReflectGetIds: new Set(),
+        taintedImportMetaIds: new Set(),
       });
     }
 
@@ -1136,9 +1562,16 @@ for (const file of files) {
     }
 
     if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-      if (extractReturnExprsFromBody(node.body).some((r) => containsForbiddenGlobalExpr(r))) {
+      const returnExprs = extractReturnExprsFromBody(node.body);
+      if (returnExprs.some((r) => containsForbiddenGlobalExpr(r))) {
         recordFnReturningGlobal(node.name.text, true);
       }
+      recordFunctionBinding(node.name.text, node, true);
+      if (returnExprs.some((r) => isTaintedDynamicExecExpr(r))) {
+        recordScopedSet('dynamicExecFactoryIds', node.name.text);
+      }
+      const strVal = getStringFactoryValue(node);
+      if (strVal !== undefined) recordStringFactory(node.name.text, strVal, true);
     }
 
     if (ts.isVariableDeclaration(node) && node.initializer) {
@@ -1151,6 +1584,8 @@ for (const file of files) {
         if (isConst) {
           const strVal = extractStaticString(node.initializer, scopeStack);
           if (strVal !== undefined) recordStringConst(node.name.text, strVal);
+          const numVal = evalStaticNumber(node.initializer);
+          if (numVal !== undefined) recordNumericConst(node.name.text, numVal);
         }
         const builtinTarget = resolveBuiltinName(node.initializer, scopeStack);
         if (builtinTarget !== null) recordBuiltinAlias(node.name.text, builtinTarget);
@@ -1163,11 +1598,17 @@ for (const file of files) {
         if (isReflectGetExpr(node.initializer)) {
           recordScopedSet('taintedReflectGetIds', node.name.text);
         }
-        if (ts.isIdentifier(init) && init.text === 'require') {
+        if (isRequireAliasExpr(node.initializer)) {
           recordScopedSet('taintedRequireIds', node.name.text);
         }
         if (ts.isIdentifier(init) && init.text === 'createRequire') {
           recordScopedSet('taintedCreateRequireIds', node.name.text);
+        }
+        if (
+          ts.isMetaProperty(init) ||
+          (ts.isIdentifier(init) && hasScopedSet('taintedImportMetaIds', init.text))
+        ) {
+          recordScopedSet('taintedImportMetaIds', node.name.text);
         }
         if (ts.isObjectLiteralExpression(init)) {
           recordObjectLiteralBinding(node.name.text, init);
@@ -1186,15 +1627,26 @@ for (const file of files) {
           if (init.elements.some((el) => containsForbiddenGlobalExpr(ts.isSpreadElement(el) ? el.expression : el))) {
             recordTaintedContainer(node.name.text);
           }
+          if (init.elements.some((el) =>
+            isTaintedDynamicExecExpr(ts.isSpreadElement(el) ? el.expression : el))) {
+            recordScopedSet('taintedDynamicExecContainers', node.name.text);
+          }
         }
-        if (
-          (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) &&
-          extractReturnExprsFromBody(init.body).some((r) => containsForbiddenGlobalExpr(r))
-        ) {
-          recordFnReturningGlobal(node.name.text);
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+          recordFunctionBinding(node.name.text, init);
+          const returnExprs = extractReturnExprsFromBody(init.body);
+          if (returnExprs.some((r) => containsForbiddenGlobalExpr(r))) {
+            recordFnReturningGlobal(node.name.text);
+          }
+          if (returnExprs.some((r) => isTaintedDynamicExecExpr(r))) {
+            recordScopedSet('dynamicExecFactoryIds', node.name.text);
+          }
+          const strFactoryVal = getStringFactoryValue(init);
+          if (strFactoryVal !== undefined) recordStringFactory(node.name.text, strFactoryVal);
         }
       }
       trackGlobalAliasesFromBinding(node.name, node.initializer);
+      trackDynamicExecFromBinding(node.name, node.initializer);
     } else if (ts.isParameter(node) && node.initializer) {
       trackGlobalAliasesFromBinding(node.name, node.initializer);
     }
@@ -1204,7 +1656,7 @@ for (const file of files) {
       const prop = node.name.text;
       if (isProcessExpr(base) && (prop === 'mainModule' || prop === 'getBuiltinModule')) {
         report(node, `process.${prop}`);
-      } else if (ts.isMetaProperty(base) && prop === 'resolve') {
+      } else if (isImportMetaExpr(base) && prop === 'resolve') {
         if (ts.isCallExpression(node.parent) && node.parent.expression === node) {
           const spec = extractStaticString(node.parent.arguments[0], scopeStack);
           if (spec === undefined || isForbiddenEngineImportSpecifier(spec)) {
@@ -1233,7 +1685,7 @@ for (const file of files) {
       const key = extractStaticString(node.argumentExpression, scopeStack);
       if (isProcessExpr(base) && (key === 'mainModule' || key === 'getBuiltinModule')) {
         report(node, `process[${JSON.stringify(key)}]`);
-      } else if (ts.isMetaProperty(base) && key === 'resolve') {
+      } else if (isImportMetaExpr(base) && key === 'resolve') {
         report(node, 'import.meta["resolve"]');
       } else if (isForbiddenGlobalObjectBase(base) && key !== undefined && FORBIDDEN_GLOBAL_PROPS.has(key)) {
         report(node, `${formatGlobalBaseLabel(base)}[${JSON.stringify(key)}]`);
@@ -1271,9 +1723,31 @@ for (const file of files) {
         // 축 3 (T3-02): 자기참조 전역 구조분해 ({ globalThis: g } = globalThis;)
         if (isForbiddenGlobalObjectBase(parent.initializer)) {
           for (const el of node.elements) {
+            if (!ts.isBindingElement(el)) continue;
             const propKey = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
             if (propKey && FORBIDDEN_GLOBAL_SELF_PROPS.has(propKey) && ts.isIdentifier(el.name)) {
               recordGlobalAlias(el.name.text);
+            }
+            if (propKey === 'require' && ts.isIdentifier(el.name)) {
+              recordScopedSet('taintedRequireIds', el.name.text);
+            }
+          }
+        }
+        if (isProcessExpr(parent.initializer)) {
+          for (const el of node.elements) {
+            if (!ts.isBindingElement(el)) continue;
+            const propKey = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
+            if (propKey === 'getBuiltinModule' || propKey === 'mainModule') {
+              report(el, `process.${propKey} (destructure)`);
+            }
+          }
+        }
+        if (isImportMetaExpr(parent.initializer)) {
+          for (const el of node.elements) {
+            if (!ts.isBindingElement(el)) continue;
+            const propKey = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
+            if (propKey === 'resolve') {
+              report(el, 'import.meta.resolve (destructure)');
             }
           }
         }
@@ -1283,6 +1757,7 @@ for (const file of files) {
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
       trackGlobalAliasesFromBinding(unwrapExpression(node.left), node.right);
+      trackDynamicExecFromBinding(unwrapExpression(node.left), node.right);
       const lhs = unwrapExpression(node.left);
       if (ts.isIdentifier(lhs)) {
         const builtinTarget = resolveBuiltinName(node.right, scopeStack);
@@ -1290,6 +1765,24 @@ for (const file of files) {
         if (isTaintedDynamicExecExpr(node.right)) recordTaintedDynamicExec(lhs.text);
         if (isProcessExpr(node.right)) recordScopedSet('taintedProcessIds', lhs.text);
         if (isReflectGetExpr(node.right)) recordScopedSet('taintedReflectGetIds', lhs.text);
+        if (isRequireAliasExpr(node.right)) recordScopedSet('taintedRequireIds', lhs.text);
+        if (
+          ts.isMetaProperty(unwrapExpression(node.right)) ||
+          (ts.isIdentifier(unwrapExpression(node.right)) &&
+            hasScopedSet('taintedImportMetaIds', unwrapExpression(node.right).text))
+        ) {
+          recordScopedSet('taintedImportMetaIds', lhs.text);
+        }
+        const rhs = unwrapExpression(node.right);
+        if (ts.isArrowFunction(rhs) || ts.isFunctionExpression(rhs)) {
+          recordFunctionBinding(lhs.text, rhs);
+          const returnExprs = extractReturnExprsFromBody(rhs.body);
+          if (returnExprs.some((r) => isTaintedDynamicExecExpr(r))) {
+            recordScopedSet('dynamicExecFactoryIds', lhs.text);
+          }
+          const strFactoryVal = getStringFactoryValue(rhs);
+          if (strFactoryVal !== undefined) recordStringFactory(lhs.text, strFactoryVal);
+        }
       }
     } else if (ts.isForInStatement(node)) {
       const iter = unwrapExpression(node.expression);
@@ -1320,6 +1813,9 @@ for (const file of files) {
         }
       }
     } else if (ts.isNewExpression(node)) {
+      if (isConstructorAccess(unwrapExpression(node.expression))) {
+        report(node, 'new (x.constructor)(...)');
+      }
       if (isProxyReturningGlobal(node)) {
         report(node, 'new Proxy(global/trap, ...)');
       }
@@ -1377,7 +1873,7 @@ for (const file of files) {
         report(node, `process.${callee.name.text}(...)`);
       } else if (
         (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
-        ts.isMetaProperty(unwrapExpression(callee.expression)) &&
+        isImportMetaExpr(callee.expression) &&
         ((ts.isPropertyAccessExpression(callee) && callee.name.text === 'resolve') ||
           (ts.isElementAccessExpression(callee) &&
             extractStaticString(callee.argumentExpression, scopeStack) === 'resolve'))
@@ -1394,8 +1890,14 @@ for (const file of files) {
           (callee.name.text === 'push' || callee.name.text === 'unshift' || callee.name.text === 'splice')
         ) {
           const arrBase = unwrapExpression(callee.expression);
-          if (ts.isIdentifier(arrBase) && node.arguments.some((arg) => containsForbiddenGlobalExpr(arg))) {
-            recordTaintedContainer(arrBase.text);
+          if (ts.isIdentifier(arrBase)) {
+            if (node.arguments.some((arg) => containsForbiddenGlobalExpr(arg))) {
+              recordTaintedContainer(arrBase.text);
+            }
+            if (node.arguments.some((arg) =>
+              isTaintedDynamicExecExpr(ts.isSpreadElement(arg) ? arg.expression : arg))) {
+              recordScopedSet('taintedDynamicExecContainers', arrBase.text);
+            }
           }
         }
         if (ts.isPropertyAccessExpression(callee) && ARRAY_HOF_METHODS.has(callee.name.text)) {
@@ -1408,32 +1910,46 @@ for (const file of files) {
             isTaintedArr &&
             cb &&
             (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) &&
-            cb.parameters.length > 0 &&
-            ts.isIdentifier(cb.parameters[0].name)
+            cb.parameters.length > 0
           ) {
-            // 콜백 파라미터를 임시 스코프에 전역 별칭으로 예약
-            const cbParam = cb.parameters[0].name.text;
-            const cbBindings = new Set([cbParam]);
-            const cbAliases = new Set([cbParam]);
-            scopeStack.push({
-              bindings: cbBindings,
-              globalAliases: cbAliases,
-              stringConsts: new Map(),
-              builtinAliases: new Map(),
-              fnReturningGlobal: new Set(),
-              objectLiteralBindings: new Map(),
-              taintedMembers: new Map(),
-              taintedContainers: new Set(),
-              taintedDynamicExecIds: new Set(),
-              taintedRequireIds: new Set(),
-              taintedCreateRequireIds: new Set(),
-              taintedProcessIds: new Set(),
-              taintedReflectGetIds: new Set(),
-            });
-            visit(cb.body);
-            scopeStack.pop();
-            if (pushedScope) scopeStack.pop();
-            return;
+            const paramIndices =
+              callee.name.text === 'reduce' || callee.name.text === 'reduceRight'
+                ? [0, 1]
+                : [0];
+            const cbParamNames = [];
+            for (const idx of paramIndices) {
+              const param = cb.parameters[idx];
+              if (param && ts.isIdentifier(param.name)) cbParamNames.push(param.name.text);
+            }
+            if (cbParamNames.length > 0) {
+              const cbBindings = new Set(cbParamNames);
+              const cbAliases = new Set(cbParamNames);
+              scopeStack.push({
+                bindings: cbBindings,
+                globalAliases: cbAliases,
+                stringConsts: new Map(),
+                numericConsts: new Map(),
+                stringFactories: new Map(),
+                functionBindings: new Map(),
+                builtinAliases: new Map(),
+                fnReturningGlobal: new Set(),
+                objectLiteralBindings: new Map(),
+                taintedMembers: new Map(),
+                taintedContainers: new Set(),
+                taintedDynamicExecIds: new Set(),
+                taintedDynamicExecContainers: new Set(),
+                dynamicExecFactoryIds: new Set(),
+                taintedRequireIds: new Set(),
+                taintedCreateRequireIds: new Set(),
+                taintedProcessIds: new Set(),
+                taintedReflectGetIds: new Set(),
+                taintedImportMetaIds: new Set(),
+              });
+              visit(cb.body);
+              scopeStack.pop();
+              if (pushedScope) scopeStack.pop();
+              return;
+            }
           }
         }
         const reflectApply = matchStaticMemberCall(callee, 'Reflect', new Set(['apply', 'construct']), scopeStack);

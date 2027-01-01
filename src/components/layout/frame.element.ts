@@ -1114,7 +1114,7 @@ export class LayoutFrameElement extends HTMLElement {
       const tpx = Math.ceil(strokeMm * ppm);
       const rx = cx - tpx / 2;
       const ry = cy - tpx / 2;
-      if (rx > 0 && ry > 0) {
+      if (isPositiveFiniteNumber(tpx) && isPositiveFiniteNumber(rx) && isPositiveFiniteNumber(ry)) {
         const stroke = makeEllipse(rx, ry);
         stroke.setAttribute('fill', 'none');
         stroke.setAttribute('stroke', borderCss ?? 'transparent');

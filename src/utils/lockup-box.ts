@@ -10,6 +10,7 @@
  */
 
 import { rotationAboutCenterTransform, composeTransform, rotatedAabb, translationTransform } from "@/engine/affine-transform";
+import { isPositiveFiniteNumber } from "@/engine/color-resolver";
 import { readHostTranslate } from "./host-transform";
 
 /** 부모 로컬 사각형 (px). */
@@ -176,7 +177,7 @@ export function updateLockupBoxOverlay(
     return null;
   };
   if (!members || members.length < 2) return clear();
-  if (ppm <= 0) return clear();
+  if (!isPositiveFiniteNumber(ppm)) return clear();
 
   const rects: LockupBoxRect[] = [];
   for (const member of members) {
