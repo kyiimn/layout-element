@@ -9,7 +9,7 @@ import {
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor, resolveDomOverprintOptions, computePositivePxFromMm, isEffectiveOpacityVisible } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -708,24 +708,27 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const overprintOpts = resolveDomOverprintOptions(this);
-    const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
-    const diagCss = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent';
     const ppm = this._getPpm();
     const hasLayoutBox = this.isConnected || this._cellEngine !== undefined;
-    const hasDiagGeometry = hasLayoutBox
-      ? this._resolveDiagonalGeometry(ppm) !== undefined
-      : computePositivePxFromMm(this._diagonalWidth, ppm) !== undefined;
-    const bgActive = isEffectiveOpacityVisible(this._backgroundOpacity) && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint, overprintOpts);
-    const diagActive =
-      Boolean(this._diagonals?.length) &&
-      hasDiagGeometry &&
-      isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss, this._diagonalTint, overprintOpts);
-    if (bgActive || diagActive) {
-      this.setAttribute('data-overprint', 'true');
-    } else {
-      this.removeAttribute('data-overprint');
-    }
+    const bgPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-fill',
+      colorName: this._backgroundColor,
+      tint: this._backgroundTint,
+      overprint: this._backgroundOverprint,
+      channelOpacity: this._backgroundOpacity,
+    });
+    const diagPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-stroke',
+      colorName: this._diagonalColor,
+      tint: this._diagonalTint,
+      overprint: this._diagonalOverprint,
+      strokeWidthMm: this._diagonalWidth,
+      ppm,
+      geometryVisible:
+        Boolean(this._diagonals?.length) &&
+        (!hasLayoutBox || this._resolveDiagonalGeometry(ppm) !== undefined),
+    });
+    syncDomOverprintAttr(this, resolveHostOverprintActive([bgPaint, diagPaint]));
   }
 
   private _renderDiagonals(): void {
@@ -744,12 +747,21 @@ export class LayoutTableCellElement extends HTMLElement {
     if (!cssColor || cssColor === 'transparent') return;
 
     const { widthPxBorder, lengthPx, angleRad } = geom;
-    const overprintOpts = resolveDomOverprintOptions(this);
+    const diagPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-stroke',
+      colorName: this._diagonalColor,
+      tint: this._diagonalTint,
+      overprint: this._diagonalOverprint,
+      strokeWidthMm: this._diagonalWidth,
+      ppm,
+      geometryVisible: geom !== undefined,
+      preResolvedCssColor: cssColor,
+    });
 
     for (const dir of this._diagonals) {
       const div = document.createElement('div');
       div.classList.add('diagonal');
-      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, cssColor, this._diagonalTint, overprintOpts)) div.setAttribute('data-overprint', 'true');
+      syncDomOverprintAttr(div, diagPaint.overprintActive);
       div.style.position = 'absolute';
       div.style.pointerEvents = 'none';
       div.style.zIndex = String(Z_INDEX_TABLE_DIAGONAL);

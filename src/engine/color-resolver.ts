@@ -24,9 +24,7 @@ import type {
 import {
   FORBIDDEN_SWATCH_KEYS,
   MAX_DEVICEN_CHANNELS,
-  MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
-  PDF_RESERVED_SPOT_NAMES,
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
   SYSTEM_SWATCH_NONE,
@@ -41,6 +39,68 @@ import {
   labD50ToSrgb,
   rgbToHex,
 } from "./color-conversion";
+import {
+  MAX_RECURSION_DEPTH,
+  isPlainObjectRecord,
+  isPositiveFiniteNumber,
+  safeDeepClonePlainValue,
+  safeHasOwn,
+  safeObjectEntries,
+  safeObjectKeys,
+  safeReadAliasTo,
+  safeReadProp,
+  safeShallowClonePlainRecord,
+} from "./spot-color/safe-record";
+
+export {
+  MAX_RECURSION_DEPTH,
+  isPlainObjectRecord,
+  isPositiveFiniteNumber,
+  safeDeepClonePlainValue,
+  safeHasOwn,
+  safeObjectEntries,
+  safeObjectKeys,
+  safeReadAliasTo,
+  safeReadProp,
+  safeShallowClonePlainRecord,
+};
+import {
+  INVALID_SPOT_NAME_CHAR_RE,
+  compareSpotPlateKeys,
+  hasControlChar,
+  hasLoneUtf16Surrogate,
+  isForbiddenSwatchKey,
+  isPrototypePollutionKey,
+  isReservedSpotColorantName,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+  isZeroInkPrintColorSpec,
+  isValidIdentifierString,
+  isValidInkManagerKey,
+  normalizeReservedLookupName,
+  normalizeSpotColorantName,
+  normalizeSpotPlateKey,
+  normalizeTextPrintColorName,
+  resolveEffectiveSpotName,
+} from "./spot-color/plate-identity";
+
+export {
+  INVALID_SPOT_NAME_CHAR_RE,
+  compareSpotPlateKeys,
+  isForbiddenSwatchKey,
+  isPrototypePollutionKey,
+  isReservedSpotColorantName,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+  isZeroInkPrintColorSpec,
+  isValidIdentifierString,
+  isValidInkManagerKey,
+  normalizeReservedLookupName,
+  normalizeSpotColorantName,
+  normalizeSpotPlateKey,
+  normalizeTextPrintColorName,
+  resolveEffectiveSpotName,
+};
 
 /** 정규화된 스와치 엔트리 유니온. */
 export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
@@ -68,26 +128,8 @@ export const combineSubtractiveTintPercent = (
 /** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
 export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
 
-const RESERVED_SPOT_NAMES_LOWER: ReadonlySet<string> = new Set(
-  [...PDF_RESERVED_SPOT_NAMES].map((name) => name.toLowerCase()),
-);
-const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
-  [...PDF_PROCESS_COLORANT_NAMES].map((name) => name.toLowerCase()),
-);
-
-// Note (W2-L2): Remaining ISO 32000-1 Table 2 delimiters `( ) < > [ ] { } %` and
-// internal spaces are intentionally allowed here and escaped as `#XX` by
-// `encodePdfSpotName` when serialized to a PDF Name token.
-export const INVALID_SPOT_NAME_CHAR_RE = /[\x00-\x1F\x7F/#]/;
-
 const resolveValidOverprintMode = (mode: unknown): 0 | 1 =>
   mode === 0 || mode === 1 ? mode : 1;
-
-export const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
 
 const readOwnEnumerableProp = (
   obj: Record<string, unknown>,
@@ -136,279 +178,6 @@ const pickAllowedPlainObject = (
     if (value !== undefined) {
       out[key] = value;
     }
-  }
-  return out;
-};
-
-/**
- * 별색 색판명을 정규화·검증한다. 빈 문자열·공백 전용·앞뒤 공백·제어문자(`\x00`–`\x1F`, `\x7F`)·
- * PDF Name 구분자(`/`, `#`)·예약어(`All`/`None`)·프로세스 원판명(`Cyan`/`Magenta`/`Yellow`/`Black`)은
- * `null`을 반환한다.
- *
- * 시스템 스와치 `[Registration]`의 `'All'`은 전용 분기에서 별도 허용한다.
- *
- * @param raw - 원본 별색 색판명
- * @returns 검증된 별색명 또는 `null`
- * @throws 없음
- */
-const UTF8_ENCODER = new TextEncoder();
-
-const hasLoneUtf16Surrogate = (value: string): boolean => {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i += 1;
-      } else {
-        return true;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
-};
-
-const getPdfNameInternalByteLength = (rawName: string): number =>
-  UTF8_ENCODER.encode(rawName).byteLength;
-
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-};
-
-export const isValidIdentifierString = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.trim().length > 0 &&
-  value === value.trim() &&
-  !isForbiddenSwatchKey(value) &&
-  !hasControlChar(value) &&
-  !hasLoneUtf16Surrogate(value);
-
-export const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string): string | undefined =>
-  spotName !== undefined ? (typeof spotName === "string" ? spotName : undefined) : fallbackName;
-
-export const normalizeSpotPlateKey = (name: string): string =>
-  (typeof name === "string" ? name : "").normalize("NFC").trim().toLowerCase();
-
-export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || raw !== trimmed) return null;
-  if (isForbiddenSwatchKey(raw)) return null;
-  if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
-  if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed) || hasLoneUtf16Surrogate(raw)) return null;
-  if (getPdfNameInternalByteLength(trimmed) > MAX_PDF_NAME_BYTES) return null;
-  if (isReservedSpotColorantName(trimmed)) return null;
-  return trimmed;
-};
-
-export const isReservedSpotColorantName = (name: string): boolean => {
-  const lower = name.trim().toLowerCase();
-  return RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower);
-};
-
-/**
- * Validates an `inkManager.inks` map key.
- * Allows exact PDF process colorants (`Cyan`, `Magenta`, `Yellow`, `Black`)
- * for printingOrder/solidity overrides, and otherwise requires a valid
- * non-system, non-reserved, non-forbidden identifier within PDF Name byte limits.
- */
-export const isValidInkManagerKey = (key: string): boolean => {
-  if (isForbiddenSwatchKey(key)) return false;
-  if (!isValidIdentifierString(key)) return false;
-  if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
-  if (getPdfNameInternalByteLength(key) > MAX_PDF_NAME_BYTES) return false;
-  if (SYSTEM_SWATCH_NAMES.has(key)) return false;
-  if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
-  return !isReservedSpotColorantName(key);
-};
-
-/**
- * 정규화된 별색 판 키(`normalizeSpotPlateKey`) 기준 맵에서 `aliasTo` 순환 간선(back-edge)을
- * 결정론적으로 제거하는 단일 SSOT 헬퍼.
- *
- * - `ink-alias.ts`의 `breakInkAliasCycles`(문서 정규화 Phase 1)와
- *   `ColorResolver._applyInkManagerOverridesToSpec`(인쇄 해석 Phase 2)가
- *   동일한 그래프 알고리즘을 공유하여 순환 입력에서도 색판 수렴 결과를 1:1 일치시킨다.
- * - 맵의 값 객체 `entry.aliasTo`만 in-place 삭제하므로, 불변 입력이 필요한 호출자는
- *   미리 얕은 사본 맵을 구성해 전달해야 한다.
- */
-/**
- * 객체에서 `aliasTo` 프로퍼티를 getter 예외 없이 안전하게 읽는 단일 SSOT (`@throws 없음`).
- */
-export function safeReadAliasTo(entry: unknown): unknown {
-  if (!entry || typeof entry !== "object") return undefined;
-  try {
-    return (entry as { aliasTo?: unknown }).aliasTo;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * plain object의 enumerable own 프로퍼티를 getter 예외 없이 얕게 복제한다 (`@throws 없음`).
- * - plain object가 아니면 `undefined`를 반환한다.
- * - 프로토타입 오염 키(`FORBIDDEN_SWATCH_KEYS`)는 건너뛴다.
- * - 특정 키 getter가 예외를 던지면 `onThrow === "abort"`일 때 `undefined`를 반환하고,
- *   `onThrow === "skip"`일 때는 해당 키만 건너뛴 사본을 반환한다.
- */
-export const MAX_RECURSION_DEPTH = 128;
-
-/**
- * 유한한 양수(> 0)인지 판별하는 SSOT 가드.
- * NaN, ±Infinity, 0, 음수, 비숫자를 모두 false로 차단한다.
- * @throws 없음
- */
-export const isPositiveFiniteNumber = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value > 0;
-
-/**
- * 객체의 own enumerable 키 목록을 throwing Proxy/getter로부터 안전하게 추출한다.
- * @throws 없음
- */
-export const safeObjectKeys = (record: unknown): string[] => {
-  if (!isPlainObjectRecord(record)) return [];
-  try {
-    return Object.keys(record);
-  } catch {
-    return [];
-  }
-};
-
-/**
- * 객체의 own enumerable [key, value] 쌍을 개별 throwing getter를 건너뛰며 안전하게 추출한다.
- * @throws 없음
- */
-export const safeObjectEntries = (record: unknown): Array<[string, unknown]> => {
-  const keys = safeObjectKeys(record);
-  if (keys.length === 0) return [];
-  const src = record as Record<string, unknown>;
-  const out: Array<[string, unknown]> = [];
-  for (const key of keys) {
-    try {
-      out.push([key, src[key]]);
-    } catch {
-      // throwing getter 속성은 건너뜀
-    }
-  }
-  return out;
-};
-
-/**
- * 비신뢰 객체(throwing Proxy 포함)에서 `Object.prototype.hasOwnProperty.call`을
- * 예외 없이 수행하는 단일 SSOT.
- *
- * @param record - 검사 대상 객체
- * @param key - 프로퍼티 키
- * @returns own property가 존재하면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
- * @throws 없음
- */
-export const safeHasOwn = (record: unknown, key: string): boolean => {
-  if (record === null || record === undefined || typeof record !== "object") {
-    return false;
-  }
-  try {
-    return Object.prototype.hasOwnProperty.call(record, key);
-  } catch {
-    return false;
-  }
-};
-
-/**
- * 단일 속성을 throwing getter로부터 안전하게 읽는다.
- * @throws 없음
- */
-export const safeReadProp = (record: unknown, key: string): unknown => {
-  if (record === null || record === undefined || typeof record !== "object") {
-    return undefined;
-  }
-  try {
-    return (record as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * plain JSON-like 값(원시값·배열·plain object)을 getter 예외와 순환 참조를 방어하며
- * 깊게 복제하는 단일 SSOT.
- *
- * - `onThrow === "abort"` 모드에서는 plain JSON-like 값이 아닌 객체(`Date`, `Map`,
- *   `RegExp` 등 plain object/배열이 아닌 값)를 만나면 의도적으로 `undefined`를 반환해
- *   부모 레코드 전체를 거부한다(`placedSpotInks.alternate` 무결성 검증 계약과 일치).
- * - `onThrow === "skip"` 모드에서는 throwing getter 프로퍼티와 비-plain 객체 값을
- *   건너뛰거나 `undefined`로 두고 나머지 값을 복제한다.
- *
- * @param value - 복제 대상 값
- * @param onThrow - getter 예외/비-plain 객체 조우 시 처리 정책 (`"abort"` | `"skip"`, 기본 `"skip"`)
- * @param seen - 순환 참조 복제 캐시 (내부 재귀용)
- * @param depth - 현재 재귀 깊이 (내부 재귀용)
- * @returns 깊게 복제된 값, `onThrow === "abort"`에서 계약 위반 시 `undefined`
- * @throws 없음
- */
-export const safeDeepClonePlainValue = (
-  value: unknown,
-  onThrow: "abort" | "skip" = "skip",
-  seen: WeakMap<object, unknown> = new WeakMap(),
-  depth = 0,
-): unknown => {
-  if (value === null || value === undefined || typeof value !== "object") {
-    return value;
-  }
-  if (depth > MAX_RECURSION_DEPTH) {
-    return onThrow === "abort" ? undefined : Array.isArray(value) ? [] : {};
-  }
-  if (seen.has(value)) {
-    return seen.get(value);
-  }
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    seen.set(value, out);
-    for (let i = 0; i < value.length; i += 1) {
-      if (!(i in value)) continue;
-      let elem: unknown;
-      try {
-        elem = value[i];
-      } catch {
-        if (onThrow === "abort") return undefined;
-        continue;
-      }
-      const cloned = safeDeepClonePlainValue(elem, onThrow, seen, depth + 1);
-      if (cloned === undefined && elem !== undefined && onThrow === "abort") {
-        return undefined;
-      }
-      out.push(cloned);
-    }
-    return out;
-  }
-  if (!isPlainObjectRecord(value)) return undefined;
-  const out: Record<string, unknown> = {};
-  seen.set(value, out);
-  let keys: string[];
-  try {
-    keys = Object.keys(value);
-  } catch {
-    return onThrow === "abort" ? undefined : out;
-  }
-  for (const key of keys) {
-    if (isPrototypePollutionKey(key)) continue;
-    let propVal: unknown;
-    try {
-      propVal = value[key];
-    } catch {
-      if (onThrow === "abort") return undefined;
-      continue;
-    }
-    const cloned = safeDeepClonePlainValue(propVal, onThrow, seen, depth + 1);
-    if (cloned === undefined && propVal !== undefined && onThrow === "abort") {
-      return undefined;
-    }
-    out[key] = cloned;
   }
   return out;
 };
@@ -463,29 +232,21 @@ export const cloneInkManagerConfig = (
   return out as unknown as import("@/types").InkManagerConfig;
 };
 
-export function safeShallowClonePlainRecord(
-  raw: unknown,
-  onThrow: "abort" | "skip" = "abort",
-): Record<string, unknown> | undefined {
-  if (!isPlainObjectRecord(raw)) return undefined;
-  const out: Record<string, unknown> = {};
-  let keys: string[];
-  try {
-    keys = Object.keys(raw);
-  } catch {
-    return undefined;
-  }
-  for (const k of keys) {
-    if (FORBIDDEN_SWATCH_KEYS.has(k)) continue;
-    try {
-      out[k] = raw[k];
-    } catch {
-      if (onThrow === "abort") return undefined;
-    }
-  }
-  return out;
-}
-
+/**
+ * 정규화된 별색 판 키(`normalizeSpotPlateKey`) 기준 맵에서 `aliasTo` 순환 간선(back-edge)을
+ * 결정론적으로 제거하는 단일 SSOT 헬퍼.
+ *
+ * - `ink-alias.ts`의 `breakInkAliasCycles`(문서 정규화 Phase 1)와
+ *   `ColorResolver._applyInkManagerOverridesToSpec`(인쇄 해석 Phase 2)가
+ *   동일한 그래프 알고리즘을 공유하여 순환 입력에서도 색판 수렴 결과를 1:1 일치시킨다.
+ * - 맵의 값 객체 `entry.aliasTo`만 in-place 삭제하므로, 불변 입력이 필요한 호출자는
+ *   미리 얕은 사본 맵을 구성해 전달해야 한다.
+ *
+ * @param overrideByPlate - 정규화 판 키 → override 엔트리 맵
+ * @param onDeleteAlias - 순환 간선 제거 시 호출될 콜백 (생략 시 `entry.aliasTo` 직접 삭제)
+ * @returns 없음
+ * @throws 없음
+ */
 export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
   overrideByPlate: Map<string, T>,
   onDeleteAlias?: (plate: string, entry: T) => void,
@@ -2503,69 +2264,6 @@ export class ColorResolver {
 }
 
 /**
- * 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)과 예약 리터럴 `"default"`에 한해
- * 앞뒤 공백을 제거해 정규 이름으로 통일한다(`WU-P58-04` exact-match 계약 보존).
- * 커스텀 스와치 키(예: `" SpotA "`)는 원본 문자열을 그대로 반환한다.
- */
-export function normalizeReservedLookupName(name: string): string {
-  if (typeof name !== "string") return name;
-  const trimmed = name.trim();
-  if (trimmed !== name && (trimmed === "default" || SYSTEM_SWATCH_NAMES.has(trimmed))) {
-    return trimmed;
-  }
-  return name;
-}
-
-/**
- * 일반 객체 동적 키 대입(`out[k] = v`) 시 프로토타입 체인을 오염시킬 수 있는
- * 3대 금지 키(`__proto__`, `constructor`, `prototype`) 또는 비문자열인지 판별한다.
- * 스와치 전용 예약어(`"default"`)는 포함하지 않으므로 프레임 ID·스타일 키·토픽 키 등
- * 일반 객체 복사 방어의 단일 SSOT로 사용한다.
- */
-export function isPrototypePollutionKey(key: unknown): boolean {
-  if (typeof key !== "string") return true;
-  return FORBIDDEN_SWATCH_KEYS.has(key);
-}
-
-/**
- * 스와치 맵 키·참조 이름으로 절대 허용되지 않는 금지 키인지 판별하는 단일 SSOT.
- *
- * - 비문자열, 프로토타입 오염 키(`__proto__`, `constructor`, `prototype`),
- *   예약 리터럴 `"default"` 및 앞뒤 공백 변형(`" default "`, `"\tdefault\n"`)을 모두 차단한다.
- * - `ColorResolver.init()`, `keys()`, `has()`, `rawEntry()`, `_resolveEntry()`, `_assertReadyName()`
- *   및 `document-normalize.ts`·`color-references.ts`·`ink-alias.ts`의 모든 스와치 키 필터가
- *   이 단일 함수를 공유하여 적재·열거·조회 간 비대칭 회귀를 구조적으로 방지한다.
- */
-export function isForbiddenSwatchKey(key: unknown): boolean {
-  if (isPrototypePollutionKey(key)) return true;
-  return normalizeReservedLookupName(key as string) === "default";
-}
-
-/**
- * 비텍스트 페인트(배경·테두리·직선·대각선·이미지 착색)에서
- * 인쇄 색상/스펙 방출을 생략해야 하는 스와치명인지 판별한다.
- * DOM `resolveShapePaintCssColor`(`P56.1-M-H`)와 1:1 대칭 계약을 유지한다.
- */
-export function isSkippableShapePaintColorName(colorName: unknown): boolean {
-  if (typeof colorName !== "string") return true;
-  const normalized = normalizeReservedLookupName(colorName);
-  return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || normalized === "default";
-}
-
-/**
- * 텍스트 외곽선 색상명이 명시적 스킵 대상(`[None]` 등)인지 판정한다.
- * 빈 문자열/공백 문자열은 텍스트 외곽선 암묵 `[Black]` 폴백을 보존하기 위해 `false`를 반환한다.
- *
- * @param name - 텍스트 외곽선 색상명 (비문자열 포함 가능)
- * @returns 명시적 스킵 대상이면 `true`, 빈 문자열/비문자열/일반 스와치명이면 `false`
- * @throws 없음
- */
-export const isSkippableTextOutlineColorName = (name: string | undefined | null): boolean => {
-  if (typeof name !== "string" || name.trim() === "") return false;
-  return isSkippableShapePaintColorName(name);
-};
-
-/**
  * 텍스트 외곽선 두께(`outlineEm * fontSizeMm`, 단위 mm)를 계산하는 단일 SSOT.
  *
  * 피연산자 또는 곱셈 결과가 유한 양수가 아니면(예: `NaN`, `Infinity`, `1e308 * 10`)
@@ -2633,62 +2331,6 @@ export function resolveOptionalPrintCmyk(
     return undefined;
   }
   return colorRegistry.get(colorName as string);
-}
-
-/**
- * 인쇄 색판에 실제 잉크가 전혀 올라가지 않는 0%-잉크 스펙인지 판별하는 단일 SSOT.
- * - `process`: C=M=Y=K=0
- * - `devicen`: 모든 colorant의 `tint <= 0` (또는 빈 배열)
- * - `WU-P58-05` / `WU-P59-02` vanishing overprint 차단 계약의 Print·DOM 공용 기준이다.
- */
-/**
- * 동일 별색 판 충돌 해소 시 결정론적 정렬 비교기 (SSOT).
- * 1순위: NFC 정규화 문자열 우선(`a === a.normalize("NFC")`)
- * 2순위: UTF-16 코드포인트 오름차순(입력 객체 키 삽입 순서에 무관)
- */
-export const compareSpotPlateKeys = (a: string, b: string): number => {
-  const aNfc = a === a.normalize("NFC") ? 0 : 1;
-  const bNfc = b === b.normalize("NFC") ? 0 : 1;
-  if (aNfc !== bNfc) return aNfc - bNfc;
-  return a < b ? -1 : a > b ? 1 : 0;
-};
-
-const isZeroOrNonFiniteInkAmount = (value: number): boolean =>
-  !Number.isFinite(value) || value <= 0;
-
-export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
-  if (!spec || typeof spec !== "object") return false;
-  if (spec.kind === "process") {
-    if (!spec.cmyk || typeof spec.cmyk !== "object") return false;
-    return (
-      isZeroOrNonFiniteInkAmount(spec.cmyk.c) &&
-      isZeroOrNonFiniteInkAmount(spec.cmyk.m) &&
-      isZeroOrNonFiniteInkAmount(spec.cmyk.y) &&
-      isZeroOrNonFiniteInkAmount(spec.cmyk.k)
-    );
-  }
-  if (spec.kind === "devicen") {
-    if (!Array.isArray(spec.colorants)) return false;
-    return (
-      spec.colorants.length === 0 ||
-      spec.colorants.every((c) => c !== null && typeof c === "object" && isZeroOrNonFiniteInkAmount(c.tint))
-    );
-  }
-  return false;
-}
-
-/**
- * 텍스트·목록 마커·텍스트 장식선용 스와치 조회 이름을 단일 SSOT로 정규화한다.
- * - 빈/공백 문자열 또는 `"default"`(공백 패딩 포함)는 암묵 기본색 `[Black]`으로 치환한다.
- * - 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)은 `normalizeReservedLookupName`으로 트림하고,
- *   커스텀 스와치명은 `WU-P58-04` exact-match 계약을 보존하기 위해 미트림 원본을 유지한다.
- */
-export function normalizeTextPrintColorName(colorName: unknown): string {
-  if (typeof colorName !== "string" || colorName.trim() === "") {
-    return SYSTEM_SWATCH_BLACK;
-  }
-  const normalized = normalizeReservedLookupName(colorName);
-  return normalized === "default" ? SYSTEM_SWATCH_BLACK : normalized;
 }
 
 /**

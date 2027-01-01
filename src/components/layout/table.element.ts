@@ -25,10 +25,10 @@ import {
   createSvgLine,
   strokeDasharrayForBorderStyle,
   resolveTextFramePpm,
-  isVisibleColorOverprint,
   resolveShapePaintCssColor,
-  resolveDomOverprintOptions,
   computePositivePxFromMm,
+  resolveDomSurfacePaint,
+  syncDomOverprintAttr,
 } from "@/utils";
 import {
   resolveNoteHitFromClientPoint,
@@ -607,7 +607,6 @@ export class LayoutTableElement extends HTMLElement {
 
   private _renderBorderLayer(svg: SVGSVGElement, segments: BorderSegment[]): void {
     const ppm = this._getPpm();
-    const overprintOpts = resolveDomOverprintOptions(this);
     const grid = this._gridResolution;
     if (!grid) return;
     const rowCount = grid.rowCount;
@@ -628,13 +627,16 @@ export class LayoutTableElement extends HTMLElement {
       const effectiveSegColor = trimmedSegColor !== "" ? rawSegColor : SYSTEM_SWATCH_BLACK;
       const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);
       if (!cssColor || cssColor === "transparent") continue;
-      const segOverprintActive = isVisibleColorOverprint(
-        effectiveSegColor,
-        seg.overprint,
-        cssColor,
-        seg.tint,
-        overprintOpts,
-      );
+      const segPaint = resolveDomSurfacePaint(this, {
+        kind: "shape-stroke",
+        colorName: effectiveSegColor,
+        tint: seg.tint,
+        overprint: seg.overprint,
+        strokeWidthMm: seg.width,
+        ppm,
+        preResolvedCssColor: cssColor,
+      });
+      const segOverprintActive = segPaint.overprintActive;
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
       const dasharray = strokeDasharrayForBorderStyle(seg.style, widthPx);
@@ -659,7 +661,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (segOverprintActive) lineEl.setAttribute('data-overprint', 'true');
+        syncDomOverprintAttr(lineEl, segOverprintActive);
         lines.push(lineEl);
       } else {
         let cx: number;
@@ -681,7 +683,7 @@ export class LayoutTableElement extends HTMLElement {
           ...(dasharray !== undefined && { dasharray }),
           nonScalingStroke: false,
         });
-        if (segOverprintActive) lineEl.setAttribute('data-overprint', 'true');
+        syncDomOverprintAttr(lineEl, segOverprintActive);
         lines.push(lineEl);
       }
     }

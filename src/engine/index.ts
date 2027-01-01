@@ -84,5 +84,6 @@ export * from "./book-normalize";
 export * from "./book-numbering";
 export * from "./book-sync";
 export * from "./ink-alias";
+export * from "./spot-color";
 export * from "./list-numbering";
 export * from "./book-process";

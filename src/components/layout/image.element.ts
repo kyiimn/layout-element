@@ -1,6 +1,6 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor, resolveDomOverprintOptions, computePositivePxFromMm } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
@@ -220,21 +220,13 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const colorizeCss = resolveShapePaintCssColor(this._colorizeColor, this._colorizeTint);
-    if (
-      colorizeCss !== undefined &&
-      isVisibleColorOverprint(
-        this._colorizeColor,
-        this._colorizeOverprint,
-        colorizeCss,
-        this._colorizeTint,
-        resolveDomOverprintOptions(this),
-      )
-    ) {
-      this.setAttribute("data-overprint", "true");
-    } else {
-      this.removeAttribute("data-overprint");
-    }
+    const paint = resolveDomSurfacePaint(this, {
+      kind: "shape-fill",
+      colorName: this._colorizeColor,
+      tint: this._colorizeTint,
+      overprint: this._colorizeOverprint,
+    });
+    syncDomOverprintAttr(this, paint.overprintActive);
   }
 
   /**

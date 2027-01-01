@@ -124,6 +124,7 @@ import {
   isValidInkAliasTargetName,
   isValidInkManagerKey,
 } from "./ink-alias";
+import { isNfcCanonical, toNfcCanonical } from "./spot-color/plate-identity";
 
 const clone = <T>(value: T): T => {
   try {
@@ -432,10 +433,10 @@ const normalizeIncomingForPreservedNfcKey = (
     incoming.colorType === "spot" &&
     incoming.systemRole === undefined &&
     typeof incoming.spotName === "string" &&
-    incoming.spotName !== incoming.spotName.normalize("NFC") &&
+    !isNfcCanonical(incoming.spotName) &&
     normalizeSpotPlateKey(incoming.spotName) === normalizeSpotPlateKey(preservedNfcKey)
   ) {
-    return { ...incoming, spotName: incoming.spotName.normalize("NFC") };
+    return { ...incoming, spotName: toNfcCanonical(incoming.spotName) };
   }
   return incoming;
 };
@@ -519,8 +520,8 @@ const planColors = (
           existingNorm.systemRole === undefined &&
           normalizeSpotPlateKey(existingKey) === incomingPlateKey
         ) {
-          const incomingIsNfc = name === name.normalize("NFC");
-          const existingIsNfc = existingKey === existingKey.normalize("NFC");
+          const incomingIsNfc = isNfcCanonical(name);
+          const existingIsNfc = isNfcCanonical(existingKey);
           if (incomingIsNfc || !existingIsNfc) {
             // 소스가 NFC(타깃 NFD 또는 대소문자만 다른 NFC)이거나 둘 다 NFD인 경우:
             // 소스 키를 정식 키로 승격하고 타깃 기존 키를 리매핑 맵에 등록한다.

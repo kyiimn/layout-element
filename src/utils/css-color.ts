@@ -1,10 +1,11 @@
 import { ColorRegistry } from "@/resource";
+import { isZeroInkPrintColorSpec } from "@/engine/color-resolver";
 import {
   isSkippableShapePaintColorName,
-  isZeroInkPrintColorSpec,
-  normalizeReservedLookupName,
-} from "@/engine/color-resolver";
+  normalizeLookupColorName,
+} from "@/engine/spot-color/plate-identity";
 import { clampTintPercent } from "@/engine/tint";
+import { isEffectiveOpacityVisible } from "@/engine/spot-color/safe-record";
 import {
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NONE,
@@ -13,6 +14,8 @@ import {
   type InkManagerConfig,
   type PrintColorSpecOptions,
 } from "@/types";
+
+export { isEffectiveOpacityVisible, normalizeLookupColorName };
 
 export type DomOverprintOptions = {
   inkManager?: InkManagerConfig;
@@ -36,27 +39,6 @@ export const resolveDomOverprintOptions = (
   const inkManager = doc?.inkManager;
   if (!inkManager) return undefined;
   return { inkManager, applyInkManagerOverrides: true };
-};
-
-/**
- * 요소 또는 배경의 opacity가 시각적으로 가시적인지 판정한다.
- * `undefined`는 기본 불투명(`1`)으로 간주해 `true`를 반환하고,
- * `0` 이하 또는 비유한(`NaN`, `±Infinity`) 값은 `false`를 반환한다.
- *
- * @param opacity - 검사할 불투명도 값
- * @returns 시각적으로 가시적이면 `true`, 완전 투명/무효 값이면 `false`
- * @throws 없음
- */
-export const isEffectiveOpacityVisible = (opacity: number | undefined): boolean => {
-  if (opacity === undefined) return true;
-  return Number.isFinite(opacity) && opacity > 0;
-};
-
-export const normalizeLookupColorName = (raw: string): string => {
-  if (typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (trimmed === "") return "";
-  return normalizeReservedLookupName(raw);
 };
 
 /**

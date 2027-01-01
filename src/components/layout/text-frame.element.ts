@@ -16,7 +16,7 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor, resolveDomOverprintOptions } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName, resolveTextFillCssColor, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -463,8 +463,14 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss, colorTint, resolveDomOverprintOptions(this))) this.setAttribute('data-overprint', 'true');
-    else this.removeAttribute('data-overprint');
+    const hostFillPaint = resolveDomSurfacePaint(this, {
+      kind: 'text-fill',
+      colorName: color,
+      tint: colorTint,
+      overprint: colorOverprint,
+      preResolvedCssColor: hostColorCss,
+    });
+    syncDomOverprintAttr(this, hostFillPaint.overprintActive);
 
     this._renderColumnRules();
   }
@@ -510,7 +516,14 @@ export class LayoutTextFrameElement extends HTMLElement {
       const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
       if (cssColor === 'transparent') continue;
       const line = document.createElement('div');
-      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor, resolvedTint, resolveDomOverprintOptions(this))) line.setAttribute('data-overprint', 'true');
+      const linePaint = resolveDomSurfacePaint(this, {
+        kind: 'shape-stroke',
+        colorName: resolvedRuleColor,
+        tint: resolvedTint,
+        overprint: resolvedOverprint,
+        preResolvedCssColor: cssColor,
+      });
+      syncDomOverprintAttr(line, linePaint.overprintActive);
       Object.assign(line.style, {
         position: 'absolute',
         left: `${seg.x}mm`,

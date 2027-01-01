@@ -7,22 +7,9 @@
  * @file src/utils/measure-ppm.ts
  */
 
-import { isPositiveFiniteNumber } from "@/engine/color-resolver";
+import { isPositiveFiniteNumber } from "@/engine/spot-color/safe-record";
 
-/**
- * mm 치수와 ppm을 양의 유한 픽셀(`Math.ceil(mm * ppm)`)로 변환한다.
- * 입력이 양의 유한수가 아니거나 곱셈 결과가 `Infinity`로 오버플로우하면 `undefined`를 반환한다.
- *
- * @param mm - mm 단위 치수
- * @param ppm - pixels-per-mm
- * @returns 양의 유한 정수 픽셀 값, 또는 변환 불가 시 `undefined`
- * @throws 없음
- */
-export const computePositivePxFromMm = (mm: number, ppm: number): number | undefined => {
-  if (!isPositiveFiniteNumber(mm) || !isPositiveFiniteNumber(ppm)) return undefined;
-  const px = Math.ceil(mm * ppm);
-  return isPositiveFiniteNumber(px) ? px : undefined;
-};
+export { computePositivePxFromMm } from "@/engine/spot-color/safe-record";
 
 /**
  * 브라우저 DPI를 측정하여 ppm(pixels-per-mm)을 계산한다.

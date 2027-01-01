@@ -10,16 +10,19 @@ import {
   PDF_PROCESS_COLORANT_NAMES,
   type SpotInkOverride,
 } from "../types";
+import { breakPlateAliasCycles, tryNormalizeSwatchEntry } from "./color-resolver";
 import {
-  breakPlateAliasCycles,
   compareSpotPlateKeys,
   isForbiddenSwatchKey,
-  isPlainObjectRecord,
+  isSameInkPlate,
   isValidIdentifierString,
   isValidInkManagerKey,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+} from "./spot-color/plate-identity";
+import {
+  isPlainObjectRecord,
   safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
@@ -27,10 +30,9 @@ import {
   safeReadAliasTo,
   safeReadProp,
   safeShallowClonePlainRecord,
-  tryNormalizeSwatchEntry,
-} from "./color-resolver";
+} from "./spot-color/safe-record";
 
-export { compareSpotPlateKeys, isValidInkManagerKey };
+export { compareSpotPlateKeys, isSameInkPlate, isValidInkManagerKey };
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
 export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
@@ -40,15 +42,6 @@ export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
  * `@publix/core`의 `FORBIDDEN_ALIAS_TARGETS`와 1:1 일치해야 한다.
  */
 export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = FORBIDDEN_ALIAS_TARGETS;
-
-/**
- * Returns true when two ink/swatch names refer to the same canonical plate
- * under NFC + trim + lowercase normalization.
- */
-export const isSameInkPlate = (a: string, b: string): boolean => {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  return normalizeSpotPlateKey(a) === normalizeSpotPlateKey(b);
-};
 
 /**
  * Validates whether a custom swatch entry defined in `doc.colors` is eligible

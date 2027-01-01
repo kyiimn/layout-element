@@ -3,7 +3,7 @@ import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor, resolveDomOverprintOptions, computePositivePxFromMm, isEffectiveOpacityVisible } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -1014,7 +1014,6 @@ export class LayoutFrameElement extends HTMLElement {
   private _renderEllipseOverlay(): void {
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
-    const overprintOpts = resolveDomOverprintOptions(this);
 
     // 사각형/둥근 경로에서 전환 시 기존 테두리 DOM 잔여물을 제거한다(이중 렌더 방지).
     for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
@@ -1104,9 +1103,16 @@ export class LayoutFrameElement extends HTMLElement {
         (bgCss ?? 'transparent') +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
-      if (isEffectiveOpacityVisible(this._opacity) && isEffectiveOpacityVisible(this._backgroundOpacity) && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint, overprintOpts)) {
-        bg.setAttribute('data-overprint', 'true');
-      }
+      const bgPaint = resolveDomSurfacePaint(this, {
+        kind: 'shape-fill',
+        colorName: this._backgroundColor,
+        tint: this._backgroundTint,
+        overprint: this._backgroundOverprint,
+        opacity: this._opacity,
+        channelOpacity: this._backgroundOpacity,
+        preResolvedCssColor: bgCss,
+      });
+      syncDomOverprintAttr(bg, bgPaint.overprintActive);
       svg.appendChild(bg);
     }
 
@@ -1128,9 +1134,18 @@ export class LayoutFrameElement extends HTMLElement {
           } else if (style === 'dotted') {
             stroke.setAttribute('stroke-dasharray', `${tpx} ${tpx}`);
           }
-          if (isEffectiveOpacityVisible(this._opacity) && isVisibleColorOverprint(this.borderColor, this._borderOverprint, borderCss, this._borderTint, overprintOpts)) {
-            stroke.setAttribute('data-overprint', 'true');
-          }
+          const borderPaint = resolveDomSurfacePaint(this, {
+            kind: 'shape-stroke',
+            colorName: this.borderColor,
+            tint: this._borderTint,
+            overprint: this._borderOverprint,
+            opacity: this._opacity,
+            strokeWidthMm: strokeMm,
+            ppm,
+            geometryVisible: isPositiveFiniteNumber(rx) && isPositiveFiniteNumber(ry),
+            preResolvedCssColor: borderCss,
+          });
+          syncDomOverprintAttr(stroke, borderPaint.overprintActive);
           svg.appendChild(stroke);
         }
       }
@@ -1183,7 +1198,6 @@ export class LayoutFrameElement extends HTMLElement {
 
     const resolved = resolveLineStyle(this._lineStyle);
     const cssColor = resolveShapePaintCssColor(resolved.strokeColor, resolved.strokeTint) ?? 'transparent';
-    const overprintOpts = resolveDomOverprintOptions(this);
     const cy = hMm / 2;
 
     if (this._lineOverlayEl) {
@@ -1228,7 +1242,17 @@ export class LayoutFrameElement extends HTMLElement {
       isPositiveFiniteNumber(resolved.strokeWidth) &&
       !isSkippableShapePaintColorName(resolved.strokeColor) &&
       cssColor !== 'transparent';
-    const lineOverprint = lineVisible && isEffectiveOpacityVisible(this._opacity) && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor, resolved.strokeTint, overprintOpts);
+    const linePaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-stroke',
+      colorName: resolved.strokeColor,
+      tint: resolved.strokeTint,
+      overprint: resolved.strokeOverprint,
+      opacity: this._opacity,
+      strokeWidthMm: resolved.strokeWidth,
+      geometryVisible: lineVisible,
+      preResolvedCssColor: cssColor,
+    });
+    const lineOverprint = linePaint.overprintActive;
 
     // 3. 선 본체 스트로크
     if (seg !== null && lineVisible) {
@@ -1243,7 +1267,7 @@ export class LayoutFrameElement extends HTMLElement {
           lineEl.setAttribute('stroke', cssColor);
           lineEl.setAttribute('stroke-width', String(bandWidth));
           lineEl.setAttribute('stroke-linecap', resolved.lineCap);
-          if (lineOverprint) lineEl.setAttribute('data-overprint', 'true');
+          syncDomOverprintAttr(lineEl, lineOverprint);
           svg.appendChild(lineEl);
         }
       } else {
@@ -1259,7 +1283,7 @@ export class LayoutFrameElement extends HTMLElement {
         if (dash.length > 0) {
           lineEl.setAttribute('stroke-dasharray', dash.join(' '));
         }
-        if (lineOverprint) lineEl.setAttribute('data-overprint', 'true');
+        syncDomOverprintAttr(lineEl, lineOverprint);
         svg.appendChild(lineEl);
       }
     }
@@ -1273,7 +1297,7 @@ export class LayoutFrameElement extends HTMLElement {
           poly.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
           poly.setAttribute('fill', cssColor);
           poly.setAttribute('stroke', 'none');
-          if (lineOverprint) poly.setAttribute('data-overprint', 'true');
+          syncDomOverprintAttr(poly, lineOverprint);
           svg.appendChild(poly);
         } else if (prim.kind === 'polyline') {
           const pl = document.createElementNS(SVG_NS, 'polyline');
@@ -1283,7 +1307,7 @@ export class LayoutFrameElement extends HTMLElement {
           pl.setAttribute('stroke-width', String(prim.strokeWidthMm));
           pl.setAttribute('stroke-linecap', prim.lineCap);
           pl.setAttribute('stroke-linejoin', 'round');
-          if (lineOverprint) pl.setAttribute('data-overprint', 'true');
+          syncDomOverprintAttr(pl, lineOverprint);
           svg.appendChild(pl);
         } else if (prim.kind === 'circle') {
           const c = document.createElementNS(SVG_NS, 'circle');
@@ -1293,7 +1317,7 @@ export class LayoutFrameElement extends HTMLElement {
           c.setAttribute('fill', prim.filled ? cssColor : 'none');
           c.setAttribute('stroke', prim.filled ? 'none' : cssColor);
           c.setAttribute('stroke-width', prim.filled ? '0' : String(prim.strokeWidthMm));
-          if (lineOverprint) c.setAttribute('data-overprint', 'true');
+          syncDomOverprintAttr(c, lineOverprint);
           svg.appendChild(c);
         }
       }
@@ -1332,7 +1356,6 @@ export class LayoutFrameElement extends HTMLElement {
 
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
-    const overprintOpts = resolveDomOverprintOptions(this);
 
     // 타원 경계 — 단일 SVG 오버레이(배경·테두리·placeholder)로 렌더링한다.
     if (this._shape === 'ellipse') {
@@ -1455,12 +1478,22 @@ export class LayoutFrameElement extends HTMLElement {
 
       const resolvedDirBorderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
       for (const { dir, width, outerStyle, innerStyle } of directions) {
-        const dirOverprint = isEffectiveOpacityVisible(this._opacity) && this._hasVisibleBorderColor() && isPositiveFiniteNumber(width) && isVisibleColorOverprint(this.borderColor, this._borderOverprint, resolvedDirBorderCss, this._borderTint, overprintOpts);
+        const dirPaint = resolveDomSurfacePaint(this, {
+          kind: 'shape-stroke',
+          colorName: this.borderColor,
+          tint: this._borderTint,
+          overprint: this._borderOverprint,
+          opacity: this._opacity,
+          strokeWidthMm: width,
+          ppm,
+          geometryVisible: isPositiveFiniteNumber(width),
+          preResolvedCssColor: resolvedDirBorderCss,
+        });
+        const dirOverprint = dirPaint.overprintActive;
         if (this._borderEls[dir] && this._borderEls[dir]!.isConnected) {
           const border = this._borderEls[dir]!;
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
-          if (dirOverprint) border.setAttribute('data-overprint', 'true');
-          else border.removeAttribute('data-overprint');
+          syncDomOverprintAttr(border, dirOverprint);
           const borderInside = border.firstElementChild as HTMLDivElement | null;
           if (borderInside) {
             Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(borderInside.style, innerStyle);
@@ -1468,7 +1501,7 @@ export class LayoutFrameElement extends HTMLElement {
         } else {
           const border = document.createElement('div');
           border.setAttribute('border', dir);
-          if (dirOverprint) border.setAttribute('data-overprint', 'true');
+          syncDomOverprintAttr(border, dirOverprint);
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
           const borderInside = document.createElement('div');
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(borderInside.style, innerStyle);
@@ -1635,28 +1668,28 @@ export class LayoutFrameElement extends HTMLElement {
       borderBottomWidth: pxWidth(this.borderBottomWidth),
       borderLeftWidth: pxWidth(this.borderLeftWidth),
     };
-    const roundedBorderOverprint = isEffectiveOpacityVisible(this._opacity) && isVisibleColorOverprint(this.borderColor, this._borderOverprint, overlayStyle.borderColor, this._borderTint, resolveDomOverprintOptions(this));
+    const roundedPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-stroke',
+      colorName: this.borderColor,
+      tint: this._borderTint,
+      overprint: this._borderOverprint,
+      opacity: this._opacity,
+      preResolvedCssColor: overlayStyle.borderColor,
+    });
+    const roundedBorderOverprint = roundedPaint.overprintActive;
 
     if (this._roundedBorderEl && this._roundedBorderEl.isConnected) {
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
         this._roundedBorderEl.style,
         overlayStyle,
       );
-      if (roundedBorderOverprint) {
-        this._roundedBorderEl.setAttribute('data-overprint', 'true');
-      } else {
-        this._roundedBorderEl.removeAttribute('data-overprint');
-      }
+      syncDomOverprintAttr(this._roundedBorderEl, roundedBorderOverprint);
       return;
     }
     this._roundedBorderEl?.remove();
     const overlay = document.createElement('div');
     overlay.setAttribute('border', 'rounded');
-    if (roundedBorderOverprint) {
-      overlay.setAttribute('data-overprint', 'true');
-    } else {
-      overlay.removeAttribute('data-overprint');
-    }
+    syncDomOverprintAttr(overlay, roundedBorderOverprint);
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
       overlay.style,
       overlayStyle,
@@ -2182,36 +2215,49 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
-    const overprintOpts = resolveDomOverprintOptions(this);
     const ppm = this._getPpm();
+    if (this._shape === 'line') {
+      const resolvedLine = resolveLineStyle(this._lineStyle);
+      const resolvedLineCss = resolveShapePaintCssColor(resolvedLine.strokeColor, resolvedLine.strokeTint) ?? 'transparent';
+      const linePaint = resolveDomSurfacePaint(this, {
+        kind: 'shape-stroke',
+        colorName: resolvedLine.strokeColor,
+        tint: resolvedLine.strokeTint,
+        overprint: resolvedLine.strokeOverprint,
+        opacity: this._opacity,
+        strokeWidthMm: resolvedLine.strokeWidth,
+        preResolvedCssColor: resolvedLineCss,
+      });
+      syncDomOverprintAttr(this, resolveHostOverprintActive([linePaint]));
+      return;
+    }
     const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
-    const backgroundNone = resolvedBgCss === 'transparent';
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
       (computePositivePxFromMm(this._borderTopWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderBottomWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderLeftWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderRightWidth, ppm) !== undefined);
-    const resolvedLineForOp = this._shape === 'line'
-      ? resolveLineStyle(this._lineStyle)
-      : undefined;
-    const resolvedLineCssForOp =
-      resolveShapePaintCssColor(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeTint) ?? 'transparent';
-    const resolvedBorderCssForOp =
-      resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
-    const hostVisible = isEffectiveOpacityVisible(this._opacity);
-    const bgVisible = !backgroundNone && isEffectiveOpacityVisible(this._backgroundOpacity);
-    const hasActiveHostOverprint =
-      hostVisible &&
-      (this._shape === 'line'
-        ? (isPositiveFiniteNumber(resolvedLineForOp?.strokeWidth) && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint, overprintOpts))
-        : (bgVisible && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss, this._backgroundTint, overprintOpts))
-          || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp, this._borderTint, overprintOpts)));
-    if (hasActiveHostOverprint) {
-      this.setAttribute('data-overprint', 'true');
-    } else {
-      this.removeAttribute('data-overprint');
-    }
+    const resolvedBorderCss = resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
+    const bgPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-fill',
+      colorName: this._backgroundColor,
+      tint: this._backgroundTint,
+      overprint: this._backgroundOverprint,
+      opacity: this._opacity,
+      channelOpacity: this._backgroundOpacity,
+      preResolvedCssColor: resolvedBgCss,
+    });
+    const borderPaint = resolveDomSurfacePaint(this, {
+      kind: 'shape-stroke',
+      colorName: this._borderColor,
+      tint: this._borderTint,
+      overprint: this._borderOverprint,
+      opacity: this._opacity,
+      geometryVisible: hasVisibleBorder && this._hasVisibleBorderColor(),
+      preResolvedCssColor: resolvedBorderCss,
+    });
+    syncDomOverprintAttr(this, resolveHostOverprintActive([bgPaint, borderPaint]));
   }
 
   set backgroundColor(value: string | undefined) {

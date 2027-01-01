@@ -1,0 +1,285 @@
+/**
+ * 공통 별색 엔진 Layer 0 — 순수 레코드/수치 방어 유틸리티 SSOT.
+ *
+ * 외부 모듈 의존이 0건인 DOM-free 순수 함수만 포함한다.
+ * 상위 색상 해석·ppm·DOM CSS 유틸이 이 모듈을 re-export하여
+ * 기존 공개 API를 100% 하위 호환으로 유지한다.
+ *
+ * @file src/engine/spot-color/safe-record.ts
+ */
+
+/** 재귀 복제 시 허용하는 최대 깊이. */
+export const MAX_RECURSION_DEPTH = 128;
+
+/** 프로토타입 오염을 유발할 수 있는 3대 금지 객체 키. */
+const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/**
+ * 값이 plain object(`Object` 또는 `null` 프로토타입)인지 판별한다.
+ *
+ * @param value - 검사 대상 값
+ * @returns plain object이면 `true`
+ * @throws 없음
+ */
+export const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * 유한한 양수(> 0)인지 판별하는 SSOT 가드.
+ * NaN, ±Infinity, 0, 음수, 비숫자를 모두 false로 차단한다.
+ *
+ * @param value - 검사 대상 값
+ * @returns 유한한 양수이면 `true`
+ * @throws 없음
+ */
+export const isPositiveFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * mm 치수와 ppm을 양의 유한 픽셀(`Math.ceil(mm * ppm)`)로 변환한다.
+ * 입력이 양의 유한수가 아니거나 곱셈 결과가 `Infinity`로 오버플로우하면 `undefined`를 반환한다.
+ *
+ * @param mm - mm 단위 치수
+ * @param ppm - pixels-per-mm
+ * @returns 양의 유한 정수 픽셀 값, 또는 변환 불가 시 `undefined`
+ * @throws 없음
+ * @example
+ * ```ts
+ * computePositivePxFromMm(1, 3.7795); // 4
+ * computePositivePxFromMm(1e308, 10); // undefined
+ * ```
+ */
+export const computePositivePxFromMm = (mm: number, ppm: number): number | undefined => {
+  if (!isPositiveFiniteNumber(mm) || !isPositiveFiniteNumber(ppm)) return undefined;
+  const px = Math.ceil(mm * ppm);
+  return isPositiveFiniteNumber(px) ? px : undefined;
+};
+
+/**
+ * 요소 또는 배경의 opacity가 시각적으로 가시적인지 판정한다.
+ * `undefined`는 기본 불투명(`1`)으로 간주해 `true`를 반환하고,
+ * `0` 이하 또는 비유한(`NaN`, `±Infinity`) 값은 `false`를 반환한다.
+ *
+ * @param opacity - 검사할 불투명도 값
+ * @returns 시각적으로 가시적이면 `true`, 완전 투명/무효 값이면 `false`
+ * @throws 없음
+ */
+export const isEffectiveOpacityVisible = (opacity: number | undefined): boolean => {
+  if (opacity === undefined) return true;
+  return Number.isFinite(opacity) && opacity > 0;
+};
+
+/**
+ * 객체의 own enumerable 키 목록을 throwing Proxy/getter로부터 안전하게 추출한다.
+ *
+ * @param record - 키를 추출할 대상
+ * @returns own enumerable 키 배열, 추출 불가 시 빈 배열
+ * @throws 없음
+ */
+export const safeObjectKeys = (record: unknown): string[] => {
+  if (!isPlainObjectRecord(record)) return [];
+  try {
+    return Object.keys(record);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * 객체의 own enumerable `[key, value]` 쌍을 개별 throwing getter를 건너뛰며 안전하게 추출한다.
+ *
+ * @param record - 엔트리를 추출할 대상
+ * @returns 안전하게 읽은 `[key, value]` 쌍 배열
+ * @throws 없음
+ */
+export const safeObjectEntries = (record: unknown): Array<[string, unknown]> => {
+  const keys = safeObjectKeys(record);
+  if (keys.length === 0) return [];
+  const src = record as Record<string, unknown>;
+  const out: Array<[string, unknown]> = [];
+  for (const key of keys) {
+    try {
+      out.push([key, src[key]]);
+    } catch {
+      // throwing getter 속성은 건너뜀
+    }
+  }
+  return out;
+};
+
+/**
+ * 비신뢰 객체(throwing Proxy 포함)에서 `Object.prototype.hasOwnProperty.call`을
+ * 예외 없이 수행하는 단일 SSOT.
+ *
+ * @param record - 검사 대상 객체
+ * @param key - 프로퍼티 키
+ * @returns own property가 존재하면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
+ * @throws 없음
+ */
+export const safeHasOwn = (record: unknown, key: string): boolean => {
+  if (record === null || record === undefined || typeof record !== "object") {
+    return false;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 단일 속성을 throwing getter로부터 안전하게 읽는다.
+ *
+ * @param record - 속성을 읽을 대상
+ * @param key - 프로퍼티 키
+ * @returns 속성 값, 읽을 수 없거나 예외 발생 시 `undefined`
+ * @throws 없음
+ */
+export const safeReadProp = (record: unknown, key: string): unknown => {
+  if (record === null || record === undefined || typeof record !== "object") {
+    return undefined;
+  }
+  try {
+    return (record as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * 객체에서 `aliasTo` 프로퍼티를 getter 예외 없이 안전하게 읽는다.
+ *
+ * @param entry - ink override 엔트리 (비신뢰 입력 가능)
+ * @returns `aliasTo` 값, 읽을 수 없으면 `undefined`
+ * @throws 없음
+ */
+export function safeReadAliasTo(entry: unknown): unknown {
+  if (!entry || typeof entry !== "object") return undefined;
+  try {
+    return (entry as { aliasTo?: unknown }).aliasTo;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * plain JSON-like 값(원시값·배열·plain object)을 getter 예외와 순환 참조를 방어하며
+ * 깊게 복제하는 단일 SSOT.
+ *
+ * - `onThrow === "abort"` 모드에서는 plain JSON-like 값이 아닌 객체(`Date`, `Map`,
+ *   `RegExp` 등 plain object/배열이 아닌 값)를 만나면 의도적으로 `undefined`를 반환해
+ *   부모 레코드 전체를 거부한다(`placedSpotInks.alternate` 무결성 검증 계약과 일치).
+ * - `onThrow === "skip"` 모드에서는 throwing getter 프로퍼티와 비-plain 객체 값을
+ *   건너뛰거나 `undefined`로 두고 나머지 값을 복제한다.
+ *
+ * @param value - 복제 대상 값
+ * @param onThrow - getter 예외/비-plain 객체 조우 시 처리 정책 (`"abort"` | `"skip"`, 기본 `"skip"`)
+ * @param seen - 순환 참조 복제 캐시 (내부 재귀용)
+ * @param depth - 현재 재귀 깊이 (내부 재귀용)
+ * @returns 깊게 복제된 값, `onThrow === "abort"`에서 계약 위반 시 `undefined`
+ * @throws 없음
+ */
+export const safeDeepClonePlainValue = (
+  value: unknown,
+  onThrow: "abort" | "skip" = "skip",
+  seen: WeakMap<object, unknown> = new WeakMap(),
+  depth = 0,
+): unknown => {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (depth > MAX_RECURSION_DEPTH) {
+    return onThrow === "abort" ? undefined : Array.isArray(value) ? [] : {};
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (let i = 0; i < value.length; i += 1) {
+      if (!(i in value)) continue;
+      let elem: unknown;
+      try {
+        elem = value[i];
+      } catch {
+        if (onThrow === "abort") return undefined;
+        continue;
+      }
+      const cloned = safeDeepClonePlainValue(elem, onThrow, seen, depth + 1);
+      if (cloned === undefined && elem !== undefined && onThrow === "abort") {
+        return undefined;
+      }
+      out.push(cloned);
+    }
+    return out;
+  }
+  if (!isPlainObjectRecord(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return onThrow === "abort" ? undefined : out;
+  }
+  for (const key of keys) {
+    if (typeof key !== "string" || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+    let propVal: unknown;
+    try {
+      propVal = value[key];
+    } catch {
+      if (onThrow === "abort") return undefined;
+      continue;
+    }
+    const cloned = safeDeepClonePlainValue(propVal, onThrow, seen, depth + 1);
+    if (cloned === undefined && propVal !== undefined && onThrow === "abort") {
+      return undefined;
+    }
+    out[key] = cloned;
+  }
+  return out;
+};
+
+/**
+ * plain object의 enumerable own 프로퍼티를 getter 예외 없이 얕게 복제한다.
+ *
+ * - plain object가 아니면 `undefined`를 반환한다.
+ * - 프로토타입 오염 키(`__proto__`, `constructor`, `prototype`)는 건너뛴다.
+ * - 특정 키 getter가 예외를 던지면 `onThrow === "abort"`일 때 `undefined`를 반환하고,
+ *   `onThrow === "skip"`일 때는 해당 키만 건너뛴 사본을 반환한다.
+ *
+ * @param raw - 복제 대상 레코드
+ * @param onThrow - getter 예외 처리 정책 (`"abort"` | `"skip"`, 기본 `"abort"`)
+ * @returns 얕게 복제된 record, 또는 계약 위반/비-plain 시 `undefined`
+ * @throws 없음
+ */
+export function safeShallowClonePlainRecord(
+  raw: unknown,
+  onThrow: "abort" | "skip" = "abort",
+): Record<string, unknown> | undefined {
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return undefined;
+  }
+  for (const k of keys) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(k)) continue;
+    try {
+      out[k] = raw[k];
+    } catch {
+      if (onThrow === "abort") return undefined;
+    }
+  }
+  return out;
+}

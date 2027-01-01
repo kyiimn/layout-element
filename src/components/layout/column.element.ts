@@ -1,5 +1,6 @@
 import { resolveTextRunPaint } from "@/engine";
-import { isTextFillOverprintActive, resolveDomOverprintOptions, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
+import { resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
+import { resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils/dom-paint-applier";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import {
@@ -462,7 +463,6 @@ export class LayoutColumnElement extends HTMLElement {
    * // → partEl.appendChild(deco div: left=2mm top=5.9mm width=12.3mm height=0.24mm background=#000000)
    */
   private _renderDecorationRects(partEl: HTMLDivElement, part: TextPartData): void {
-    const overprintOpts = resolveDomOverprintOptions(this);
     const rects = part.decorationRects;
     if (!rects || rects.length === 0) {
       for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -484,8 +484,14 @@ export class LayoutColumnElement extends HTMLElement {
         partEl.appendChild(decoEl);
       }
       const decoColorName = typeof rect.colorName === 'string' && rect.colorName.trim() === '' ? '' : rect.colorName;
-      if (isTextFillOverprintActive(decoColorName, rect.colorOverprint, rect.color, rect.colorTint, overprintOpts)) decoEl.setAttribute('data-overprint', 'true');
-      else decoEl.removeAttribute('data-overprint');
+      const decoPaint = resolveDomSurfacePaint(this, {
+        kind: 'text-decoration',
+        colorName: decoColorName,
+        tint: rect.colorTint,
+        overprint: rect.colorOverprint,
+        preResolvedCssColor: rect.color,
+      });
+      syncDomOverprintAttr(decoEl, decoPaint.overprintActive);
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
       const needWidth = `${rect.width}mm`;
@@ -770,7 +776,6 @@ export class LayoutColumnElement extends HTMLElement {
    * ```
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
-    const overprintOpts = resolveDomOverprintOptions(this);
     const declared = this.model?.declaredTextStyle;
     const inherit: Partial<InheritStyle> = this.model?.inheritStyle ?? {};
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
@@ -784,18 +789,26 @@ export class LayoutColumnElement extends HTMLElement {
     const outlineCss = hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint, overprintOpts);
-    const outlineOverprintActive =
-      hasValidOutlineSize &&
-      outlineCss !== undefined &&
-      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint, overprintOpts);
+    const fillPaintResult = resolveDomSurfacePaint(this, {
+      kind: 'text-fill',
+      colorName: fillPaint.name,
+      tint: fillPaint.tint,
+      overprint: fillPaint.overprint,
+      preResolvedCssColor: fillCss,
+    });
+    const outlinePaintResult = resolveDomSurfacePaint(this, {
+      kind: 'text-outline',
+      colorName: outlineKey,
+      tint: outlinePaint.tint,
+      overprint: outlinePaint.overprint,
+      preResolvedCssColor: outlineCss,
+      geometryVisible: hasValidOutlineSize,
+    });
+    const fillOverprintActive = fillPaintResult.overprintActive;
+    const outlineOverprintActive = outlinePaintResult.overprintActive;
 
     if (!inlineStyle) {
-      if (fillOverprintActive || outlineOverprintActive) {
-        charEl.setAttribute('data-overprint', 'true');
-      } else {
-        charEl.removeAttribute('data-overprint');
-      }
+      syncDomOverprintAttr(charEl, fillOverprintActive || outlineOverprintActive);
       return;
     }
 
@@ -842,11 +855,7 @@ export class LayoutColumnElement extends HTMLElement {
           ? `${outlineStrokeMm}mm ${outlineCss}`
           : '';
     }
-    if (fillOverprintActive || outlineOverprintActive) {
-      charEl.setAttribute('data-overprint', 'true');
-    } else {
-      charEl.removeAttribute('data-overprint');
-    }
+    syncDomOverprintAttr(charEl, fillOverprintActive || outlineOverprintActive);
   }
 
   /**

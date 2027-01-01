@@ -102,6 +102,20 @@ import {
   rgbToHex,
 } from "./color-conversion";
 import { normalizeBookData } from "./book-normalize";
+import {
+  INVALID_SPOT_NAME_CHAR_RE,
+  compareSpotPlateKeys as compareSpotPlateKeysFromEngine,
+  isEffectiveOpacityVisible,
+  isNfcCanonical,
+  isSameInkPlate as isSameInkPlateFromEngine,
+  normalizeReservedLookupName,
+  resolveHostOverprintActive,
+  resolveSurfacePaint,
+  safeDeepClonePlainValue,
+  safeReadProp,
+  toNfcCanonical,
+  type SurfacePaintColorBackend,
+} from "./spot-color";
 import { queryNoteRunStyleAt } from "@/edit/note/note-style-query";
 import { extractStyleOverridePayload } from "@/edit/core/paragraph-style";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
@@ -6695,6 +6709,211 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(() => visitDocumentColorSlots(directDoc, (name) => (name === "SpotA" ? "SpotC" : name))).not.toThrow();
       expect(directFootnote.ruleAbove.color).toBe("SpotA");
       expect(directFootnote.continuationRuleAbove.color).toBe("SpotC");
+    });
+  });
+
+  describe("Common Spot Color Engine — Public Contract Matrix (CE-M-A..D)", () => {
+    it("CE-M-A: plate-identity normalizes NFC/NFD plate keys deterministically and rejects reserved/invalid spot names", () => {
+      const nfc = "별색";
+      const nfd = "별색".normalize("NFD");
+      expect(nfd).not.toBe(nfc);
+      expect(isNfcCanonical(nfc)).toBe(true);
+      expect(isNfcCanonical(nfd)).toBe(false);
+      expect(toNfcCanonical(nfd)).toBe(nfc);
+      expect(toNfcCanonical(null as never)).toBe("");
+      expect(isSameInkPlateFromEngine(nfc, nfd)).toBe(true);
+      expect(isSameInkPlate("", "")).toBe(false);
+      expect(isSameInkPlate("   ", "   ")).toBe(false);
+      expect(compareSpotPlateKeysFromEngine(nfc, nfd)).toBeLessThan(0);
+      expect(compareSpotPlateKeysFromEngine(nfd, nfc)).toBeGreaterThan(0);
+
+      expect(INVALID_SPOT_NAME_CHAR_RE.test("\0")).toBe(true);
+      expect(INVALID_SPOT_NAME_CHAR_RE.test("Spot/A")).toBe(true);
+      expect(INVALID_SPOT_NAME_CHAR_RE.test("Spot#A")).toBe(true);
+      expect(normalizeSpotColorantName("Spot/A")).toBeNull();
+      expect(normalizeSpotColorantName("Spot#A")).toBeNull();
+      expect(normalizeSpotColorantName("\0Spot")).toBeNull();
+      expect(normalizeSpotColorantName("PANTONE 185 C")).toBe("PANTONE 185 C");
+
+      expect(normalizeReservedLookupName(" [None] ")).toBe(SYSTEM_SWATCH_NONE);
+      expect(normalizeReservedLookupName(" [Paper] ")).toBe(SYSTEM_SWATCH_PAPER);
+      expect(normalizeReservedLookupName(" default ")).toBe("default");
+      expect(normalizeSpotPlateKey(" [None] ")).toBe("[none]");
+      expect(isSameInkPlateFromEngine(SYSTEM_SWATCH_NONE, " [none] ")).toBe(true);
+    });
+
+    it("CE-M-B: safe-record defends throwing getters, null-prototype records, cycles, overflow, and opacity boundaries", () => {
+      const record: Record<string, unknown> = Object.create(null);
+      record.ok = 42;
+      Object.defineProperty(record, "boom", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("boom");
+        },
+      });
+      expect(safeReadProp(record, "ok")).toBe(42);
+      expect(safeReadProp(record, "boom")).toBeUndefined();
+      expect(safeHasOwn(record, "boom")).toBe(true);
+      expect(safeHasOwn(record, "missing")).toBe(false);
+
+      const circular: Record<string, unknown> = { label: "x" };
+      circular.self = circular;
+      const cloned = safeDeepClonePlainValue(circular) as Record<string, unknown>;
+      expect(cloned).not.toBe(circular);
+      expect(cloned.self).toBe(cloned);
+      expect(cloned.label).toBe("x");
+
+      const throwingClone = safeDeepClonePlainValue(record, "skip") as Record<string, unknown>;
+      expect(throwingClone.ok).toBe(42);
+      expect("boom" in throwingClone).toBe(false);
+      expect(safeDeepClonePlainValue(record, "abort")).toBeUndefined();
+
+      expect(computePositivePxFromMm(1e308, 10)).toBeUndefined();
+      expect(computePositivePxFromMm(Number.NaN, 10)).toBeUndefined();
+      expect(computePositivePxFromMm(1, 3.7795)).toBe(4);
+
+      expect(isEffectiveOpacityVisible(undefined)).toBe(true);
+      expect(isEffectiveOpacityVisible(0.01)).toBe(true);
+      expect(isEffectiveOpacityVisible(1)).toBe(true);
+      expect(isEffectiveOpacityVisible(0)).toBe(false);
+      expect(isEffectiveOpacityVisible(-0.1)).toBe(false);
+      expect(isEffectiveOpacityVisible(Number.NaN)).toBe(false);
+      expect(isEffectiveOpacityVisible(Number.POSITIVE_INFINITY)).toBe(false);
+    });
+
+    it("CE-M-C: surface-paint-engine resolves all five kinds across opacity, overflow, inkManager, tint, and uninitialized backend", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: makeSpot("SpotA"),
+        ZeroSpot: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 0, y: 0, k: 0 },
+          spotName: "ZeroSpot",
+        } as ColorSwatchEntry,
+      });
+      const backend: SurfacePaintColorBackend = {
+        getCssColor: (name, tint) => resolver.getCSSColor(name, tint),
+        getPrintColorSpec: (name, options) => resolver.getPrintColorSpec(name, options),
+      };
+      const kinds = ["shape-fill", "shape-stroke", "text-fill", "text-outline", "text-decoration"] as const;
+      for (const kind of kinds) {
+        const base = {
+          kind,
+          colorName: "SpotA",
+          tint: 100,
+          overprint: true,
+          strokeWidthMm: 1,
+          ppm: 10,
+        };
+        const visible = resolveSurfacePaint(base, backend);
+        expect(visible.visible).toBe(true);
+        expect(visible.overprintActive).toBe(true);
+        expect(visible.cssColor).toBeTruthy();
+        expect(resolveSurfacePaint({ ...base, opacity: 0 }, backend)).toMatchObject({
+          visible: false,
+          cssColor: undefined,
+          overprintActive: false,
+        });
+        expect(resolveSurfacePaint({ ...base, channelOpacity: 0 }, backend)).toMatchObject({
+          visible: false,
+          cssColor: undefined,
+          overprintActive: false,
+        });
+      }
+
+      for (const kind of ["shape-stroke", "text-outline"] as const) {
+        expect(resolveSurfacePaint({ kind, colorName: "SpotA", overprint: true, strokeWidthMm: 0 }, backend)).toMatchObject({
+          visible: false,
+          overprintActive: false,
+          strokeWidthPx: undefined,
+        });
+        expect(resolveSurfacePaint({ kind, colorName: "SpotA", overprint: true, strokeWidthMm: 1e308, ppm: 10 }, backend)).toMatchObject({
+          visible: false,
+          overprintActive: false,
+          strokeWidthPx: undefined,
+        });
+        const sized = resolveSurfacePaint({ kind, colorName: "SpotA", overprint: true, strokeWidthMm: 1, ppm: 10 }, backend);
+        expect(sized.visible).toBe(true);
+        expect(sized.strokeWidthPx).toBe(10);
+      }
+
+      expect(resolveSurfacePaint({
+        kind: "shape-fill",
+        colorName: "SpotA",
+        overprint: true,
+        inkManager: { allSpotsToProcess: true },
+      }, backend).overprintActive).toBe(true);
+      expect(resolveSurfacePaint({
+        kind: "shape-fill",
+        colorName: "ZeroSpot",
+        overprint: true,
+        inkManager: { allSpotsToProcess: true },
+      }, backend).overprintActive).toBe(false);
+
+      expect(resolveSurfacePaint({ kind: "shape-fill", colorName: "SpotA", tint: 0, overprint: true }, backend).overprintActive).toBe(true);
+      expect(resolveSurfacePaint({ kind: "shape-fill", colorName: SYSTEM_SWATCH_BLACK, tint: 0, overprint: true }, backend).overprintActive).toBe(false);
+
+      const uninitializedText = resolveSurfacePaint({
+        kind: "text-fill",
+        colorName: "",
+        overprint: true,
+      });
+      expect(uninitializedText.visible).toBe(true);
+      expect(uninitializedText.cssColor).toBe("#000000");
+      expect(uninitializedText.overprintActive).toBe(true);
+      const uninitializedBlackZero = resolveSurfacePaint({
+        kind: "text-fill",
+        colorName: SYSTEM_SWATCH_BLACK,
+        tint: 0,
+        overprint: true,
+      });
+      expect(uninitializedBlackZero.cssColor).toBe("#FFFFFF");
+      expect(uninitializedBlackZero.overprintActive).toBe(false);
+      expect(resolveSurfacePaint({ kind: "shape-fill", colorName: "SpotA", overprint: true }).visible).toBe(false);
+    });
+
+    it("CE-M-D: resolveHostOverprintActive aggregates channel overprint flags for host/child parity", () => {
+      const backend: SurfacePaintColorBackend = {
+        getCssColor: () => "#FF0000",
+        getPrintColorSpec: () => ({ kind: "process", cmyk: { c: 0, m: 255, y: 255, k: 0 } }),
+      };
+      const bgOff = resolveSurfacePaint({ kind: "shape-fill", colorName: "SpotA", overprint: false }, backend);
+      const borderOverflow = resolveSurfacePaint({
+        kind: "shape-stroke",
+        colorName: "SpotA",
+        overprint: true,
+        strokeWidthMm: 1e308,
+        ppm: 10,
+      }, backend);
+      expect(borderOverflow.overprintActive).toBe(false);
+      expect(resolveHostOverprintActive([bgOff, borderOverflow])).toBe(false);
+
+      const bgZeroOpacity = resolveSurfacePaint({
+        kind: "shape-fill",
+        colorName: "SpotA",
+        overprint: true,
+        opacity: 0,
+      }, backend);
+      const diagHidden = resolveSurfacePaint({
+        kind: "shape-stroke",
+        colorName: "SpotA",
+        overprint: true,
+        strokeWidthMm: 1,
+        geometryVisible: false,
+      }, backend);
+      expect(resolveHostOverprintActive([bgZeroOpacity, diagHidden])).toBe(false);
+
+      const borderOn = resolveSurfacePaint({
+        kind: "shape-stroke",
+        colorName: "SpotA",
+        overprint: true,
+        strokeWidthMm: 1,
+        ppm: 10,
+      }, backend);
+      expect(resolveHostOverprintActive([bgOff, borderOn])).toBe(true);
     });
   });
 });
