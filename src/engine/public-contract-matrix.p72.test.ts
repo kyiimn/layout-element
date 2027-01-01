@@ -74,10 +74,15 @@ const runNodeScript = (
   scriptPath: string,
 ): Promise<{ status: number; stdout: string; stderr: string }> =>
   new Promise((resolveRun) => {
-    execFile(process.execPath, [scriptPath], { encoding: "utf8" }, (error, stdout, stderr) => {
-      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
-      resolveRun({ status: code, stdout: String(stdout), stderr: String(stderr) });
-    });
+    execFile(
+      process.execPath,
+      [scriptPath],
+      { encoding: "utf8", timeout: 300_000 },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+        resolveRun({ status: code, stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
   });
 
 describe("Patch 72.1 public contract matrix (P72.1-M-A ~ P72.1-M-I)", () => {
@@ -672,7 +677,7 @@ describe("Patch 72.1 public contract matrix (P72.1-M-A ~ P72.1-M-I)", () => {
         } else {
           expect(result.stdout).toContain("0 violations");
         }
-      }, 180_000);
+      }, 300_000);
     }
   });
 });

@@ -618,14 +618,14 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
       paint: () => void;
     }) | null;
     expect(canvasEl).not.toBeNull();
-    expect(canvasEl!._lastPaintKey).toMatch(/:1$/);
+    expect(canvasEl!._lastPaintKey).toMatch(/:1:r\d+$/);
     expect(mockCtx.fillRect).toHaveBeenCalled();
     expect(mockCtx.stroke).toHaveBeenCalled();
 
     mockCtx.fillRect.mockClear();
     mockCtx.stroke.mockClear();
     docEl.visibleGuide = false;
-    expect(canvasEl!._lastPaintKey).toMatch(/:0$/);
+    expect(canvasEl!._lastPaintKey).toMatch(/:0:r\d+$/);
     expect(mockCtx.fillRect).not.toHaveBeenCalled();
     expect(mockCtx.stroke).not.toHaveBeenCalled();
 

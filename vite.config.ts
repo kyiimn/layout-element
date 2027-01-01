@@ -28,6 +28,11 @@ export default defineConfig({
   plugins: [
     dts({
       insertTypesEntry: true,
+      exclude: [
+        'src/**/*.test.ts',
+        'src/**/*.test.tsx',
+        'src/**/*-probe.ts',
+      ],
     }),
   ],
 });

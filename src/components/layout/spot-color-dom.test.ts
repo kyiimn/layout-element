@@ -3735,13 +3735,19 @@ describe("Common Spot Color Engine — Unified DOM Surface Parity (CE-M-E)", () 
         declaredTextStyle: { color: "ZeroSpot", colorOverprint: true },
         inheritStyle: {},
       };
+      const editFrameHost = document.createElement("div");
+      helperHost.appendChild(editFrameHost);
+      Object.defineProperty(editFrameHost, "model", {
+        configurable: true,
+        value: optimisticModel,
+      });
       const callOptimisticInline = (span: HTMLSpanElement): HTMLSpanElement => {
         const controller = Object.create(TextEditController.prototype) as {
           _applyOptimisticInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined, model: unknown): void;
         };
         Object.defineProperty(controller, "_textFrame", {
           configurable: true,
-          value: { model: optimisticModel },
+          value: editFrameHost,
         });
         controller._applyOptimisticInlineOverrides(span, undefined, optimisticModel);
         return span;
