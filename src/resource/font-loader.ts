@@ -2,8 +2,25 @@ import { Font } from "@/types";
 import { getOpenType, type OpenTypeModule } from "@/engine/font-loader-engine";
 import type { Font as ParsedFont } from "opentype.js";
 import { createLogger } from "@/utils/logger";
+import { GenerationGate, loadJsonResource } from "./resource-loader-base";
 
 const logger = createLogger("FontLoader");
+
+/**
+ * `_computeFontsSignature`가 직렬화하는 폰트 식별 필드.
+ *
+ * `Font` 타입은 `family`/`ttfFilename`/`base64Data`만 선언하지만, 서버
+ * 데이터가 `weight`/`style`을 추가로 담을 수 있으므로 시그니처 비교가
+ * 굵기·기울임 변경까지 감지하도록 확장 필드를 허용한다(`Font`는 이 타입에
+ * 할당 가능).
+ */
+type FontSignatureFields = {
+  family: string;
+  weight?: string | number;
+  style?: string;
+  ttfFilename?: string;
+  base64Data?: string;
+};
 
 /**
  * 폰트 로드 함수 타입.
@@ -44,6 +61,9 @@ export class FontLoader {
   private _ready: boolean = false;
   private _lastFontsSignature?: string;
 
+  private _initGate = new GenerationGate();
+  private _parseGate = new GenerationGate();
+
   /**
    * 폰트 메트릭 파싱 결과 캐시.
    * 폰트 패밀리명(`Font.family`)을 키로, 파싱된 폰트 객체를 값으로 저장한다.
@@ -57,9 +77,6 @@ export class FontLoader {
    * `init()` 후 `true`로 설정되며, `getParsedFont()` 호출 시 활성화 상태를 확인한다.
    */
   private _parsed: boolean = false;
-
-  private _initGeneration = 0;
-  private _parseGeneration = 0;
 
   private constructor() {
   }
@@ -95,19 +112,7 @@ export class FontLoader {
 
   /** 서버에서 `fonts.json` 로드 (또는 커스텀 로더 사용) */
   private async _loadServer(): Promise<Font[]> {
-    if (FontLoader._customLoader) {
-      return FontLoader._customLoader();
-    }
-
-    try {
-      const res = await fetch('fonts.json');
-      if (!res.ok) throw new Error('server connection error');
-
-      const json = await res.json() as Font[];
-      return json;
-    } catch (e) {
-      throw new Error("server connection error");
-    }
+    return loadJsonResource<Font[]>('fonts.json', FontLoader._customLoader);
   }
 
   /** 싱글턴 인스턴스 반환 */
@@ -119,7 +124,7 @@ export class FontLoader {
   }
 
   public async init(fonts?: Font[]) {
-    const gen = ++this._initGeneration;
+    const gen = this._initGate.next();
     if (this._ready) {
       const prevSignature = this._lastFontsSignature;
       const candidateSignature = fonts !== undefined
@@ -132,25 +137,33 @@ export class FontLoader {
 
     try {
       fonts ??= await this._loadServer();
-      if (gen !== this._initGeneration) return this._fontFaces;
-      globalThis.document?.fonts.clear();
-      const fontFaces = await Promise.all(
+      if (!this._initGate.isCurrent(gen)) return this._fontFaces;
+
+      // FontFace 객체를 먼저 생성·로드한 뒤에만 DOM을 변경한다. 로드 실패 시
+      // 기존 document.fonts가 그대로 유지되도록 clear/add를 로드 성공 이후로 미룬다.
+      const loadedFontFaces = await Promise.all(
         fonts.filter(f => f.ttfFilename || f.base64Data).map(async f => {
           const source = f.base64Data
             ? `url("data:font/ttf;base64,${f.base64Data}") format("truetype")`
             : `url("${f.ttfFilename}") format("truetype")`;
           const fontFace = new FontFace(f.family, source);
-          globalThis.document?.fonts.add(fontFace);
 
           return { name: f.family, fontFace: await fontFace.load() };
         })
       );
-      if (gen !== this._initGeneration) return this._fontFaces;
-      this._fontFaces = fontFaces;
-      this._lastFontsSignature = this._computeFontsSignature(fonts);
+      if (!this._initGate.isCurrent(gen)) return this._fontFaces;
 
-      await this._parseFonts(fonts);
-      if (gen !== this._initGeneration) return this._fontFaces;
+      // 세대가 최신일 때만 원자적으로 교체한다.
+      globalThis.document?.fonts.clear();
+      for (const { fontFace } of loadedFontFaces) {
+        globalThis.document?.fonts.add(fontFace);
+      }
+      this._fontFaces = loadedFontFaces;
+
+      const parsed = await this._parseFonts(fonts);
+      if (!this._initGate.isCurrent(gen)) return this._fontFaces;
+      // 파싱 실패 시 시그니처를 캐시하지 않아 동일 폰트 재시도가 정상 동작한다.
+      this._lastFontsSignature = parsed ? this._computeFontsSignature(fonts) : undefined;
       this._ready = true;
 
       return this._fontFaces;
@@ -168,9 +181,11 @@ export class FontLoader {
    * `ttfFilename`을 사용하므로 이 경로가 필수적이다.
    *
    * @param fonts - 파싱할 폰트 배열
+   * @returns 모든 요청 파싱이 성공했는지 여부 (`getOpenType` 실패·개별 파싱
+   *   실패·세대 무효화 시 `false`, 파싱 대상이 없으면 `true`)
    */
-  private async _parseFonts(fonts: Font[]): Promise<void> {
-    const pGen = ++this._parseGeneration;
+  private async _parseFonts(fonts: Font[]): Promise<boolean> {
+    const pGen = this._parseGate.next();
     this._parsed = false;
     this._parsedFonts.clear();
 
@@ -180,17 +195,18 @@ export class FontLoader {
     const needsParse = fonts.some(f => f.base64Data || f.ttfFilename);
     if (!needsParse) {
       this._parsed = true;
-      return;
+      return true;
     }
     let opentype: OpenTypeModule;
     try {
       opentype = await getOpenType();
     } catch (e) {
       logger.warn('opentype.js load failed — font metrics unavailable', e);
-      return;
+      return false;
     }
-    if (pGen !== this._parseGeneration) return;
+    if (!this._parseGate.isCurrent(pGen)) return false;
 
+    let allParsed = true;
     for (const f of fonts) {
       if (!f.base64Data && !f.ttfFilename) continue;
       try {
@@ -204,18 +220,21 @@ export class FontLoader {
           }
         } else {
           const res = await fetch(f.ttfFilename!);
+          if (!res.ok) throw new Error(`failed to fetch font "${f.family}"`);
           buffer = await res.arrayBuffer();
         }
-        if (pGen !== this._parseGeneration) return;
+        if (!this._parseGate.isCurrent(pGen)) return false;
         const parsed = opentype.parse(buffer);
         this._parsedFonts.set(f.family, parsed);
       } catch (e) {
         logger.warn(`font parse failed for "${f.family}"`, e);
+        allParsed = false;
       }
     }
-    if (pGen === this._parseGeneration) {
-      this._parsed = true;
+    if (this._parseGate.isCurrent(pGen)) {
+      this._parsed = allParsed;
     }
+    return allParsed;
   }
 
   /**
@@ -250,7 +269,8 @@ export class FontLoader {
    */
   private _computeFontsSignature(fonts: Font[]): string {
     return fonts
-      .map(f => `${f.family}|${f.ttfFilename ?? ''}|${f.base64Data ?? ''}`)
+      .map((f: FontSignatureFields) =>
+        `${f.family}|${f.weight ?? ''}|${f.style ?? ''}|${f.ttfFilename ?? ''}|${f.base64Data ?? ''}`)
       .join('\n');
   }
 

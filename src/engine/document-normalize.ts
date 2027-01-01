@@ -16,6 +16,7 @@
 
 import {
   MAX_DEVICEN_CHANNELS,
+  PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
   type CMYKColorSet,
   type ColorSwatchEntry,
@@ -48,7 +49,7 @@ import {
   isAllowedInkAliasTarget,
   normalizeMixedInkGroupIdentity,
 } from "./spot-color/mixed-ink-rules";
-import { normalizeOptionalSolidity, safeIsArray } from "./spot-color/safe-record";
+import { normalizeOptionalSolidity, safeIsArray, safeShallowClonePlainRecord } from "./spot-color/safe-record";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
@@ -63,15 +64,16 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   orderEntriesNfcFirst,
-  resolveEffectiveSpotName,
+  resolveCustomSpotEntry,
   safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
+  safeStructuredClone,
   sanitizeSwatchForSerialization,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
-import { visitDocumentColorSlots } from "./color-references";
+import { resolveMixedSpotPlateKey, visitDocumentColorSlots } from "./color-references";
 import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
   breakInkAliasCycles,
@@ -183,59 +185,7 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
 /**
  * NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
  */
-const clonePlainFallback = (
-  value: unknown,
-  seen = new WeakMap<object, unknown>(),
-  depth = 0,
-): unknown => {
-  if (value === null || typeof value !== "object") {
-    return typeof value === "function" || typeof value === "symbol" ? undefined : value;
-  }
-  if (depth > MAX_RECURSION_DEPTH) {
-    return safeIsArray(value) ? [] : {};
-  }
-  if (seen.has(value)) return seen.get(value);
-  if (safeIsArray(value)) {
-    const out: unknown[] = [];
-    seen.set(value, out);
-    for (let i = 0; i < value.length; i += 1) {
-      out[i] = Object.prototype.hasOwnProperty.call(value, i)
-        ? clonePlainFallback(value[i], seen, depth + 1)
-        : undefined;
-    }
-    return out;
-  }
-  const out: Record<string, unknown> = {};
-  seen.set(value, out);
-  for (const key of safeObjectKeys(value)) {
-    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-    try {
-      const v = (value as Record<string, unknown>)[key];
-      if (typeof v === "function" || typeof v === "symbol") continue;
-      out[key] = clonePlainFallback(v, seen, depth + 1);
-    } catch {
-      // throwing getter는 안전하게 생략
-    }
-  }
-  return out;
-};
-
-const safeClonePlainData = <T>(value: T): T => {
-  try {
-    return structuredClone(value);
-  } catch {
-    return clonePlainFallback(value) as T;
-  }
-};
-
-const safeReadOwnProp = (obj: unknown, key: string): unknown => {
-  if (!obj || typeof obj !== "object") return undefined;
-  try {
-    return (obj as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-};
+const safeClonePlainData = <T>(value: T): T => safeStructuredClone(value, "plain") as T;
 
 const normalizeColorSetWithRemap = (
   raw: unknown,
@@ -253,25 +203,26 @@ const normalizeColorSetWithRemap = (
     if (!isPlainObjectRecord(entry)) continue;
     try {
       const sanitized = sanitizeSwatchForSerialization(entry as CMYKColorSet[string]);
-      if (
-        sanitized !== null &&
-        typeof sanitized === "object" &&
-        "kind" in sanitized &&
-        sanitized.kind === "base" &&
-        sanitized.colorType === "spot" &&
-        sanitized.systemRole === undefined
-      ) {
-        const effectiveSpotName = resolveEffectiveSpotName(sanitized.spotName, name);
-        if (normalizeSpotColorantName(effectiveSpotName) === null) {
+      if (sanitized !== null && typeof sanitized === "object") {
+        const normalized = tryNormalizeSwatchEntry(sanitized);
+        const resolved = resolveCustomSpotEntry(name, normalized);
+        if (resolved.isCustomSpot) {
+          const plateKey = normalizeSpotPlateKey(name);
+          const existingCanonical = seenSpotKeyPlates.get(plateKey);
+          if (existingCanonical !== undefined) {
+            dedupedSpotRemap.set(name, existingCanonical);
+            continue;
+          }
+          seenSpotKeyPlates.set(plateKey, name);
+        } else if (
+          normalized !== undefined &&
+          normalized.kind === "base" &&
+          normalized.colorType === "spot" &&
+          normalized.systemRole === undefined
+        ) {
+          // 유효 별색명이 없는 base+spot 스와치(예: 예약/프로세스명·비정규 키)는 폐기한다 (P57-M-G).
           continue;
         }
-        const plateKey = normalizeSpotPlateKey(name);
-        const existingCanonical = seenSpotKeyPlates.get(plateKey);
-        if (existingCanonical !== undefined) {
-          dedupedSpotRemap.set(name, existingCanonical);
-          continue;
-        }
-        seenSpotKeyPlates.set(plateKey, name);
       }
       result[name] = sanitized;
     } catch {
@@ -604,6 +555,80 @@ const STYLE_OVERPRINT_FIELDS = [
   "outlineColorOverprint",
 ] as const;
 
+type CleanTintOverprintOptions = {
+  /** 하위(상속) 레이어의 명시적 유한 `>= 100` tint를 100으로 보존할지 여부. 기본 false. */
+  preserveDefaultTint?: boolean;
+  /** 상속 색상 규칙(각주/단 구분선)의 tint를 `clampTintPercent`(100 유지)로 처리할지 여부. */
+  clampInheritedTint?:
+    | boolean
+    | ((field: string, value: unknown, record: Record<string, unknown>) => boolean);
+};
+
+/**
+ * tint/overprint 필드 쌍을 단일 SSOT 규칙으로 정리한다.
+ *
+ * - tint: 기본 `normalizeOptionalTint`(기본 100 → 제거). `clampInheritedTint`가
+ *   참이면 `clampTintPercent`(100 유지)로 처리한다.
+ * - overprint: `false`(녹아웃)는 보존하고, 비boolean 값은 제거한다.
+ * - 변경이 없으면 원본 `record` 참조를 그대로 반환한다.
+ *
+ * @param record - 정리 대상 레코드
+ * @param tintFields - tint 정규화 필드
+ * @param overprintFields - overprint 정규화 필드
+ * @param options - 기본 Tint 보존/상속 clamp 옵션
+ * @returns 정리된 레코드 (변경 없으면 원본 참조)
+ * @throws 없음
+ */
+const cleanTintAndOverprintFields = (
+  record: Record<string, unknown>,
+  tintFields: readonly string[],
+  overprintFields: readonly string[],
+  options?: CleanTintOverprintOptions,
+): Record<string, unknown> => {
+  let next: Record<string, unknown> | null = null;
+  const ensure = (): Record<string, unknown> => {
+    if (!next) next = { ...record };
+    return next;
+  };
+  const preserveDefaultTint = options?.preserveDefaultTint === true;
+  for (const field of tintFields) {
+    if (!(field in record)) continue;
+    const value = record[field];
+    const clampInherited =
+      typeof options?.clampInheritedTint === "function"
+        ? options.clampInheritedTint(field, value, record)
+        : options?.clampInheritedTint === true && typeof value === "number" && Number.isFinite(value);
+    if (clampInherited) {
+      const clamped = clampTintPercent(value as number | undefined | null);
+      if (!Object.is(clamped, value)) ensure()[field] = clamped;
+      continue;
+    }
+    const normalized = normalizeOptionalTint(value);
+    if (normalized === undefined) {
+      // 하위(상속) 레이어의 명시적 유한 >= 100 오버라이드를 100으로 보존한다.
+      if (
+        preserveDefaultTint &&
+        typeof value === "number" &&
+        Number.isFinite(value) &&
+        value >= COLOR_TINT_DEFAULT
+      ) {
+        if (value !== COLOR_TINT_DEFAULT) ensure()[field] = COLOR_TINT_DEFAULT;
+        continue;
+      }
+      delete ensure()[field];
+    } else if (!Object.is(normalized, value)) {
+      ensure()[field] = normalized;
+    }
+  }
+  for (const field of overprintFields) {
+    if (!(field in record)) continue;
+    const value = record[field];
+    // overprint: false는 [Black] 100% 자동 오버프린트 차단 및 상위 true 상속 해제(녹아웃)이므로 보존한다.
+    if (typeof value !== "boolean") delete ensure()[field];
+  }
+  return next ? next : record;
+};
+
 /**
  * 스타일 객체에서 undefined 키와 (옵션 시) 기본 Tint(100)를 제거한다.
  *
@@ -629,35 +654,10 @@ export const cleanStyleColorDefaults = <T extends object>(
 ): T | undefined => {
   if (!style || typeof style !== "object") return style;
   const record = style as Record<string, unknown>;
-  let next: Record<string, unknown> | null = null;
-  const ensure = (): Record<string, unknown> => {
-    if (!next) next = { ...record };
-    return next;
-  };
-  const stripDefaultTint = options?.stripDefaultTint === true;
-  for (const field of STYLE_TINT_FIELDS) {
-    if (!(field in record)) continue;
-    const value = record[field];
-    const normalized = normalizeOptionalTint(value);
-    if (normalized === undefined) {
-      // Preserve an explicit >= 100 finite override in inherited layers as 100.
-      if (!stripDefaultTint && typeof value === "number" &&
-          Number.isFinite(value) && value >= COLOR_TINT_DEFAULT) {
-        if (value !== COLOR_TINT_DEFAULT) ensure()[field] = COLOR_TINT_DEFAULT;
-        continue;
-      }
-      delete ensure()[field];
-    } else if (!Object.is(normalized, value)) {
-      ensure()[field] = normalized;
-    }
-  }
-  for (const field of STYLE_OVERPRINT_FIELDS) {
-    if (!(field in record)) continue;
-    const value = record[field];
-    // overprint: false는 [Black] 100% 자동 오버프린트 차단 및 상위 true 상속 해제(녹아웃)이므로 보존한다.
-    if (typeof value !== "boolean") delete ensure()[field];
-  }
-  return next ? (next as T) : style;
+  const next = cleanTintAndOverprintFields(record, STYLE_TINT_FIELDS, STYLE_OVERPRINT_FIELDS, {
+    preserveDefaultTint: options?.stripDefaultTint !== true,
+  });
+  return next === record ? style : (next as T);
 };
 
 /**
@@ -826,22 +826,22 @@ export const normalizePlacedSpotInks = (
       continue;
     }
     if (!isPlainObjectRecord(item)) continue;
-    const spotName = safeReadOwnProp(item, "spotName");
+    const spotName = safeReadProp(item, "spotName");
     if (typeof spotName !== "string" || normalizeSpotColorantName(spotName) === null) {
       continue;
     }
     const cleaned: Record<string, unknown> = { spotName };
-    const alternate = safeReadOwnProp(item, "alternate");
+    const alternate = safeReadProp(item, "alternate");
     const safeAlt = safeDeepClonePlainValue(alternate, "abort");
     if (safeAlt !== undefined) {
       cleaned.alternate = safeAlt;
     }
-    const solidity = safeReadOwnProp(item, "solidity");
+    const solidity = safeReadProp(item, "solidity");
     const normalizedSolidity = normalizeOptionalSolidity(solidity);
     if (normalizedSolidity !== undefined) {
       cleaned.solidity = normalizedSolidity;
     }
-    const sourceFormat = safeReadOwnProp(item, "sourceFormat");
+    const sourceFormat = safeReadProp(item, "sourceFormat");
     if (typeof sourceFormat === "string" && VALID_PLACED_SPOT_FORMATS.has(sourceFormat)) {
       cleaned.sourceFormat = sourceFormat;
     }
@@ -869,7 +869,7 @@ export const collectPlacedSpotPlateKeys = (
       continue;
     }
     if (!isPlainObjectRecord(item)) continue;
-    const spotName = safeReadOwnProp(item, "spotName");
+    const spotName = safeReadProp(item, "spotName");
     if (typeof spotName === "string" && normalizeSpotColorantName(spotName) !== null) {
       out.add(normalizeSpotPlateKey(spotName));
     }
@@ -959,30 +959,22 @@ export const arePlacedSpotInksEqual = (
 
 const cleanImageColorDefaults = (image: ImageData): ImageData => {
   const record = image as unknown as Record<string, unknown>;
-  let changed = false;
-  const out: Record<string, unknown> = { ...record };
-  if ("colorizeTint" in out) {
-    const normalized = normalizeOptionalTint(out.colorizeTint);
-    if (normalized === undefined) {
-      delete out.colorizeTint;
-      changed = true;
-    } else if (!Object.is(normalized, out.colorizeTint)) {
-      out.colorizeTint = normalized;
+  const cleaned = cleanTintAndOverprintFields(record, ["colorizeTint"], ["colorizeOverprint"]);
+  let changed = cleaned !== record;
+  let out = cleaned;
+  const ensureWritable = (): Record<string, unknown> => {
+    if (out === record) {
+      out = { ...record };
       changed = true;
     }
-  }
-  if ("colorizeOverprint" in out && typeof out.colorizeOverprint !== "boolean") {
-    delete out.colorizeOverprint;
-    changed = true;
-  }
+    return out;
+  };
   if ("placedSpotInks" in out) {
     const normalizedInks = normalizePlacedSpotInks(out.placedSpotInks);
     if (normalizedInks === undefined) {
-      delete out.placedSpotInks;
-      changed = true;
+      delete ensureWritable().placedSpotInks;
     } else if (!arePlacedSpotInksEqual(out.placedSpotInks, normalizedInks)) {
-      out.placedSpotInks = normalizedInks;
-      changed = true;
+      ensureWritable().placedSpotInks = normalizedInks;
     }
   }
   return changed ? (out as unknown as ImageData) : image;
@@ -1004,36 +996,25 @@ const cleanTableCellColorDefaults = (
     return cell;
   }
   visited.add(cell);
-  const out: Record<string, unknown> = { ...(cell as unknown as Record<string, unknown>) };
-  let changed = false;
-  for (const field of ["backgroundTint", "diagonalTint"] as const) {
-    if (!(field in out)) continue;
-    const value = out[field];
-    const normalized = normalizeOptionalTint(value);
-    if (normalized === undefined) {
-      delete out[field];
-      changed = true;
-    } else if (!Object.is(normalized, value)) {
-      out[field] = normalized;
-      changed = true;
-    }
-  }
-  if ("backgroundOverprint" in out && typeof out.backgroundOverprint !== "boolean") {
-    delete out.backgroundOverprint;
-    changed = true;
-  }
-  if ("diagonalOverprint" in out && typeof out.diagonalOverprint !== "boolean") {
-    delete out.diagonalOverprint;
-    changed = true;
-  }
+  const record = cell as unknown as Record<string, unknown>;
+  const cleaned = cleanTintAndOverprintFields(
+    record,
+    ["backgroundTint", "diagonalTint"],
+    ["backgroundOverprint", "diagonalOverprint"],
+  );
+  let changed = cleaned !== record;
+  let out = cleaned;
   if (Array.isArray(cell.children)) {
     const { items: children, changed: childrenChanged } = mapDenseWithChange(
       cell.children,
       (child) => cleanFrameColorDefaults(child, visited, depth + 1),
     );
     if (childrenChanged) {
+      if (out === record) {
+        out = { ...record };
+        changed = true;
+      }
       out.children = children;
-      changed = true;
     }
   }
   return changed ? (out as unknown as TableCellData) : cell;
@@ -1061,17 +1042,8 @@ const cleanTableColorDefaults = (
     const cleanFace = (face: import("@/types").BorderFace): import("@/types").BorderFace => {
       if (!face || typeof face !== "object") return face;
       const record = face as unknown as Record<string, unknown>;
-      const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
-      const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
-      const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
-      if (!changedTint && !changedOverprint) return face;
-      const out = { ...record };
-      if (changedTint) {
-        if (nextTint === undefined) delete out.tint;
-        else out.tint = nextTint;
-      }
-      if (changedOverprint) delete out.overprint;
-      return out as unknown as import("@/types").BorderFace;
+      const next = cleanTintAndOverprintFields(record, ["tint"], ["overprint"]);
+      return next === record ? face : (next as unknown as import("@/types").BorderFace);
     };
     let hChanged = false;
     const h = Array.isArray(table.borders.h)
@@ -1150,41 +1122,27 @@ const cleanFrameColorDefaults = (
     return frame;
   }
   visited.add(frame);
-  const out: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>) };
-  let changed = false;
-  for (const field of ["backgroundTint", "borderTint"] as const) {
-    if (!(field in out)) continue;
-    const value = out[field];
-    const normalized = normalizeOptionalTint(value);
-    if (normalized === undefined) {
-      delete out[field];
-      changed = true;
-    } else if (!Object.is(normalized, value)) {
-      out[field] = normalized;
-      changed = true;
-    }
-  }
-  for (const field of ["backgroundOverprint", "borderOverprint"] as const) {
-    if (field in out && typeof out[field] !== "boolean") {
-      delete out[field];
+  const record = frame as unknown as Record<string, unknown>;
+  const cleaned = cleanTintAndOverprintFields(
+    record,
+    ["backgroundTint", "borderTint"],
+    ["backgroundOverprint", "borderOverprint"],
+  );
+  let changed = cleaned !== record;
+  let out = cleaned;
+  const ensureWritable = (): Record<string, unknown> => {
+    if (out === record) {
+      out = { ...record };
       changed = true;
     }
-  }
+    return out;
+  };
   if (frame.lineStyle && typeof frame.lineStyle === "object") {
     const ls = frame.lineStyle as unknown as Record<string, unknown>;
-    const nextTint = "strokeTint" in ls ? normalizeOptionalTint(ls.strokeTint) : undefined;
-    const changedTint = "strokeTint" in ls && !Object.is(nextTint, ls.strokeTint);
-    const changedOverprint = "strokeOverprint" in ls && typeof ls.strokeOverprint !== "boolean";
-    if (changedTint || changedOverprint) {
-      const nextLs = { ...ls };
-      if (changedTint) {
-        if (nextTint === undefined) delete nextLs.strokeTint;
-        else nextLs.strokeTint = nextTint;
-      }
-      if (changedOverprint) delete nextLs.strokeOverprint;
-      changed = true;
-      if (Object.keys(nextLs).length === 0) delete out.lineStyle;
-      else out.lineStyle = nextLs;
+    const nextLs = cleanTintAndOverprintFields(ls, ["strokeTint"], ["strokeOverprint"]);
+    if (nextLs !== ls) {
+      if (Object.keys(nextLs).length === 0) delete ensureWritable().lineStyle;
+      else ensureWritable().lineStyle = nextLs;
     }
   }
   const children = frame.children;
@@ -1195,33 +1153,28 @@ const cleanFrameColorDefaults = (
         (child) => cleanFrameColorDefaults(child, visited, depth + 1),
       );
       if (childrenChanged) {
-        out.children = nextChildren;
-        changed = true;
+        ensureWritable().children = nextChildren;
       }
     } else if (children.type === "text-frame") {
-      const cleaned = cleanTextFrameColorDefaults(children);
-      if (cleaned !== children) {
-        out.children = cleaned;
-        changed = true;
+      const cleanedTextFrame = cleanTextFrameColorDefaults(children);
+      if (cleanedTextFrame !== children) {
+        ensureWritable().children = cleanedTextFrame;
       }
     } else if (children.type === "text") {
       const legacy = children as TextData;
-      const cleaned = cleanStyleColorDefaults(legacy.textStyle);
-      if (cleaned !== legacy.textStyle) {
-        out.children = { ...legacy, ...(cleaned !== undefined ? { textStyle: cleaned } : {}) };
-        changed = true;
+      const cleanedLegacy = cleanStyleColorDefaults(legacy.textStyle);
+      if (cleanedLegacy !== legacy.textStyle) {
+        ensureWritable().children = { ...legacy, ...(cleanedLegacy !== undefined ? { textStyle: cleanedLegacy } : {}) };
       }
     } else if (children.type === "image") {
-      const cleaned = cleanImageColorDefaults(children);
-      if (cleaned !== children) {
-        out.children = cleaned;
-        changed = true;
+      const cleanedImage = cleanImageColorDefaults(children);
+      if (cleanedImage !== children) {
+        ensureWritable().children = cleanedImage;
       }
     } else if (children.type === "table") {
-      const cleaned = cleanTableColorDefaults(children, visited, depth + 1);
-      if (cleaned !== children) {
-        out.children = cleaned;
-        changed = true;
+      const cleanedTable = cleanTableColorDefaults(children, visited, depth + 1);
+      if (cleanedTable !== children) {
+        ensureWritable().children = cleanedTable;
       }
     }
   }
@@ -1275,26 +1228,20 @@ export const cleanNoteOptionsColorDefaults = <T extends object | undefined>(opti
   if (!options || typeof options !== "object") return options;
   const record = options as Record<string, unknown>;
   let changed = false;
-  const out: Record<string, unknown> = { ...record };
+  let out: Record<string, unknown> | null = null;
   for (const key of ["rule", "ruleAbove", "continuationRuleAbove"] as const) {
-    const rule = out[key];
+    const rule = record[key];
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
-    const inheritsRuleColor = typeof r.color !== "string" || r.color.trim() === "";
-    const nextTint = "tint" in r
-      ? (inheritsRuleColor && typeof r.tint === "number" && Number.isFinite(r.tint)
-          ? clampTintPercent(r.tint)
-          : normalizeOptionalTint(r.tint))
-      : undefined;
-    const changedTint = "tint" in r && !Object.is(nextTint, r.tint);
-    const changedOverprint = "overprint" in r && typeof r.overprint !== "boolean";
-    if (!changedTint && !changedOverprint) continue;
-    const nextRule = { ...r };
-    if (changedTint) {
-      if (nextTint === undefined) delete nextRule.tint;
-      else nextRule.tint = nextTint;
-    }
-    if (changedOverprint) delete nextRule.overprint;
+    const nextRule = cleanTintAndOverprintFields(r, ["tint"], ["overprint"], {
+      clampInheritedTint: (_field, value, rec) => {
+        const color = safeReadProp(rec, "color");
+        const inheritsRuleColor = typeof color !== "string" || color.trim() === "";
+        return inheritsRuleColor && typeof value === "number" && Number.isFinite(value);
+      },
+    });
+    if (nextRule === r) continue;
+    if (!out) out = { ...record };
     out[key] = nextRule;
     changed = true;
   }
@@ -1495,13 +1442,6 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
  * @returns 유효 배열 또는 undefined
  * @throws 없음
  */
-const VALID_PROCESS_INK_NAMES: ReadonlySet<string> = new Set([
-  "Cyan",
-  "Magenta",
-  "Yellow",
-  "Black",
-]);
-
 const MIXED_INK_RAMP_EPSILON = 1e-9;
 const MAX_MIXED_INK_GROUP_COMBINATIONS = 4096;
 
@@ -1509,21 +1449,30 @@ const normalizeMixedInkGroups = (
   raw: unknown,
   colors: CMYKColorSet = {},
 ): MixedInkGroupDef[] | undefined => {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!safeIsArray(raw) || raw.length === 0) return undefined;
   const result: MixedInkGroupDef[] = [];
   const seenIds = new Set<string>();
-  for (const entry of raw) {
+  const len = raw.length;
+  for (let i = 0; i < len; i += 1) {
+    if (!(i in raw)) continue;
+    let entry: unknown;
+    try {
+      entry = raw[i];
+    } catch {
+      continue;
+    }
     const identity = normalizeMixedInkGroupIdentity(entry);
     if (identity === undefined) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
+    const rawInks = safeReadProp(candidate, "inks");
     if (
       seenIds.has(identity.id) ||
-      !Array.isArray(candidate.inks) ||
-      candidate.inks.length > MAX_DEVICEN_CHANNELS
+      !safeIsArray(rawInks) ||
+      rawInks.length > MAX_DEVICEN_CHANNELS
     ) {
       continue;
     }
-    const inks = sanitizeMixedInkGroupInks(candidate.inks, colors);
+    const inks = sanitizeMixedInkGroupInks(rawInks, colors);
     if (inks === undefined) continue;
     seenIds.add(identity.id);
     result.push({
@@ -1542,43 +1491,53 @@ export const sanitizeMixedInkGroupInks = (
   rawInks: unknown,
   colors: CMYKColorSet | undefined,
 ): MixedInkGroupDef["inks"] | undefined => {
-  if (!Array.isArray(rawInks) || rawInks.length > MAX_DEVICEN_CHANNELS) return undefined;
+  if (!safeIsArray(rawInks) || rawInks.length > MAX_DEVICEN_CHANNELS) return undefined;
   const seenInkKeys = new Set<string>();
   const seenResolvedSpotNames = new Set<string>();
-  const inks = rawInks.filter(
-    (ink): ink is MixedInkGroupDef["inks"][number] => {
-      if (
-        !isPlainObjectRecord(ink) ||
-        !isValidIdentifierString(ink.name) ||
-        (ink.type !== "process" && ink.type !== "spot") ||
-        (ink.type === "process" && !VALID_PROCESS_INK_NAMES.has(ink.name)) ||
-        (ink.type === "spot" && SYSTEM_SWATCH_NAMES.has(ink.name)) ||
-        typeof ink.initialPct !== "number" ||
-        !Number.isFinite(ink.initialPct) || ink.initialPct < 0 || ink.initialPct > 100 ||
-        typeof ink.repeat !== "number" ||
-        !Number.isInteger(ink.repeat) || ink.repeat < 0 || ink.repeat > 100 ||
-        typeof ink.incrementPct !== "number" ||
-        !Number.isFinite(ink.incrementPct) || ink.incrementPct < 0 || ink.incrementPct > 100 ||
-        ink.initialPct + ink.repeat * ink.incrementPct > 100 + MIXED_INK_RAMP_EPSILON
-      ) {
-        return false;
-      }
-      if (seenInkKeys.has(ink.name)) return false;
-      if (ink.type === "spot") {
-        if (!isValidMixedInkSpotComponent(colors, ink.name)) return false;
-        const target = colors![ink.name];
-        const rawSpotName =
-          target && typeof target === "object" && "kind" in target && target.kind === "base" && typeof target.spotName === "string"
-            ? target.spotName
-            : ink.name;
-        const resolvedName = normalizeSpotPlateKey(rawSpotName);
-        if (seenResolvedSpotNames.has(resolvedName)) return false;
-        seenResolvedSpotNames.add(resolvedName);
-      }
-      seenInkKeys.add(ink.name);
-      return true;
-    },
-  );
+  const inks: MixedInkGroupDef["inks"] = [];
+  const len = rawInks.length;
+  for (let i = 0; i < len; i += 1) {
+    if (!(i in rawInks)) continue;
+    let ink: unknown;
+    try {
+      ink = rawInks[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainObjectRecord(ink)) continue;
+    const name = safeReadProp(ink, "name");
+    const type = safeReadProp(ink, "type");
+    const initialPct = safeReadProp(ink, "initialPct");
+    const repeat = safeReadProp(ink, "repeat");
+    const incrementPct = safeReadProp(ink, "incrementPct");
+    if (!isValidIdentifierString(name)) continue;
+    if (type !== "process" && type !== "spot") continue;
+    if (type === "process" && !PDF_PROCESS_COLORANT_NAMES.has(name)) continue;
+    if (type === "spot" && SYSTEM_SWATCH_NAMES.has(name)) continue;
+    if (
+      typeof initialPct !== "number" ||
+      !Number.isFinite(initialPct) || initialPct < 0 || initialPct > 100 ||
+      typeof repeat !== "number" ||
+      !Number.isInteger(repeat) || repeat < 0 || repeat > 100 ||
+      typeof incrementPct !== "number" ||
+      !Number.isFinite(incrementPct) || incrementPct < 0 || incrementPct > 100 ||
+      initialPct + repeat * incrementPct > 100 + MIXED_INK_RAMP_EPSILON
+    ) {
+      continue;
+    }
+    if (seenInkKeys.has(name)) continue;
+    if (type === "spot") {
+      if (!isValidMixedInkSpotComponent(colors, name)) continue;
+      const resolvedName = resolveMixedSpotPlateKey(colors, name);
+      if (seenResolvedSpotNames.has(resolvedName)) continue;
+      seenResolvedSpotNames.add(resolvedName);
+    }
+    seenInkKeys.add(name);
+    const cloned = safeShallowClonePlainRecord(ink, "skip");
+    if (cloned !== undefined) {
+      inks.push(cloned as MixedInkGroupDef["inks"][number]);
+    }
+  }
   if (inks.length === 0) return undefined;
   if (!inks.some((ink) => ink.type === "spot")) return undefined;
   let totalCombinations = 1;
@@ -1589,7 +1548,7 @@ export const sanitizeMixedInkGroupInks = (
     }
     totalCombinations *= factor;
   }
-  return inks.map((ink) => ({ ...ink }));
+  return inks;
 };
 
 /**
@@ -1666,19 +1625,8 @@ const normalizeInkManager = (
       : undefined;
     const colorEntriesByPlate = indexColorsByEffectivePlate(
       colors,
-      (colorKey, colorEntry) => {
-        const normalized = tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry);
-        if (
-          normalized === undefined ||
-          normalized.kind !== "base" ||
-          normalized.colorType !== "spot" ||
-          normalized.systemRole !== undefined
-        ) {
-          return { isCustomSpot: false };
-        }
-        const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, colorKey);
-        return { isCustomSpot: true, effectiveSpotName };
-      },
+      (colorKey, colorEntry) =>
+        resolveCustomSpotEntry(colorKey, tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry)),
     );
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     const seenInkPlates = new Set<string>();
@@ -1775,7 +1723,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     rawSlotMode = slotMode;
     rawWithoutSlotMode = rest;
   } catch {
-    const cloned = clonePlainFallback(raw);
+    const cloned = safeDeepClonePlainValue(raw, "skip");
     const safeRaw: Record<string, unknown> =
       cloned !== null && typeof cloned === "object" && !Array.isArray(cloned)
         ? (cloned as Record<string, unknown>)
@@ -1785,7 +1733,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     rawWithoutSlotMode = safeRaw as Omit<DocumentData, "slotMode">;
   }
   const slotModeField = rawSlotMode === 'positional' ? ({ slotMode: 'positional' } as const) : {};
-  const safePages = safeReadOwnProp(rawWithoutSlotMode, "pages") as DocumentData["pages"] | undefined;
+  const safePages = safeReadProp(rawWithoutSlotMode, "pages") as DocumentData["pages"] | undefined;
   const base: Required<Pick<DocumentData, "pages">> & DocumentData = safePages !== undefined
     ? { ...rawWithoutSlotMode, ...slotModeField, pages: safePages, pageStart: rawWithoutSlotMode.pageStart ?? 'right', spreadPages: rawWithoutSlotMode.spreadPages ?? 1 } as Required<Pick<DocumentData, "pages">> & DocumentData
     : (() => {
@@ -1850,21 +1798,15 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
     if (isPlainObjectRecord(rawWithoutSlotMode.inkManager) && isPlainObjectRecord(rawWithoutSlotMode.inkManager.inks)) {
       const inkRemapMap = new Map<string, string>(dedupedSpotRemap);
       for (const [oldKey, newKey] of dedupedSpotRemap) {
-        const oldRaw = rawColorsRecord !== undefined ? safeReadOwnProp(rawColorsRecord, oldKey) : undefined;
+        const oldRaw = rawColorsRecord !== undefined ? safeReadProp(rawColorsRecord, oldKey) : undefined;
         const oldNorm = oldRaw !== undefined ? tryNormalizeSwatchEntry(oldRaw as ColorSwatchEntry) : undefined;
-        if (!oldNorm || oldNorm.kind !== "base" || oldNorm.colorType !== "spot" || oldNorm.systemRole !== undefined) {
-          continue;
-        }
-        const oldEffective = resolveEffectiveSpotName(oldNorm.spotName, oldKey);
-        if (oldEffective === undefined || oldEffective === "") continue;
-        const newRaw = rawColorsRecord !== undefined ? safeReadOwnProp(rawColorsRecord, newKey) : undefined;
+        const oldResolved = resolveCustomSpotEntry(oldKey, oldNorm);
+        if (!oldResolved.isCustomSpot) continue;
+        const oldEffective = oldResolved.effectiveSpotName;
+        const newRaw = rawColorsRecord !== undefined ? safeReadProp(rawColorsRecord, newKey) : undefined;
         const newNorm = newRaw !== undefined ? tryNormalizeSwatchEntry(newRaw as ColorSwatchEntry) : undefined;
-        const newEffective =
-          newNorm && newNorm.kind === "base" && newNorm.colorType === "spot" && newNorm.systemRole === undefined
-            ? resolveEffectiveSpotName(newNorm.spotName, newKey)
-            : undefined;
-        const mappedTarget =
-          newEffective !== undefined && newEffective !== "" ? newEffective : newKey;
+        const newResolved = resolveCustomSpotEntry(newKey, newNorm);
+        const mappedTarget = newResolved.isCustomSpot ? newResolved.effectiveSpotName : newKey;
         if (oldEffective !== oldKey || mappedTarget !== newKey) {
           inkRemapMap.set(oldEffective, mappedTarget);
         }
@@ -1914,7 +1856,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>)
           .filter((topic) => topic !== null && typeof topic === "object")
           .map((topic) => {
-            const topicLevels = safeReadOwnProp(topic, "levels");
+            const topicLevels = safeReadProp(topic, "levels");
             const rawLevels = Array.isArray(topicLevels) ? topicLevels : [];
             const cleanLevels = rawLevels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
             const firstFallback = typeof rawLevels[0] === "string" ? rawLevels[0] : "";
@@ -1922,11 +1864,11 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             const next: Record<string, unknown> = {};
             for (const k of safeObjectKeys(topic)) {
               if (k === "levels" || k === "sortBy" || isPrototypePollutionKey(k)) continue;
-              const v = safeReadOwnProp(topic, k);
+              const v = safeReadProp(topic, k);
               if (v !== undefined) next[k] = v;
             }
             next.levels = levels;
-            const topicSortBy = safeReadOwnProp(topic, "sortBy");
+            const topicSortBy = safeReadProp(topic, "sortBy");
             if (Array.isArray(topicSortBy)) {
               const cleanSort = mapDense(topicSortBy, (s) => (typeof s === "string" && s.length > 0 ? s : undefined));
               while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
@@ -2054,12 +1996,12 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       const validStories = base.tableStories
         .map((s): NonNullable<DocumentData["tableStories"]>[number] | undefined => {
           if (s === null || typeof s !== "object" || Array.isArray(s)) return undefined;
-          const rawFrameIds = safeReadOwnProp(s, "frameIds");
+          const rawFrameIds = safeReadProp(s, "frameIds");
           if (!Array.isArray(rawFrameIds)) return undefined;
           const out: Record<string, unknown> = {};
           for (const k of safeObjectKeys(s)) {
             if (k === "frameIds" || isPrototypePollutionKey(k)) continue;
-            const v = safeReadOwnProp(s, k);
+            const v = safeReadProp(s, k);
             if (v !== undefined) out[k] = v;
           }
           out.frameIds = rawFrameIds.filter((id): id is string => typeof id === "string" && id.length > 0);

@@ -14,13 +14,12 @@ import {
   buildTableFootnoteGlyphAreas,
   type TableFootnoteAreaData,
 } from "./footnote-layout";
-import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
+import { buildFootnotePrintParts } from "./paragraph-print";
 import {
   DEFAULT_COLOR_CMYK,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
-  resolveOptionalPrintCmyk,
-  resolveOptionalPrintColorSpec,
+  resolveOptionalPrintPaint,
   safeDeepClonePlainValue,
 } from "./color-resolver";
 import { normalizeOptionalTint } from "./tint";
@@ -34,7 +33,7 @@ import type { ImageEngine } from "./image-engine";
 import type { AbsRect, ColorRegistryEngine } from "./types";
 import { createDirtyError, createNoParentError } from "./types";
 import type { AbsTransform } from "./affine-transform";
-import { applyTransform, effectiveRotationDeg, composeTransform, translationTransform } from "./affine-transform";
+import { applyTransform, composeTransform, translationTransform, isTranslationOnly, transformSegment, intersectRotatedClipRect, rotationFieldOf } from "./affine-transform";
 import { checkTextWrapMm } from "./overlap-engine";
 
 /** 부모 테이블 부재 시의 항등 변환 폴백 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다. */
@@ -1110,11 +1109,10 @@ export class TableEngine {
     // 승격된 absTransformS를 사용한다 (프레임-로컬 absTransform 적용 시 조상
     // 병진 이중 적용). 회전 없으면 기존 경로 (byte-identical).
     const tableTransform = this._parentFrame.absTransformS;
-    const rotated = !!tableTransform &&
-      (Math.abs(tableTransform.b) > 1e-9 || Math.abs(tableTransform.c) > 1e-9);
+    const rotated = !!tableTransform && !isTranslationOnly(tableTransform);
     const tPoint = (x: number, y: number): { x: number; y: number } =>
       rotated ? applyTransform(tableTransform, x, y) : { x, y };
-    const tableRotation = rotated ? effectiveRotationDeg(tableTransform) : undefined;
+    const tableRotation = rotated ? rotationFieldOf(tableTransform) : undefined;
 
     // 1. table 항목 + borderEdges
     const borderEdges: PrintPostBorderEdge[] = [];
@@ -1128,7 +1126,7 @@ export class TableEngine {
           typeof seg.color === "string" && seg.color.trim() !== "" ? seg.color : SYSTEM_SWATCH_BLACK;
         if (isSkippableShapePaintColorName(rawSegColor)) continue;
         const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
-        const edgeColorSpec = resolveOptionalPrintColorSpec(colorRegistry, rawSegColor, {
+        const edgePaint = resolveOptionalPrintPaint(colorRegistry, rawSegColor, {
           ...(seg.tint !== undefined ? { tint: seg.tint } : {}),
           ...(seg.overprint !== undefined ? { overprint: seg.overprint } : {}),
           isTextOrLine: true,
@@ -1140,8 +1138,8 @@ export class TableEngine {
           y: segOrigin.y,
           length: seg.length,
           width: seg.width,
-          color: resolveOptionalPrintCmyk(colorRegistry, rawSegColor) ?? { ...DEFAULT_COLOR_CMYK },
-          ...(edgeColorSpec !== undefined ? { colorSpec: edgeColorSpec } : {}),
+          color: edgePaint.cmyk ?? { ...DEFAULT_COLOR_CMYK },
+          ...(edgePaint.colorSpec !== undefined ? { colorSpec: edgePaint.colorSpec } : {}),
           style: seg.style,
           lineIndex: seg.lineIndex,
         });
@@ -1184,13 +1182,14 @@ export class TableEngine {
           rawDiagonalColor !== undefined &&
           !isSkippableShapePaintColorName(rawDiagonalColor)
         ) {
-          const diagColor = resolveOptionalPrintCmyk(colorRegistry, rawDiagonalColor) ?? { ...DEFAULT_COLOR_CMYK };
-          const diagColorSpec = resolveOptionalPrintColorSpec(colorRegistry, rawDiagonalColor, {
+          const diagPaint = resolveOptionalPrintPaint(colorRegistry, rawDiagonalColor, {
             ...(cellData.diagonalTint !== undefined ? { tint: cellData.diagonalTint } : {}),
             ...(cellData.diagonalOverprint !== undefined ? { overprint: cellData.diagonalOverprint } : {}),
             isTextOrLine: true,
             ...(inkManager !== undefined ? { inkManager } : {}),
           });
+          const diagColor = diagPaint.cmyk ?? { ...DEFAULT_COLOR_CMYK };
+          const diagColorSpec = diagPaint.colorSpec;
 
           // 대각선 끝점을 보더 안쪽 가장자리로 보정한다 (EDITING_TABLE.md 9.4 정렬 규칙).
           // 셀 경계(absLeft/absTop/absRight/absBottom)에서 보더 두께만큼 안쪽으로 당긴다.
@@ -1243,18 +1242,16 @@ export class TableEngine {
           const sy1 = cellAbsRect.absTop + topInset;
           const sx2 = cellAbsRect.absLeft + cellAbsRect.absWidth - rightInset;
           const sy2 = cellAbsRect.absTop + cellAbsRect.absHeight - bottomInset;
-          const topLeft = tPoint(sx1, sy1);
-          const topRight = tPoint(sx2, sy1);
-          const dxLocal = sx2 - sx1;
-          const dyLocal = sy2 - sy1;
+          const tlBr = transformSegment(sx1, sy1, sx2, sy2, tableTransform);
+          const trBl = transformSegment(sx2, sy1, sx1, sy2, tableTransform);
           for (const dir of cellData.diagonals) {
             if (dir === 'tl-br') {
               diagonals.push({
                 direction: 'tl-br',
-                x1: topLeft.x,
-                y1: topLeft.y,
-                x2: topLeft.x + dxLocal,
-                y2: topLeft.y + dyLocal,
+                x1: tlBr.x1,
+                y1: tlBr.y1,
+                x2: tlBr.x2,
+                y2: tlBr.y2,
                 width: diagWidth,
                 color: diagColor,
                 ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
@@ -1262,10 +1259,10 @@ export class TableEngine {
             } else {
               diagonals.push({
                 direction: 'tr-bl',
-                x1: topRight.x,
-                y1: topRight.y,
-                x2: topRight.x - dxLocal,
-                y2: topRight.y + dyLocal,
+                x1: trBl.x1,
+                y1: trBl.y1,
+                x2: trBl.x2,
+                y2: trBl.y2,
                 width: diagWidth,
                 color: diagColor,
                 ...(diagColorSpec !== undefined ? { colorSpec: diagColorSpec } : {}),
@@ -1276,16 +1273,15 @@ export class TableEngine {
 
         const cellOrigin = tPoint(cellAbsRect.absLeft, cellAbsRect.absTop);
         const rawCellBg = cellData?.backgroundColor;
-        const resolvedBg = resolveOptionalPrintCmyk(colorRegistry, rawCellBg);
-        const resolvedBgSpec = resolveOptionalPrintColorSpec(colorRegistry, rawCellBg, {
+        const cellBgPaint = resolveOptionalPrintPaint(colorRegistry, rawCellBg, {
           ...(cellData?.backgroundTint !== undefined ? { tint: cellData.backgroundTint } : {}),
           ...(cellData?.backgroundOverprint !== undefined ? { overprint: cellData.backgroundOverprint } : {}),
           isTextOrLine: false,
           ...(inkManager !== undefined ? { inkManager } : {}),
         });
         data.push({
-          ...(resolvedBg !== undefined && { backgroundColor: resolvedBg }),
-          ...(resolvedBgSpec !== undefined && { backgroundColorSpec: resolvedBgSpec }),
+          ...(cellBgPaint.cmyk !== undefined && { backgroundColor: cellBgPaint.cmyk }),
+          ...(cellBgPaint.colorSpec !== undefined && { backgroundColorSpec: cellBgPaint.colorSpec }),
           ...(cellData?.backgroundOpacity !== undefined && { backgroundOpacity: cellData.backgroundOpacity }),
           data: cellData ?? { type: 'td', children: [] },
           rect: {
@@ -1314,40 +1310,9 @@ export class TableEngine {
         width: parentAbsRect.absWidth,
         height: parentAbsRect.absHeight,
       };
-      const hasRotation = tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9;
-      const rad = hasRotation ? (tableRotation * Math.PI) / 180 : 0;
-      const cosA = hasRotation ? Math.cos(rad) : 1;
-      const sinA = hasRotation ? Math.sin(rad) : 0;
       for (const item of data) {
         if (item.clipRect) {
-          if (!hasRotation) {
-            const x1 = Math.max(item.clipRect.x, frameClipRect.x);
-            const y1 = Math.max(item.clipRect.y, frameClipRect.y);
-            const x2 = Math.min(item.clipRect.x + item.clipRect.width, frameClipRect.x + frameClipRect.width);
-            const y2 = Math.min(item.clipRect.y + item.clipRect.height, frameClipRect.y + frameClipRect.height);
-            item.clipRect = {
-              x: x1,
-              y: y1,
-              width: Math.max(0, x2 - x1),
-              height: Math.max(0, y2 - y1),
-            };
-          } else {
-            // 회전 좌표계에서는 tableRectOrigin 기준 로컬 좌표로 역변환하여 교차 후 다시 페이지 좌표로 복원한다.
-            const dx = item.clipRect.x - tableRectOrigin.x;
-            const dy = item.clipRect.y - tableRectOrigin.y;
-            const localX = dx * cosA + dy * sinA;
-            const localY = -dx * sinA + dy * cosA;
-            const ix1 = Math.max(localX, 0);
-            const iy1 = Math.max(localY, 0);
-            const ix2 = Math.min(localX + item.clipRect.width, parentAbsRect.absWidth);
-            const iy2 = Math.min(localY + item.clipRect.height, parentAbsRect.absHeight);
-            item.clipRect = {
-              x: tableRectOrigin.x + ix1 * cosA - iy1 * sinA,
-              y: tableRectOrigin.y + ix1 * sinA + iy1 * cosA,
-              width: Math.max(0, ix2 - ix1),
-              height: Math.max(0, iy2 - iy1),
-            };
-          }
+          item.clipRect = intersectRotatedClipRect(item.clipRect, frameClipRect, tableRotation);
         } else {
           item.clipRect = frameClipRect;
         }

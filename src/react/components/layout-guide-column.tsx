@@ -1,7 +1,7 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutGuideColumnElement } from '@/components';
 import type { GridRect } from '@/engine';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutGuideColumnProps = {
   rect?: GridRect;
@@ -25,20 +25,7 @@ export const LayoutGuideColumn = forwardRef<LayoutGuideColumnElement, LayoutGuid
       lineHeight,
     });
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-guide-column ref={innerRef} />

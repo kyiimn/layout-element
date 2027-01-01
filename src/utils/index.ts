@@ -18,6 +18,7 @@ export * from "./page-mount-manager";
 export * from "./progressive-layout";
 export * from "./release-thread-frames";
 export * from "./static-grid-containment";
+export * from "./text-paint-applier";
 export * from "./thread-relayout-coordinator";
 export * from "./thread-connector";
 export * from "./value-equal";

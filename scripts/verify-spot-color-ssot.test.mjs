@@ -107,6 +107,14 @@ const mustFail = [
   ["components/layout/probe-s4-call.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec.call(null, spec as never);'],
   ["components/layout/probe-s4-apply.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec.apply(null, [spec as never]);'],
   ["components/layout/probe-s4-reflect.ts", 'export const f = (spec: unknown) => Reflect.apply(isZeroInkPrintColorSpec, null, [spec as never]);'],
+  // S-2 (P75): Object.defineProperties / removeNamedItem / removeNamedItemNS / spread+trailing / ternary .call
+  ["components/layout/probe-object-define-properties.ts", 'export const f = (el: HTMLElement) => { Object.defineProperties(el.dataset, { overprint: { value: "true" } }); };'],
+  ["components/layout/probe-remove-named-item.ts", 'export const f = (el: Element) => { el.attributes.removeNamedItem("data-overprint"); };'],
+  ["components/layout/probe-remove-named-item-ns.ts", 'export const f = (el: Element) => { el.attributes.removeNamedItemNS(null, "data-overprint"); };'],
+  ["components/layout/probe-attr-spread-trailing.ts", 'export const f = (el: Element, args: string[]) => { el.setAttribute(...args, "true"); };'],
+  ["components/layout/probe-attr-ternary-call.ts", 'export const f = (el: Element, cond: boolean) => { (cond ? el.setAttribute : el.removeAttribute).call(el, "data-overprint", "true"); };'],
+  ["components/layout/probe-s3-ternary-call.ts", 'export const f = (a: string, b: boolean, cond: boolean) => (cond ? isVisibleColorOverprint : isTextFillOverprintActive).call(null, a, b);'],
+  ["components/layout/probe-s4-ternary-call.ts", 'export const f = (spec: unknown, cond: boolean) => (cond ? isZeroInkPrintColorSpec : isZeroInkPrintColorSpec).call(null, spec as never);'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -152,6 +160,11 @@ const mustPass = [
   // S-4 allowed: surface-paint-engine.ts 본체(스코프 밖) + 유사 이름 함수
   ["engine/spot-color/surface-paint-engine.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
   ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpecValue(spec as never);'],
+  // S-2 (P75) allowed: non-overprint defineProperties key
+  ["components/layout/probe-object-define-properties-ok.ts", 'export const f = (el: HTMLElement) => { Object.defineProperties(el.dataset, { overprintCount: { value: "0" } }); };'],
+  // scopeStack (P75) allowed: 파라미터/로컬 섀도잉은 외부 상수·별칭으로 오해하지 않는다
+  ["edit/probe-shadow-alias.ts", 'import { isZeroInkPrintColorSpec as isZero } from "@/engine"; export const f = (isZero: (s: unknown) => boolean) => isZero(1 as never);'],
+  ["engine/norm-shadow-const.ts", 'const mode = "NFC"; export const f = (s: string, mode: string) => s.normalize(mode);'],
 ];
 
 for (const [relPath, code] of mustPass) {

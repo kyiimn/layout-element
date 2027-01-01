@@ -9,8 +9,6 @@ import {
 } from "@/types";
 import {
   isPositiveFiniteNumber,
-  isSkippableShapePaintColorName,
-  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import {
   GridResolution,
@@ -29,9 +27,8 @@ import {
   createSvgLine,
   strokeDasharrayForBorderStyle,
   resolveTextFramePpm,
-  resolveShapePaintCssColor,
   computePositivePxFromMm,
-  resolveDomSurfacePaint,
+  resolveDomRuleStrokePaint,
   syncDomOverprintAttr,
 } from "@/utils";
 import {
@@ -623,26 +620,20 @@ export class LayoutTableElement extends HTMLElement {
 
     const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      const rawSegColor = typeof seg.color === "string" ? seg.color : "";
-      const trimmedSegColor = rawSegColor.trim();
-      if (trimmedSegColor !== "" && isSkippableShapePaintColorName(rawSegColor)) continue;
-      const widthPx = computePositivePxFromMm(seg.width, ppm);
-      if (widthPx === undefined) continue;
-      // 빈 문자열만 암묵 [Black] 기본값, 커스텀 스와치는 미트림 원본을 유지(WU-P58-04 exact-match)
-      const effectiveSegColor = resolveImplicitBlackColorName(rawSegColor);
-      const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);
-      if (!cssColor || cssColor === "transparent") continue;
-      const segPaint = resolveDomSurfacePaint(this, {
-        kind: "shape-stroke",
-        colorName: effectiveSegColor,
+      const rule = resolveDomRuleStrokePaint(this, {
+        colorName: typeof seg.color === "string" ? seg.color : "",
         tint: seg.tint,
         overprint: seg.overprint,
-        strokeWidthMm: seg.width,
+        style: seg.style,
+        widthMm: seg.width,
         ppm,
         geometryVisible: isPositiveFiniteNumber(seg.length),
-        preResolvedCssColor: cssColor,
       });
-      const segOverprintActive = segPaint.overprintActive;
+      if (rule.skip) continue;
+      const cssColor = rule.cssColor;
+      const segOverprintActive = rule.overprintActive;
+      const widthPx = computePositivePxFromMm(seg.width, ppm);
+      if (widthPx === undefined) continue;
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
       const dasharray = strokeDasharrayForBorderStyle(seg.style, widthPx);

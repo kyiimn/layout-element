@@ -8,6 +8,8 @@
  * @file src/utils/thread-connector.ts
  */
 
+import { Z_INDEX_THREAD_CONNECTOR } from "@/constants";
+
 /** 2D 점 (페이지 로컬 px). */
 export type ConnectorPoint = {
   x: number;
@@ -127,4 +129,115 @@ export const resolveThreadConnectorChain = <TFrame extends Element>(
   }
 
   return null;
+};
+
+/** 스레드 연결선 SVG 네임스페이스. */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * 스레드 연결선 오버레이 SVG를 확보한다.
+ *
+ * 페이지 레이어(`pageLayer: true`)는 `width`/`height` 속성을 설정하고,
+ * 문서 레이어(`false`)는 style `width/height: 100%`만 사용한다. 두 레이어는
+ * class·aria·z-index·pointer-events가 동일하다.
+ *
+ * @param existing - 기존 오버레이 SVG (연결 상태면 재사용)
+ * @param shadowRoot - 오버레이를 부착할 섀도 루트
+ * @param pageLayer - 페이지 레이어 여부 (width/height 속성 설정)
+ * @returns 오버레이 SVG
+ * @throws 없음
+ */
+export const ensureThreadConnectorLayer = (
+  existing: SVGSVGElement | null,
+  shadowRoot: ShadowRoot,
+  pageLayer: boolean,
+): SVGSVGElement => {
+  if (existing !== null && existing.isConnected) {
+    return existing;
+  }
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.classList.add('thread-connector-layer');
+  svg.setAttribute('aria-hidden', 'true');
+  if (pageLayer) {
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+  }
+  svg.style.cssText = [
+    'position: absolute',
+    'left: 0',
+    'top: 0',
+    'width: 100%',
+    'height: 100%',
+    'overflow: visible',
+    'pointer-events: none',
+    `z-index: ${Z_INDEX_THREAD_CONNECTOR}`,
+    'display: block',
+  ].join(';');
+  shadowRoot.appendChild(svg);
+  return svg;
+};
+
+/**
+ * 문단 id의 소유 프레임 요소를 찾는다 (마운트된 경우만).
+ *
+ * @param ownerDocument - 조회 문서
+ * @param textFrameId - 단락 id
+ * @returns 컨테이너 프레임 요소. parked/미발견이면 null
+ * @throws 없음
+ */
+export const findThreadFrameElement = (
+  ownerDocument: Document,
+  textFrameId: string,
+): Element | null => {
+  const para = ownerDocument.getElementById(textFrameId);
+  const parent = para?.parentElement ?? null;
+  return parent !== null && parent.localName === 'x-layout-frame' ? parent : null;
+};
+
+/**
+ * 요소가 속한 페이지 요소를 찾는다 (조상 순회).
+ *
+ * @param el - 대상 요소
+ * @returns 페이지 요소. 없으면 null
+ * @throws 없음
+ */
+export const findThreadPageOf = (el: Element): Element | null => {
+  let node: Element | null = el;
+  while (node) {
+    if (node.localName === 'x-layout-page') return node;
+    node = node.parentElement;
+  }
+  return null;
+};
+
+/**
+ * 연결선 세그먼트(선 + 도착 화살표)를 오버레이에 그린다.
+ *
+ * @param layer - 오버레이 SVG
+ * @param from - 시작점 (로컬 px)
+ * @param to - 도착점 (로컬 px)
+ * @returns 없음
+ * @throws 없음
+ */
+export const drawThreadConnectorSegment = (
+  layer: SVGSVGElement,
+  from: ConnectorPoint,
+  to: ConnectorPoint,
+): void => {
+  const line = document.createElementNS(SVG_NS, 'line');
+  line.setAttribute('x1', from.x.toFixed(2));
+  line.setAttribute('y1', from.y.toFixed(2));
+  line.setAttribute('x2', to.x.toFixed(2));
+  line.setAttribute('y2', to.y.toFixed(2));
+  line.setAttribute('stroke', '#4a90d9');
+  line.setAttribute('stroke-width', '1.5');
+  line.setAttribute('data-thread-connector', '');
+  layer.appendChild(line);
+
+  const polygon = document.createElementNS(SVG_NS, 'polygon');
+  const points = arrowPoints(from, to).map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
+  polygon.setAttribute('points', points);
+  polygon.setAttribute('fill', '#4a90d9');
+  polygon.setAttribute('data-thread-connector', '');
+  layer.appendChild(polygon);
 };

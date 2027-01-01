@@ -1,7 +1,7 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutTableRowElement } from '@/components';
 import type { TableRowData } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutTableRowProps = {
   data: TableRowData;
@@ -21,20 +21,7 @@ export const LayoutTableRow = forwardRef<LayoutTableRowElement, LayoutTableRowPr
       height,
     });
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-tr ref={innerRef as unknown as React.Ref<LayoutTableRowElement>}>

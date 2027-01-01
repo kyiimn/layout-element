@@ -968,14 +968,14 @@ describe("Patch 74 public contract matrix (P74-M-A ~ P74-M-K)", () => {
       expect(ssotRun.stdout).toContain("0 violations");
       const ssotTestRun = await runNodeScript(ssotTest);
       expect(ssotTestRun.status).toBe(0);
-      expect(ssotTestRun.stdout).toContain("PASS (61 blocked, 24 allowed)");
+      expect(ssotTestRun.stdout).toContain("PASS (68 blocked, 27 allowed)");
 
       const domFreeRun = await runNodeScript(domFree);
       expect(domFreeRun.status).toBe(0);
       expect(domFreeRun.stdout).toContain("0 violations");
       const domFreeTestRun = await runNodeScript(domFreeTest);
       expect(domFreeTestRun.status).toBe(0);
-      expect(domFreeTestRun.stdout).toContain("PASS (219 blocked, 59 allowed)");
+      expect(domFreeTestRun.stdout).toContain("PASS (221 blocked, 60 allowed)");
     }, 300_000);
   });
 });

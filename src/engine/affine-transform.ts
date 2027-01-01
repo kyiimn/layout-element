@@ -746,3 +746,183 @@ export function clipConvexPolygonToRect(
   );
   return res;
 }
+
+/** print 회전 각도 0 판정 허용 오차 (deg) — `rotationFieldOf` omit-when-zero 게이트. */
+const ROTATION_EPSILON_DEG = 1e-9;
+
+/** print 스냅샷 직사각형 (mm). `transformPrintRect`의 반환 타입. */
+export type PrintRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+/**
+ * 로컬 rect 원점에 소유 프레임의 S→P 아핀을 적용한 print rect를 만든다.
+ *
+ * `printRectOf`/`printCharRectOf`(paragraph-print)의 중복 구현을 통합한 SSOT다.
+ * 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 원점만 `T·(x,y)`로 전환하고
+ * 크기(`width`/`height`)는 로컬 유지한다. **병진 전용**(`isTranslationOnly`)은
+ * 변환을 생략해 기존 원점을 그대로 반환한다 (byte-identical — 회전 없음 경로).
+ *
+ * ⚠️ 180°(선형부 `−I`)는 병진 전용이 아니므로 원점에 반전이 적용된다.
+ *
+ * @param x - 로컬 원점 X (mm)
+ * @param y - 로컬 원점 Y (mm)
+ * @param width - 로컬 너비 (mm)
+ * @param height - 로컬 높이 (mm)
+ * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
+ * @returns print rect (원점만 변환, 크기 유지)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 회전 30° 프레임의 로컬 원점 (10, 20)은 최종 공전 위치로 전환된다:
+ * transformPrintRect(10, 20, 50, 30, frame.absTransform);
+ * // 병진 전용/undefined는 원점 그대로:
+ * transformPrintRect(10, 20, 50, 30, undefined); // → { x: 10, y: 20, width: 50, height: 30 }
+ * ```
+ */
+export function transformPrintRect(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  transform: AbsTransform | undefined,
+): PrintRect {
+  if (!transform || isTranslationOnly(transform)) {
+    return { x, y, width, height };
+  }
+  const p = applyTransform(transform, x, y);
+  return { x: p.x, y: p.y, width, height };
+}
+
+/**
+ * 유효 회전 각도가 0(ε 이내)이면 `undefined`를 반환한다 (omit-when-zero 규약 —
+ * print 스냅샷 byte-identity의 뼈대, docs/ENGINE.md § 13.6).
+ *
+ * 180°(선형부 `−I`)는 회전이므로 생략하지 않고 `180`을 반환한다
+ * (`effectiveRotationDeg`는 `[-180, 180)` 정규화로 `−180`을 반환하므로
+ * P75 계약 "180° must return 180"에 맞게 `+180`으로 정규화한다).
+ *
+ * @param transform - 소유 프레임 아핀 (undefined 허용)
+ * @returns 유효 각도 (도, 180°는 +180) 또는 undefined (회전 없음)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * rotationFieldOf(undefined);                                  // → undefined (필드 생략)
+ * rotationFieldOf(rotationAboutCenterTransform(90, 0, 0));    // → 90
+ * rotationFieldOf(rotationAboutCenterTransform(180, 50, 50)); // → 180
+ * ```
+ */
+export function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
+  if (!transform || isTranslationOnly(transform)) return undefined;
+  const deg = effectiveRotationDeg(transform);
+  if (Math.abs(deg) < ROTATION_EPSILON_DEG) return undefined;
+  if (Math.abs(Math.abs(deg) - 180) <= ROTATION_EPSILON_DEG) return 180;
+  return deg;
+}
+
+/** print 스냅샷 선분 (mm). `transformSegment`의 반환 타입. */
+export type PrintSegment = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+};
+
+/**
+ * 두 끝점을 모두 소유 프레임의 S→P 아핀으로 변환한 선분을 만든다.
+ *
+ * 표 셀 대각선(`tl-br`/`tr-bl`)처럼 **시작점과 끝점을 모두 회전**해야 하는
+ * 선분의 단일 소스다. 병진 전용(`isTranslationOnly`)은 변환을 생략해
+ * 비회전 좌표를 그대로 반환한다 (byte-identical).
+ *
+ * @param x1 - 시작점 X (mm)
+ * @param y1 - 시작점 Y (mm)
+ * @param x2 - 끝점 X (mm)
+ * @param y2 - 끝점 Y (mm)
+ * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
+ * @returns 양 끝점이 모두 변환된 선분
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 회전된 표 셀의 tl-br 대각선: (sx1,sy1) → (sx2,sy2)
+ * transformSegment(sx1, sy1, sx2, sy2, tableTransform);
+ * ```
+ */
+export function transformSegment(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  transform: AbsTransform | undefined,
+): PrintSegment {
+  if (!transform || isTranslationOnly(transform)) {
+    return { x1, y1, x2, y2 };
+  }
+  const p1 = applyTransform(transform, x1, y1);
+  const p2 = applyTransform(transform, x2, y2);
+  return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+}
+
+/**
+ * 소유 프레임 클립 rect와 아이템 clipRect를 교차시킨다 (오버셋 클리핑).
+ *
+ * `table-engine.ts` 오버셋 클리핑 로직을 분리한 SSOT다. 회전이 없으면 AABB 교차,
+ * 회전이 있으면 아이템 clipRect를 프레임 로컬 좌표로 역변환해 교차한 뒤 다시
+ * 페이지 좌표로 복원한다 (기존 수식 1:1 보존).
+ *
+ * @param itemClipRect - 아이템 클립 rect (페이지 공간 원점 + 크기)
+ * @param frameClipRect - 프레임 클립 rect (페이지 공간 원점 + 로컬 크기)
+ * @param rotation - 프레임 유효 회전 각도 (도, undefined = 회전 없음)
+ * @returns 교차된 clip rect
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * intersectRotatedClipRect({ x: 0, y: 0, width: 10, height: 10 }, { x: 5, y: 5, width: 100, height: 100 }, undefined);
+ * ```
+ */
+export function intersectRotatedClipRect(
+  itemClipRect: PrintRect,
+  frameClipRect: PrintRect,
+  rotation: number | undefined,
+): PrintRect {
+  const hasRotation = rotation !== undefined && Math.abs(rotation) >= 1e-9;
+  if (!hasRotation) {
+    const x1 = Math.max(itemClipRect.x, frameClipRect.x);
+    const y1 = Math.max(itemClipRect.y, frameClipRect.y);
+    const x2 = Math.min(
+      itemClipRect.x + itemClipRect.width,
+      frameClipRect.x + frameClipRect.width,
+    );
+    const y2 = Math.min(
+      itemClipRect.y + itemClipRect.height,
+      frameClipRect.y + frameClipRect.height,
+    );
+    return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
+  }
+  const rad = (rotation * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  // 회전 좌표계에서는 frameClipRect 원점 기준 로컬 좌표로 역변환하여 교차 후
+  // 다시 페이지 좌표로 복원한다.
+  const dx = itemClipRect.x - frameClipRect.x;
+  const dy = itemClipRect.y - frameClipRect.y;
+  const localX = dx * cosA + dy * sinA;
+  const localY = -dx * sinA + dy * cosA;
+  const ix1 = Math.max(localX, 0);
+  const iy1 = Math.max(localY, 0);
+  const ix2 = Math.min(localX + itemClipRect.width, frameClipRect.width);
+  const iy2 = Math.min(localY + itemClipRect.height, frameClipRect.height);
+  return {
+    x: frameClipRect.x + ix1 * cosA - iy1 * sinA,
+    y: frameClipRect.y + ix1 * sinA + iy1 * cosA,
+    width: Math.max(0, ix2 - ix1),
+    height: Math.max(0, iy2 - iy1),
+  };
+}

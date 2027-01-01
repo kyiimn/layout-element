@@ -14,7 +14,16 @@
 
 import type { TextInlineStyle, TextPartData, TextLineData } from "@/types";
 import { clampTintPercent } from "./tint";
-import { isSkippableShapePaintColorName } from "./color-resolver";
+import {
+  DEFAULT_COLOR_CMYK,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+  resolveImplicitBlackColorName,
+  resolveTextPrintCmyk,
+  resolveTextPrintColorSpec,
+} from "./color-resolver";
+import { resolveInheritedSlotPaint } from "./text-color-inheritance";
+import type { CMYKColor, InkManagerConfig, PrintColorSpec } from "@/types";
 
 /**
  * 두 인라인 스타일이 필드 단위로 동일한지 비교한다.
@@ -249,4 +258,167 @@ export function styleShallowEqual(
     if (av !== bv) return false;
   }
   return true;
+}
+
+/** print 빌더가 소비하는 최소 색상 레지스트리 계약. */
+export type PrintColorRegistry = {
+  ready?: boolean;
+  get: (name: string) => CMYKColor;
+  getPrintColorSpec?: (name: string, options?: import("@/types").PrintColorSpecOptions) => PrintColorSpec;
+};
+
+/**
+ * 텍스트 계열 페인트의 레거시 CMYK와 PrintColorSpec을 단일 호출로 해석한다.
+ *
+ * `paragraph-print.ts`의 `resolveTextPrintCmyk(...) ?? DEFAULT` +
+ * `resolveTextPrintColorSpec(...)` 옵션 백(약 10회 반복)을 통합한 SSOT다.
+ * `isTextOrLine: true`와 `inkManager` 조건부 키 방출을 고정 계약으로 유지한다.
+ *
+ * @param colorRegistry - 색상 레지스트리 (미준비 시 cmyk는 fallback, spec은 undefined)
+ * @param colorName - 원본 색상명 (빈 문자열/`"default"`는 `[Black]`으로 치환)
+ * @param options.tint - 로컬 Tint (0–100)
+ * @param options.overprint - 명시적 오버프린트
+ * @param options.inkManager - 문서 Ink Manager 설정
+ * @param options.cmykFallback - 레거시 CMYK 폴백 (기본 `DEFAULT_COLOR_CMYK`)
+ * @returns `{ cmyk, colorSpec }` — cmyk는 항상 정의, colorSpec은 스킵 시 undefined
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * resolveTextPrintPaintPair(registry, "SpotA", { tint: 50, overprint: true });
+ * // → { cmyk: {...}, colorSpec: { kind: "spot", ... } }
+ * ```
+ */
+export function resolveTextPrintPaintPair(
+  colorRegistry: PrintColorRegistry | null | undefined,
+  colorName: string | undefined,
+  options?: {
+    tint?: number;
+    overprint?: boolean;
+    inkManager?: InkManagerConfig;
+    cmykFallback?: CMYKColor;
+  },
+): { cmyk: CMYKColor; colorSpec: PrintColorSpec | undefined } {
+  const fallback = options?.cmykFallback ?? DEFAULT_COLOR_CMYK;
+  const cmyk = resolveTextPrintCmyk(colorRegistry, colorName, fallback) ?? fallback;
+  const colorSpec = resolveTextPrintColorSpec(colorRegistry, colorName, {
+    tint: options?.tint,
+    ...(options?.overprint !== undefined ? { overprint: options.overprint } : {}),
+    isTextOrLine: true,
+    ...(options?.inkManager !== undefined ? { inkManager: options.inkManager } : {}),
+  });
+  return { cmyk, colorSpec };
+}
+
+/**
+ * 장식선/구분선 슬롯의 인쇄 페인트를 상속 기본 페인트와 결합한다.
+ *
+ * 색상명 승자 판정은 `resolveInheritedSlotPaint`에 위임하고, tint/overprint는
+ * print 경로 계약(`firstTint([...], 100)` / `firstDefinedBoolean`)으로 재산출한다
+ * (`resolveInheritedSlotPaint`의 omit-when-100 tint를 구체 tint로 승격).
+ *
+ * @param explicitColorName - 슬롯에 명시된 색상 이름 (빈 문자열/미지정이면 상속)
+ * @param explicitTint - 슬롯에 명시된 tint (0–100)
+ * @param explicitOverprint - 슬롯에 명시된 overprint
+ * @param inheritedPaint - 상속된 기본 페인트
+ * @returns 해석된 색상명, 구체 tint, 선택적 overprint
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * resolveInheritedSlotPrintPaint(undefined, undefined, undefined, { name: "Black", tint: 100 });
+ * // → { name: "Black", tint: 100, overprint: undefined }
+ * ```
+ */
+export function resolveInheritedSlotPrintPaint(
+  explicitColorName: string | undefined,
+  explicitTint: number | undefined,
+  explicitOverprint: boolean | undefined,
+  inheritedPaint: { name: string; tint: number; overprint?: boolean } | undefined,
+): { name: string; tint: number; overprint: boolean | undefined } {
+  const slot = resolveInheritedSlotPaint(
+    explicitColorName,
+    explicitTint,
+    explicitOverprint,
+    inheritedPaint,
+  );
+  const explicit = firstNonEmptyColorName(explicitColorName);
+  const tint = explicit !== undefined
+    ? firstTint([explicitTint], 100)
+    : firstTint([explicitTint, inheritedPaint?.tint], 100);
+  const overprint = explicit !== undefined
+    ? explicitOverprint
+    : firstDefinedBoolean([explicitOverprint, inheritedPaint?.overprint]);
+  return { name: slot.name, tint, overprint };
+}
+
+/**
+ * 각주 구분선의 인쇄 페인트를 해석한다 — `resolveFootnoteRuleColorDecision` +
+ * tint/overprint 상속 의미론의 단일 SSOT.
+ *
+ * 명시 규칙 색상이면 tint는 `rule.tint`(기본 100)·overprint는 `rule.overprint`,
+ * 상속이면 `firstTint([rule.tint, defaultFn.tint], 100)`·`rule.overprint ?? defaultFn.overprint`.
+ * 스킵 판정은 `resolveFootnoteRuleColorDecision`과 동일하다.
+ *
+ * @param rule - 각주 규칙 (colorName/tint/overprint)
+ * @param defaultFnPaint - 각주 기본 페인트 (name/tint/overprint)
+ * @returns 해석된 색상명·tint·overprint와 스킵 여부
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * resolveFootnoteRulePaint({ colorName: "", tint: 60 }, { name: "Black", tint: 100 });
+ * // → { colorName: "Black", tint: 60, overprint: undefined, skip: false }
+ * ```
+ */
+export function resolveFootnoteRulePaint(
+  rule: { colorName?: string | null; tint?: number; overprint?: boolean },
+  defaultFnPaint: { name: string; tint: number; overprint?: boolean },
+): { colorName: string; tint: number; overprint: boolean | undefined; skip: boolean } {
+  const { explicitRuleColor, resolvedRuleColor, skipRule } = resolveFootnoteRuleColorDecision(
+    rule.colorName,
+    defaultFnPaint.name,
+  );
+  const tint = firstTint(
+    [rule.tint, explicitRuleColor === undefined ? defaultFnPaint.tint : 100],
+    100,
+  );
+  const overprint = firstDefinedBoolean([
+    rule.overprint,
+    explicitRuleColor === undefined ? defaultFnPaint.overprint : undefined,
+  ]);
+  return { colorName: resolvedRuleColor, tint, overprint, skip: skipRule };
+}
+
+/**
+ * 텍스트 외곽선 CSS 색상을 안전하게 해석한다.
+ *
+ * `isSkippableTextOutlineColorName`으로 명시적 스킵(`[None]` 등)을 차단하고,
+ * 빈 문자열은 `resolveImplicitBlackColorName`으로 암묵 `[Black]` 폴백한다.
+ * `getCSSColor`는 try/catch로 감싸 빈/투명/예외에서 `undefined`를 반환한다.
+ *
+ * @param colorRegistry - 색상 레지스트리 (getCSSColor 선택)
+ * @param outlinePaint - 해석된 외곽선 페인트 (name/tint)
+ * @returns CSS 색상 문자열, 스킵/투명/오류면 undefined
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * resolveTextOutlineCssColor(registry, { name: "", tint: 100 }); // → "[Black]"의 CSS 색상
+ * resolveTextOutlineCssColor(registry, { name: "[None]", tint: 100 }); // → undefined
+ * ```
+ */
+export function resolveTextOutlineCssColor(
+  colorRegistry: { getCSSColor?: (name: string, tint?: number) => string } | null | undefined,
+  outlinePaint: { name: string; tint: number },
+): string | undefined {
+  if (isSkippableTextOutlineColorName(outlinePaint.name)) return undefined;
+  const effectiveKey = resolveImplicitBlackColorName(outlinePaint.name);
+  try {
+    const css = colorRegistry?.getCSSColor?.(effectiveKey, outlinePaint.tint);
+    if (!css || css === "transparent") return undefined;
+    return css;
+  } catch {
+    return undefined;
+  }
 }

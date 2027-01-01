@@ -1,7 +1,7 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutImageElement } from '@/components';
 import type { ImageData, TextWrapMode } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutImageProps = {
   data: ImageData;
@@ -44,20 +44,7 @@ export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
       aiProcessing,
     });
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-image ref={innerRef} />

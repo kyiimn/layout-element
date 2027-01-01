@@ -9,9 +9,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const scriptPath = join(__dirname, "verify-engine-dom-free.mjs");
 
 function runCheck(code) {
+  return runCheckFile("probe.ts", code);
+}
+
+function runCheckFile(filename, code) {
   const tmp = mkdtempSync(join(tmpdir(), "dom-free-p631-"));
   try {
-    writeFileSync(join(tmp, "probe.ts"), `${code}\n`, "utf8");
+    writeFileSync(join(tmp, filename), `${code}\n`, "utf8");
     execFileSync(process.execPath, [scriptPath, tmp], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -265,6 +269,9 @@ const mustFail = [
   'export class B { m(k: string) { return this[k]; } }',
   'export class C { m() { const f = () => this.document; return f(); } }',
   'export class D { m() { return this[["doc", "ument"].join("")]; } }',
+  // P75 (WU-P75-20): matchMedia 글로벌 참조 차단
+  "export const mq = matchMedia('(prefers-color-scheme: dark)');",
+  "export const mq2 = globalThis.matchMedia('(min-width: 100px)');",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -346,10 +353,19 @@ const mustPass = [
   "class Base {} export class Sub extends Base {}",
   // P72.1-M-I (WU-P72.1-07): +1 allowed counter-case
   "export const s = String.fromCharCode(65, 66);",
+  // P75 (WU-P75-20) allowed: matchMedia 파라미터 섀도잉
+  "export const mq = (matchMedia: (q: string) => unknown) => matchMedia('x');",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);
   assert.equal(res.ok, true, `Unexpected violation for: ${snippet}\n${res.stderr}`);
+}
+
+// P75 (WU-P75-20): `.mts`/`.tsx` 수집 — DOM 참조가 비-`.ts` 확장자에서도 감지된다
+for (const ext of ['.mts', '.tsx']) {
+  const res = runCheckFile(`probe${ext}`, 'export const d = globalThis["document"];');
+  assert.equal(res.ok, false, `Expected violation in ${ext} file`);
+  assert.equal(res.status, 1, `Expected exit status 1 in ${ext} file (got ${res.status})`);
 }
 
 console.log(`✓ verify-engine-dom-free.test.mjs PASS (${mustFail.length} blocked, ${mustPass.length} allowed)`);

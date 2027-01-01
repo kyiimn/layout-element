@@ -34,6 +34,7 @@ import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { resolveCssColorName } from "@/utils";
+import { getActiveColorRevision } from "@/utils/css-color";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -87,6 +88,60 @@ const resolveCanvasPaintCss = (
   colorRegistry: ColorRegistry,
   paint: { name: string; tint: number },
 ): string => resolveCanvasColorSafe(colorRegistry, paint.name, paint.tint);
+
+/**
+ * glyph/fillText 공용 글리프 채움/외곽선 페인트 해석 SSOT.
+ *
+ * `_paintCharGlyph`와 `_paintChar`가 중복하던 채움/외곽선 해석을 단일 경로로
+ * 통합한다. 채움과 외곽선이 모두 투명이면 `null`(페인트 스킵)을 반환한다.
+ *
+ * @param cmd - 단일 글자 드로잉 명령
+ * @param colorRegistry - 색 해석 레지스트리
+ * @returns 채움/외곽선 CSS·외곽선 페인트·가시성·외곽선 두께(mm), 스킵 시 `null`
+ * @throws 없음
+ */
+const resolveCanvasGlyphPaint = (
+  cmd: Extract<DrawCommand, { kind: 'char' }>,
+  colorRegistry: ColorRegistry,
+): {
+  fillCss: string;
+  outlinePaint: { name: string; tint: number } | null;
+  hasFill: boolean;
+  hasOutline: boolean;
+  ol: number;
+} | null => {
+  const rs = cmd.runStyle;
+  const inline = rs.inlineStyle;
+  const ts: TextStyle = rs.textFrame.textStyle ?? {};
+  const fallbackStyle = rs.textFrame.fallbackTextStyle;
+  const inherit = (rs.textFrame.inheritStyle ?? {}) as Partial<InheritStyle>;
+
+  const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
+  const fontSizeMm = cmd.fontSizeMm;
+  const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
+  const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
+    ? resolveCanvasPaintCss(colorRegistry, paintedColor)
+    : 'transparent';
+  const hasFill = rawFillCss !== 'transparent';
+  const outlinePaint = isPositiveFiniteNumber(ol)
+    ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline")
+    : null;
+  const rawOutlineCss =
+    isPositiveFiniteNumber(ol) &&
+    outlinePaint !== null &&
+    !isSkippableTextOutlineColorName(outlinePaint.name)
+      ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
+      : 'transparent';
+  const hasOutline = rawOutlineCss !== 'transparent';
+  if (!hasFill && !hasOutline) return null;
+  return {
+    fillCss: rawFillCss,
+    outlinePaint,
+    hasFill,
+    hasOutline,
+    ol,
+  };
+};
 
 /** 걸침 돌출 bleed (mm) — 행두/행말 돌출량 상한 근사(글자 폭 ≤ 라인 폭 전제). */
 const HANG_BLEED_MM = 20;
@@ -238,6 +293,9 @@ export class LayoutCanvasElement extends HTMLElement {
 
   /** 마지막 페인트의 캔버스 상태 키 (backingW x backingH @dpr). */
   private _lastPaintKey: string | null = null;
+
+  /** `document.fonts.ready.then` 중복 등록 방지 플래그 (RC-07/WU-19). */
+  private _pendingFontReadyRetry = false;
 
   /** 히트 가능 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서 소유자가 설정한다. */
   private _pointerEvents: 'auto' | 'none' = 'auto';
@@ -427,8 +485,11 @@ export class LayoutCanvasElement extends HTMLElement {
     if (!this._fontsReadyFor(engine, fontLoader)) {
       // 폰트 로드 완료 후 재페인트 — FontLoader.init의 FontFace.load() 완료를
       // document.fonts.ready로 대기한다 (폰트별 게이트는 재시도 시 _fontsReadyFor가 담당).
-      if (typeof document !== 'undefined' && document.fonts) {
+      // _pendingFontReadyRetry는 중복 `document.fonts.ready.then` 등록을 방지한다(RC-07).
+      if (!this._pendingFontReadyRetry && typeof document !== 'undefined' && document.fonts) {
+        this._pendingFontReadyRetry = true;
         void document.fonts.ready.then(() => {
+          this._pendingFontReadyRetry = false;
           if (this.isConnected) this.paint();
         });
       }
@@ -444,7 +505,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
     // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
     // 동일 결과가 보장된다.
-    const colorRev = colorRegistry.revision ?? ColorRegistry.getInstance().revision;
+    const colorRev = getActiveColorRevision(colorRegistry);
     const dprKey = `${backingW}x${backingH}@${dpr}:${visibleGuide ? 1 : 0}:r${colorRev}`;
     const drawList = engine.drawList;
 
@@ -588,23 +649,11 @@ export class LayoutCanvasElement extends HTMLElement {
       parsedFont = null;
     }
 
-    const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const fontSizeMm = cmd.fontSizeMm;
-    const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
-      ? resolveCanvasPaintCss(colorRegistry, paintedColor)
-      : 'transparent';
-    const hasFill = rawFillCss !== 'transparent';
-    const outlinePaint = isPositiveFiniteNumber(ol) ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const rawOutlineCss =
-      isPositiveFiniteNumber(ol) &&
-      outlinePaint !== null &&
-      !isSkippableTextOutlineColorName(outlinePaint.name)
-        ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
-        : 'transparent';
-    const hasOutline = rawOutlineCss !== 'transparent';
-    if (!hasFill && !hasOutline) return;
-    const cssColor = rawFillCss;
+    const paint = resolveCanvasGlyphPaint(cmd, colorRegistry);
+    if (!paint) return;
+    const { fillCss: cssColor, outlinePaint, hasFill, hasOutline } = paint;
+    const outlineMm = paint.ol;
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
@@ -628,6 +677,7 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const unitsPerEm = parsedFont.unitsPerEm > 0 ? parsedFont.unitsPerEm : 1000;
     const fontSizePx = fontSizeMm * ppm;
+    const glyphScaleX = (fontSizePx / unitsPerEm) * wr * 0.88;
 
     ctx.save();
     if (hasFill) ctx.fillStyle = cssColor;
@@ -642,10 +692,12 @@ export class LayoutCanvasElement extends HTMLElement {
       ctx.transform(1, 0, -skew, 1, 0, 0);
     }
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
-    ctx.scale((fontSizePx / unitsPerEm) * wr * 0.88, fontSizePx / unitsPerEm);
+    ctx.scale(glyphScaleX, fontSizePx / unitsPerEm);
     if (hasOutline && outlinePaint !== null) {
       ctx.strokeStyle = resolveCanvasPaintCss(colorRegistry, outlinePaint);
-      ctx.lineWidth = ol * 2 * ppm;
+      // P1C-01: scale 이후 stroke이므로 목표 px 두께를 scale 역수로 환산한다.
+      // 미환산 시 `_paintChar`(ol * 2 * ppm)와 글리프 외곽선 픽셀 폭이 어긋난다.
+      ctx.lineWidth = glyphScaleX > 0 ? (outlineMm * 2 * ppm) / glyphScaleX : outlineMm * 2 * ppm;
       ctx.stroke(path);
     }
     if (hasFill) {
@@ -663,7 +715,7 @@ export class LayoutCanvasElement extends HTMLElement {
         // lineWidth는 scale 좌표계(unitsPerEm)에서 해석된다 — scale 이후 stroke이므로
         // 목표 px 두께를 scale 역수로 환산한다. 환산 없이 px를 그대로 넣으면
         // scale 0.015로 실질 소멸한다 (실측: 잉크 0 증가).
-        ctx.lineWidth = syntheticBoldPx / ((fontSizePx / unitsPerEm) * wr * 0.88);
+        ctx.lineWidth = syntheticBoldPx / glyphScaleX;
         ctx.lineJoin = 'round';
         ctx.stroke(path);
       }
@@ -704,22 +756,10 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? fallbackStyle?.fontStyle ?? inherit.fontStyle ?? 'normal';
     const fontSizePx = fontSizeMm * ppm;
 
-    const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
-    const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
-      ? resolveCanvasPaintCss(colorRegistry, paintedColor)
-      : 'transparent';
-    const hasFill = rawFillCss !== 'transparent';
-    const outlinePaint = isPositiveFiniteNumber(ol) ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const rawOutlineCss =
-      isPositiveFiniteNumber(ol) &&
-      outlinePaint !== null &&
-      !isSkippableTextOutlineColorName(outlinePaint.name)
-        ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
-        : 'transparent';
-    const hasOutline = rawOutlineCss !== 'transparent';
-    if (!hasFill && !hasOutline) return;
-    const cssColor = rawFillCss;
+    const paint = resolveCanvasGlyphPaint(cmd, colorRegistry);
+    if (!paint) return;
+    const { fillCss: cssColor, outlinePaint, hasFill, hasOutline } = paint;
+    const outlineMm = paint.ol;
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
@@ -746,7 +786,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.scale(wr * 0.88, 1);
     if (hasOutline && outlinePaint !== null) {
       ctx.strokeStyle = resolveCanvasPaintCss(colorRegistry, outlinePaint);
-      ctx.lineWidth = ol * 2 * ppm;
+      ctx.lineWidth = outlineMm * 2 * ppm;
       ctx.strokeText(cmd.char, 0, 0);
     }
     if (hasFill) {

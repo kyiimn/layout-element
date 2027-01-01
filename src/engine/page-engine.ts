@@ -30,7 +30,8 @@ import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
 import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
 import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
-import { cloneInkManagerConfig, isPositiveFiniteNumber } from "./color-resolver";
+import { buildEngineResources, cloneInkManagerConfig } from "./color-resolver";
+import { pickPositiveBleed } from "./bleed";
 import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
@@ -234,10 +235,7 @@ export class PageEngine {
     } = this._data;
     return {
       ...rest,
-      ...(bleedTop !== undefined && isPositiveFiniteNumber(bleedTop) && { bleedTop }),
-      ...(bleedRight !== undefined && isPositiveFiniteNumber(bleedRight) && { bleedRight }),
-      ...(bleedBottom !== undefined && isPositiveFiniteNumber(bleedBottom) && { bleedBottom }),
-      ...(bleedLeft !== undefined && isPositiveFiniteNumber(bleedLeft) && { bleedLeft }),
+      ...pickPositiveBleed(this._data),
       ...(detachedMasterFrameIds && detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds }),
       ...(marginOverridden === true && rest.masterId !== undefined && { marginOverridden: true }),
       ...(guides && guides.length > 0 && { guides }),
@@ -966,13 +964,7 @@ export class PageEngine {
    * 하위 엔진 생성 시 전달용.
    */
   get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine; inkManager?: import("@/types").InkManagerConfig } {
-    const inkManager = this.inkManager;
-    return {
-      ppm: this._ppm,
-      fontLoader: this._fontLoader,
-      colorRegistry: this._colorRegistry,
-      ...(inkManager !== undefined ? { inkManager } : {}),
-    };
+    return buildEngineResources(this._ppm, this._fontLoader, this._colorRegistry, this.docDefaults.inkManager);
   }
 
   /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). 방어적 깊은 복사본을 반환한다. */
@@ -1179,6 +1171,59 @@ export class PageEngine {
   }
 
   /**
+   * 프레임 엔진 배열을 단일 DFS로 순회한다 (FrameEngine→TableEngine→cellFrame).
+   *
+   * `_ensureSubtreeCommitted`·`_releaseFrameImagePixels`·`_collectPrevContentEngines`·
+   * `_collectPrevCellFrameEngines` 4개가 공유하던 순회 골격을 통합한 SSOT다.
+   * 순회 순서는 `프레임 → (자식 FrameEngine 재귀 | ImageEngine | TextFrameEngine |
+   * TableEngine → 셀 프레임 재귀)`로 기존 4개와 동일하다. 각 소비처는 방문 훅만
+   * 제공한다 (부재 훅은 no-op).
+   *
+   * @param frameEngines - 순회할 프레임 엔진 배열
+   * @param visitor.onFrame - 프레임 방문 훅
+   * @param visitor.onImage - 이미지 엔진 방문 훅
+   * @param visitor.onTextFrame - 텍스트 프레임 엔진 방문 훅
+   * @param visitor.onTable - 테이블 엔진 방문 훅 (owner = 부모 프레임)
+   * @param visitor.onCellFrame - 테이블 셀 프레임 방문 훅
+   * @returns 없음
+   * @throws 없음
+   */
+  private _walkFrameSubtree(
+    frameEngines: FrameEngine[],
+    visitor: {
+      onFrame?: (frame: FrameEngine) => void;
+      onImage?: (image: ImageEngine) => void;
+      onTextFrame?: (tf: TextFrameEngine) => void;
+      onTable?: (table: TableEngine, owner: FrameEngine) => void;
+      onCellFrame?: (cellFrame: FrameEngine) => void;
+    },
+  ): void {
+    for (const be of frameEngines) {
+      visitor.onFrame?.(be);
+      for (const ce of be.childEngines) {
+        if (ce instanceof FrameEngine) {
+          this._walkFrameSubtree([ce], visitor);
+        } else if (ce instanceof ImageEngine) {
+          visitor.onImage?.(ce);
+        } else if (ce instanceof TextFrameEngine) {
+          visitor.onTextFrame?.(ce);
+        } else if (ce instanceof TableEngine) {
+          visitor.onTable?.(ce, be);
+          for (const rowEngine of ce.rowEngines) {
+            for (const cellEngine of rowEngine.cellEngines) {
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) {
+                visitor.onCellFrame?.(cellFrame);
+                this._walkFrameSubtree([cellFrame], visitor);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * 하위 엔진 트리의 pending 개별 setter 변경을 커밋한다.
    *
    * 타입별 커밋: Frame/Image는 `layout()`, TextFrame는 `layoutText()`, Table은
@@ -1190,52 +1235,38 @@ export class PageEngine {
    * @param frameEngines - 커밋할 프레임 엔진 목록
    */
   private _ensureSubtreeCommitted(frameEngines: FrameEngine[]): void {
-    for (const be of frameEngines) {
-      if (be.dirty) {
-        be.layout(
-          {
-            prevContentEnginesByFrameId: new Map(),
-            prevCellFrameEnginesById: new Map(),
-            newEnginesCreated: false,
-          },
-          undefined,
-          this.resources,
-          { paragraphStyle: this.effectiveParagraphStyle, textStyle: this.effectiveTextStyle },
-        );
-      }
-      for (const ce of be.childEngines) {
-        if (ce instanceof FrameEngine) {
-          this._ensureSubtreeCommitted([ce]);
-        } else if (ce instanceof TextFrameEngine) {
-          // 편집 세션(rAF 디바운스)이 소유 중인 단락은 커밋하지 않고 건너뛴다 —
-          // 조기 커밋은 caretHint 소비와 커밋 → 이벤트 발행 순서 계약을 깬다.
-        } else if (ce instanceof ImageEngine) {
-          if (ce.dirty) ce.layout();
-        } else if (ce instanceof TableEngine) {
-          if (ce.dirty) {
-            ce.layout();
-            // 계약 이유 #3: Table 커밋은 layout()만으로 불완전 — gridResolution에
-            // 맞춰 셀 프레임 엔진을 재구축해야 TableCellEngine.frameEngine이 최신 상태.
-            // 최상위 프레임(루트 호출)에서도 재구축한다 — 이전 `if (parentFrame)` 가드는
-            // 루트 테이블에서만 조용히 건너뛰어 셀 콘텐츠가 소실됐다.
-            ce.buildCellFrameEngines(
-              be,
-              { prevContentEnginesByFrameId: new Map(), prevCellFrameEnginesById: ce.collectPrevCellFrameEngines(), newEnginesCreated: false },
-            );
-          }
-          // 셀 내부(프레임 → 단락/이미지)의 pending 변경은 TableEngine.layout()과
-          // 무관하므로 셀 프레임로 재귀 하강해 커밋한다.
-          for (const rowEngine of ce.rowEngines) {
-            for (const cellEngine of rowEngine.cellEngines) {
-              const cellFrame = cellEngine.frameEngine;
-              if (cellFrame) {
-                this._ensureSubtreeCommitted([cellFrame]);
-              }
-            }
-          }
+    this._walkFrameSubtree(frameEngines, {
+      onFrame: (be) => {
+        if (be.dirty) {
+          be.layout(
+            {
+              prevContentEnginesByFrameId: new Map(),
+              prevCellFrameEnginesById: new Map(),
+              newEnginesCreated: false,
+            },
+            undefined,
+            this.resources,
+            { paragraphStyle: this.effectiveParagraphStyle, textStyle: this.effectiveTextStyle },
+          );
         }
-      }
-    }
+      },
+      onImage: (ce) => {
+        if (ce.dirty) ce.layout();
+      },
+      onTable: (ce, be) => {
+        if (ce.dirty) {
+          ce.layout();
+          // 계약 이유 #3: Table 커밋은 layout()만으로 불완전 — gridResolution에
+          // 맞춰 셀 프레임 엔진을 재구축해야 TableCellEngine.frameEngine이 최신 상태.
+          // 최상위 프레임(루트 호출)에서도 재구축한다 — 이전 `if (parentFrame)` 가드는
+          // 루트 테이블에서만 조용히 건너뛰어 셀 콘텐츠가 소실됐다.
+          ce.buildCellFrameEngines(
+            be,
+            { prevContentEnginesByFrameId: new Map(), prevCellFrameEnginesById: ce.collectPrevCellFrameEngines(), newEnginesCreated: false },
+          );
+        }
+      },
+    });
   }
 
   /**
@@ -1274,24 +1305,11 @@ export class PageEngine {
    * @returns 없음
    */
   private _releaseFrameImagePixels(frameEngines: FrameEngine[]): void {
-    for (const be of frameEngines) {
-      for (const ce of be.childEngines) {
-        if (ce instanceof FrameEngine) {
-          this._releaseFrameImagePixels([ce]);
-        } else if (ce instanceof ImageEngine) {
-          ce.releasePixelData();
-        } else if (ce instanceof TableEngine) {
-          for (const rowEngine of ce.rowEngines) {
-            for (const cellEngine of rowEngine.cellEngines) {
-              const cellFrame = cellEngine.frameEngine;
-              if (cellFrame) {
-                this._releaseFrameImagePixels([cellFrame]);
-              }
-            }
-          }
-        }
-      }
-    }
+    this._walkFrameSubtree(frameEngines, {
+      onImage: (ce) => {
+        ce.releasePixelData();
+      },
+    });
   }
 
   /** layout() 호출 시 새 엔진이 생성/추가되었는지 여부 (외부에서 _syncEngineIdsToDom 스킵 판단용). */
@@ -1446,28 +1464,14 @@ export class PageEngine {
     frameEngines: FrameEngine[],
     map: Map<string, (ImageEngine | TextFrameEngine | TableEngine)[]>,
   ): void {
-    for (const be of frameEngines) {
-      const contentEngines = be.childEngines.filter(e => !(e instanceof FrameEngine)) as (ImageEngine | TextFrameEngine | TableEngine)[];
-      if (be.data.id) {
-        map.set(be.data.id, contentEngines);
-      }
-      const childFramees = be.childFrameEngines;
-      if (childFramees.length > 0) {
-        this._collectPrevContentEngines(childFramees, map);
-      }
-      for (const ce of contentEngines) {
-        if (ce instanceof TableEngine) {
-          for (const rowEngine of ce.rowEngines) {
-            for (const cellEngine of rowEngine.cellEngines) {
-              const cellFrame = cellEngine.frameEngine;
-              if (cellFrame) {
-                this._collectPrevContentEngines([cellFrame], map);
-              }
-            }
-          }
+    this._walkFrameSubtree(frameEngines, {
+      onFrame: (be) => {
+        const contentEngines = be.childEngines.filter(e => !(e instanceof FrameEngine)) as (ImageEngine | TextFrameEngine | TableEngine)[];
+        if (be.data.id) {
+          map.set(be.data.id, contentEngines);
         }
-      }
-    }
+      },
+    });
   }
 
   /**
@@ -1476,26 +1480,13 @@ export class PageEngine {
    * 단락 `_layoutCache` / 이미지 `rgbaData`를 보존한다.
    */
   private _collectPrevCellFrameEngines(frameEngines: FrameEngine[], map: Map<string, FrameEngine>): void {
-    for (const be of frameEngines) {
-      if (be.data.id) {
-        map.set(be.data.id, be);
-      }
-      for (const ce of be.childEngines) {
-        if (ce instanceof TableEngine) {
-          for (const rowEngine of ce.rowEngines) {
-            for (const cellEngine of rowEngine.cellEngines) {
-              const cellFrame = cellEngine.frameEngine;
-              if (cellFrame && cellFrame.data.id) {
-                map.set(cellFrame.data.id, cellFrame);
-                this._collectPrevCellFrameEngines([cellFrame], map);
-              }
-            }
-          }
-        } else if (ce instanceof FrameEngine) {
-          this._collectPrevCellFrameEngines([ce], map);
+    this._walkFrameSubtree(frameEngines, {
+      onFrame: (be) => {
+        if (be.data.id) {
+          map.set(be.data.id, be);
         }
-      }
-    }
+      },
+    });
   }
 
   /**

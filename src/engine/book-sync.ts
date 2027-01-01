@@ -44,17 +44,18 @@ import {
   mergeMixedInkComponentsByPlate,
   normalizeMixedInkGroupIdentity,
 } from "./spot-color/mixed-ink-rules";
-import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
+import { compareSpotPlateKeys, mergeInkOverridesByPlate, remapInkOverridesMap } from "./ink-alias";
 import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
   indexColorsByEffectivePlate,
+  isCustomSpotBaseSwatch,
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
-  resolveEffectiveSpotName,
-  safeDeepClonePlainValue,
+  resolveCustomSpotEntry,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
+  safeStructuredClone,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import {
@@ -128,18 +129,13 @@ import {
   isSameInkPlate,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
-  isValidInkManagerKey,
 } from "./ink-alias";
 import { isNfcCanonical, toNfcCanonical } from "./spot-color/plate-identity";
 
 const clone = <T>(value: T): T => {
-  try {
-    return structuredClone(value);
-  } catch {
-    // 범용 폴백: plain/array 값은 복제본을, non-plain 원시/객체는 원본 `value`를 그대로 반환한다.
-    const fallback = safeDeepClonePlainValue(value, "skip");
-    return (fallback !== undefined ? fallback : value) as T;
-  }
+  const cloned = safeStructuredClone(value, "plain");
+  // 범용 폴백: plain/array 값은 복제본을, non-plain 원시/객체는 원본 `value`를 그대로 반환한다.
+  return cloned !== undefined ? cloned : value;
 };
 
 const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
@@ -510,9 +506,7 @@ const planColors = (
     const incomingNorm = tryNormalizeSwatchEntry(incoming);
     let replacedExistingPlateKey = false;
     if (
-      incomingNorm?.kind === "base" &&
-      incomingNorm.colorType === "spot" &&
-      incomingNorm.systemRole === undefined &&
+      isCustomSpotBaseSwatch(incomingNorm, name) &&
       !Object.prototype.hasOwnProperty.call(next, name)
     ) {
       const incomingPlateKey = normalizeSpotPlateKey(name);
@@ -521,9 +515,7 @@ const planColors = (
         if (existingKey === name || isForbiddenSwatchKey(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
         if (
-          existingNorm?.kind === "base" &&
-          existingNorm.colorType === "spot" &&
-          existingNorm.systemRole === undefined &&
+          isCustomSpotBaseSwatch(existingNorm, existingKey) &&
           normalizeSpotPlateKey(existingKey) === incomingPlateKey
         ) {
           const incomingIsNfc = isNfcCanonical(name);
@@ -553,9 +545,7 @@ const planColors = (
           if (existingKey === name || isForbiddenSwatchKey(existingKey)) return false;
           const existingNorm = tryNormalizeSwatchEntry(next[existingKey]);
           return (
-            existingNorm?.kind === "base" &&
-            existingNorm.colorType === "spot" &&
-            existingNorm.systemRole === undefined &&
+            isCustomSpotBaseSwatch(existingNorm, existingKey) &&
             normalizeSpotPlateKey(existingKey) === incomingPlateKey
           );
         });
@@ -578,14 +568,8 @@ const planColors = (
     } else {
       const prevNorm = tryNormalizeSwatchEntry(existing);
       const nextNorm = tryNormalizeSwatchEntry(incoming);
-      const wasCustomSpotBase =
-        prevNorm?.kind === "base" &&
-        prevNorm.colorType === "spot" &&
-        prevNorm.systemRole === undefined;
-      const isStillCustomSpotBase =
-        nextNorm?.kind === "base" &&
-        nextNorm.colorType === "spot" &&
-        nextNorm.systemRole === undefined;
+      const wasCustomSpotBase = isCustomSpotBaseSwatch(prevNorm, name);
+      const isStillCustomSpotBase = isCustomSpotBaseSwatch(nextNorm, name);
       if (wasCustomSpotBase && !isStillCustomSpotBase) {
         demotedSpotKeys.add(name);
       }
@@ -625,11 +609,7 @@ const planColors = (
     const incomingNorm = sourceColor !== undefined
       ? tryNormalizeSwatchEntry(canonicalizeSyncSwatch(sourceColor))
       : undefined;
-    if (
-      incomingNorm?.kind === "base" &&
-      incomingNorm.colorType === "spot" &&
-      incomingNorm.systemRole === undefined
-    ) {
+    if (isCustomSpotBaseSwatch(incomingNorm, name)) {
       const plateKey = normalizeSpotPlateKey(name);
       const winnerKey = handledSourceSpotPlates.get(plateKey);
       if (winnerKey !== undefined) {
@@ -868,15 +848,9 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> => 
     if (!isValidCustomSpotAliasSwatch(name, value)) continue;
     names.add(name);
     const normalized = tryNormalizeSwatchEntry(value as ColorSwatchEntry);
-    if (
-      normalized?.kind === "base" &&
-      normalized.colorType === "spot" &&
-      normalized.systemRole === undefined
-    ) {
-      const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, name);
-      if (effectiveSpotName !== undefined && effectiveSpotName !== "") {
-        names.add(effectiveSpotName);
-      }
+    const resolved = resolveCustomSpotEntry(name, normalized);
+    if (resolved.isCustomSpot) {
+      names.add(resolved.effectiveSpotName);
     }
   }
   return names;
@@ -911,19 +885,9 @@ const planInkManager = (
     : undefined;
   const definedPlateKeys = definedColors
     ? new Set(
-        indexColorsByEffectivePlate(definedColors, (colorKey, colorEntry) => {
-          const normalized = tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry);
-          if (
-            normalized === undefined ||
-            normalized.kind !== "base" ||
-            normalized.colorType !== "spot" ||
-            normalized.systemRole !== undefined
-          ) {
-            return { isCustomSpot: false };
-          }
-          const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, colorKey);
-          return { isCustomSpot: true, effectiveSpotName };
-        }).keys(),
+        indexColorsByEffectivePlate(definedColors, (colorKey, colorEntry) =>
+          resolveCustomSpotEntry(colorKey, tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry)),
+        ).keys(),
       )
     : undefined;
   const isInvalidatedInkKey = (inkName: string): boolean => {
@@ -931,60 +895,15 @@ const planInkManager = (
     return Boolean(deletedMixedPlateKeys?.has(pKey) || demotedSpotPlateKeys?.has(pKey));
   };
 
-  const mergedByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
-  for (const [inkName, rawValue] of safeObjectEntries(
-    isPlainObjectRecord(target?.inks) ? target.inks : {},
-  )) {
-    if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) {
-      targetHadInvalidEntries = true;
-      continue;
-    }
-    const cleaned = sanitizeSpotInkOverride(rawValue);
-    if (cleaned === undefined) {
-      targetHadInvalidEntries = true;
-      continue;
-    }
-    const plateKey = normalizeSpotPlateKey(inkName);
-    const existing = mergedByPlate.get(plateKey);
-    if (existing !== undefined) {
-      targetHadInvalidEntries = true;
-      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
-        mergedByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
-      } else {
-        mergedByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
-      }
-    } else {
-      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
-    }
-  }
-  const sourceByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
-  for (const [inkName, rawValue] of safeObjectEntries(
-    isPlainObjectRecord(source?.inks) ? source.inks : {},
-  )) {
-    if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) continue;
-    const cleaned = sanitizeSpotInkOverride(rawValue);
-    if (cleaned === undefined) continue;
-    const plateKey = normalizeSpotPlateKey(inkName);
-    const existing = sourceByPlate.get(plateKey);
-    if (existing !== undefined) {
-      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
-        sourceByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
-      } else {
-        sourceByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
-      }
-    } else {
-      sourceByPlate.set(plateKey, { key: inkName, entry: cleaned });
-    }
-  }
-  for (const [plateKey, { key: inkName, entry: cleaned }] of sourceByPlate.entries()) {
-    const existing = mergedByPlate.get(plateKey);
-    if (existing !== undefined) {
-      const winnerKey = compareSpotPlateKeys(inkName, existing.key) < 0 ? inkName : existing.key;
-      mergedByPlate.set(plateKey, { key: winnerKey, entry: { ...existing.entry, ...cleaned } });
-    } else {
-      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
-    }
-  }
+  const { mergedByPlate, targetHadInvalidEntries: mergeHadInvalid } = mergeInkOverridesByPlate(
+    target?.inks,
+    source?.inks,
+    {
+      sanitizeEntry: sanitizeSpotInkOverride,
+      isInvalidatedKey: isInvalidatedInkKey,
+    },
+  );
+  targetHadInvalidEntries = mergeHadInvalid;
   const mergedInks: Record<string, SpotInkOverride> = {};
   const sortedEntries = Array.from(mergedByPlate.values()).sort((a, b) =>
     compareSpotPlateKeys(a.key, b.key),
@@ -1412,6 +1331,38 @@ export const synchronizeBookDocument = (
       (name) => (deletedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name),
       options,
       true,
+    );
+  }
+  // P2B-01: 기본 동기화(footnoteOptions/endnoteOptions 미지정)에서 삭제/이름변경
+  // (nfcRemapMap/deletedMixedKeys)된 스와치 키를 참조하는 각주/미주 구분선 색상
+  // (rule/ruleAbove/continuationRuleAbove.color)이 댕글링으로 잔존하지 않도록 정리한다.
+  // 명시적으로 비활성화(footnoteOptions/endnoteOptions === false)된 슬라이스는 보존한다 (P73-M-J).
+  if (
+    (colorsOutcome.nfcRemapMap !== undefined && colorsOutcome.nfcRemapMap.size > 0) ||
+    (colorsOutcome.deletedMixedKeys !== undefined && colorsOutcome.deletedMixedKeys.size > 0)
+  ) {
+    const noteNfcMap = colorsOutcome.nfcRemapMap;
+    const noteDeletedKeys = colorsOutcome.deletedMixedKeys;
+    const remapDanglingNoteRef = (name: string): string => {
+      const nfcMapped = noteNfcMap?.get(name);
+      if (nfcMapped !== undefined) return nfcMapped;
+      if (noteDeletedKeys?.has(name)) return SYSTEM_SWATCH_BLACK;
+      return name;
+    };
+    visitDocumentColorSlots(
+      {
+        ...(options.footnoteOptions === undefined && working.footnoteOptions !== undefined
+          ? { footnoteOptions: working.footnoteOptions }
+          : {}),
+        ...(options.endnoteOptions === undefined && working.endnoteOptions !== undefined
+          ? { endnoteOptions: working.endnoteOptions }
+          : {}),
+      } as unknown as DocumentData,
+      remapDanglingNoteRef,
+      undefined,
+      false,
+      false,
+      "all",
     );
   }
   const remappedSource = remapColorDependentSlices(

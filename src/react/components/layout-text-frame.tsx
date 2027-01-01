@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutTextFrameElement } from '@/components';
 import type { TextFrameData, RenderCompleteEventDetail, MissingGlyphEventDetail } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutTextFrameProps = {
   data: TextFrameData;
@@ -53,20 +53,7 @@ export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFram
       return () => element.removeEventListener('missing-glyph', handler);
     }, [innerRef, onMissingGlyph]);
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-text-frame ref={innerRef}>

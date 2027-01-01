@@ -34,6 +34,33 @@ import type { ResolvedNoteNumber } from "./note-numbering";
 
 const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
 
+/**
+ * 마스터 표의 머리글/바닥글 행 수를 `rowCount`로 클램핑해 해석한다.
+ *
+ * `headerRowCount`/`footerRowCount`가 전체 행 수를 넘거나 서로 겹치지 않도록
+ * `Math.max(0, Math.min(...))`로 정규화한다. `buildTableFragmentData`·각주 스트림
+ * 계획·프래그먼트 파티션에서 반복되던 클램핑을 단일 SSOT로 통합한다.
+ *
+ * @param masterTable - 마스터 표 데이터
+ * @param rowCount - 마스터 행 수
+ * @returns 클램핑된 `{ headerCount, footerCount }`
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * resolveTableBandCounts({ headerRowCount: 2, footerRowCount: 1 }, 10);
+ * // → { headerCount: 2, footerCount: 1 }
+ * ```
+ */
+export const resolveTableBandCounts = (
+  masterTable: TableData,
+  rowCount: number,
+): { headerCount: number; footerCount: number } => {
+  const headerCount = Math.max(0, Math.min(rowCount, masterTable.headerRowCount ?? 0));
+  const footerCount = Math.max(0, Math.min(rowCount - headerCount, masterTable.footerRowCount ?? 0));
+  return { headerCount, footerCount };
+};
+
 export type TableFragmentPartition = {
   /** 체인 내 프레임 인덱스 (0-based) */
   frameIndex: number;
@@ -204,8 +231,7 @@ export const partitionTableRows = (
     };
   }
 
-  const headerCount = Math.max(0, Math.min(rowCount, masterTable.headerRowCount ?? 0));
-  const footerCount = Math.max(0, Math.min(rowCount - headerCount, masterTable.footerRowCount ?? 0));
+  const { headerCount, footerCount } = resolveTableBandCounts(masterTable, rowCount);
   const bodyStart = headerCount;
   const bodyEndExclusive = rowCount - footerCount;
 
@@ -441,8 +467,7 @@ const planFootnoteFragmentStreams = (params: {
   const { masterTable, resolvedRowHeights, placements, frames, frameBudgets, perFrameRowHeights, support, resources, docStyle, storyKey } = params;
   const masterRows = masterTable.children ?? [];
   const rowCountAll = masterRows.length;
-  const headerCount = Math.max(0, Math.min(rowCountAll, masterTable.headerRowCount ?? 0));
-  const footerCount = Math.max(0, Math.min(rowCountAll - headerCount, masterTable.footerRowCount ?? 0));
+  const { headerCount, footerCount } = resolveTableBandCounts(masterTable, rowCountAll);
   const footerStart = rowCountAll - footerCount;
   const isBodyMasterRow = (mr: number): boolean => mr >= headerCount && mr < footerStart;
   const bodyRowCount = Math.max(0, rowCountAll - headerCount - footerCount);
@@ -810,8 +835,7 @@ export const buildTableFragmentData = (
 ): { tableData: TableData; fragmentRowHeights: number[] } => {
   const masterRows = masterTable.children ?? [];
   const rowCount = masterRows.length;
-  const headerCount = Math.max(0, Math.min(rowCount, masterTable.headerRowCount ?? 0));
-  const footerCount = Math.max(0, Math.min(rowCount - headerCount, masterTable.footerRowCount ?? 0));
+  const { headerCount, footerCount } = resolveTableBandCounts(masterTable, rowCount);
   const footerStart = rowCount - footerCount;
 
   const isRepeatedRow = (mr: number): boolean =>

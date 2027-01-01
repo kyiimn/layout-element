@@ -18,7 +18,6 @@ import {
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveTextPrintCmyk,
-  resolveTextPrintColorSpec,
 } from "./color-resolver";
 import {
   DEFAULT_FONT_SIZE,
@@ -42,11 +41,13 @@ import type {
   TextInlineData,
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
-import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName, firstTint, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
+import { computeStripRange, firstFinite, firstNonEmptyColorName, resolveFootnoteRulePaint, resolveInheritedSlotPrintPaint, resolveTextPrintPaintPair } from "./paragraph-text-utils";
 import { resolveTextRunPaint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
-import { applyTransform, effectiveRotationDeg } from "./affine-transform";
+import { rotationFieldOf, transformPrintRect } from "./affine-transform";
+
+export { rotationFieldOf };
 import { lineSpaceAfterMm } from "./style-resolver";
 
 /** print 빌더가 소비하는 최소 색상 레지스트리 계약. */
@@ -58,8 +59,6 @@ type PrintColorRegistry = {
 
 /** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
 const OVERFLOW_EPSILON_MM = 1e-6;
-/** 회전 각도 0 판정 허용 오차 (deg). */
-const ROTATION_EPSILON_DEG = 1e-9;
 
 /**
  * TextFrameEngine의 printPostData를 생성한다.
@@ -142,26 +141,22 @@ export function buildTextFramePrintPostData(
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
         const { name: mColorName, tint: mColorTint, overprint: mColorOverprint } =
           resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "color");
-        const mCmyk = resolveTextPrintCmyk(colorRegistry, mColorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK;
-        const mColorSpec = resolveTextPrintColorSpec(colorRegistry, mColorName, {
-          tint: mColorTint,
-          ...(mColorOverprint !== undefined ? { overprint: mColorOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
+        const { cmyk: mCmyk, colorSpec: mColorSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          mColorName,
+          { tint: mColorTint, overprint: mColorOverprint, inkManager },
+        );
         const mWr = mStyle.widthRatio ?? engine.widthRatio;
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
-        const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
+        const mOutline = firstFinite([mStyle.outline, textStyle?.outline, inheritStyle?.outline], DEFAULT_OUTLINE);
         const { name: mOutlineColorName, tint: mOutlineTint, overprint: mOutlineOverprint } =
           resolveTextRunPaint(mStyle, textStyle, inheritStyle ?? {}, "outline");
-        const mOutlineCmyk = resolveTextPrintCmyk(colorRegistry, mOutlineColorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK;
-        const mOutlineColorSpec = resolveTextPrintColorSpec(colorRegistry, mOutlineColorName, {
-          tint: mOutlineTint,
-          ...(mOutlineOverprint !== undefined ? { overprint: mOutlineOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
+        const { cmyk: mOutlineCmyk, colorSpec: mOutlineColorSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          mOutlineColorName,
+          { tint: mOutlineTint, overprint: mOutlineOverprint, inkManager },
+        );
 
         let markerCursorMm = 0;
         for (let mi = 0; mi < marker.text.length; mi++) {
@@ -171,7 +166,7 @@ export function buildTextFramePrintPostData(
           if (ch.length > 0 && ch !== ' ') {
             chars.push({
               char: ch,
-              rect: printCharRectOf(
+              rect: transformPrintRect(
                 colLeftMm + marker.x + markerCursorMm,
                 lineTopMm + engine._getCharVerticalOffset(lineMaxFs, mFontSize),
                 chW,
@@ -254,31 +249,27 @@ export function buildTextFramePrintPostData(
             ?? DEFAULT_FONT_STYLE;
           const { name: colorName, tint: colorTint, overprint: colorOverprint } =
             resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "color");
-          const cmyk = resolveTextPrintCmyk(colorRegistry, colorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK;
-          const colorSpec = resolveTextPrintColorSpec(colorRegistry, colorName, {
-            tint: colorTint,
-            ...(colorOverprint !== undefined ? { overprint: colorOverprint } : {}),
-            isTextOrLine: true,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          });
+          const { cmyk, colorSpec } = resolveTextPrintPaintPair(
+            colorRegistry,
+            colorName,
+            { tint: colorTint, overprint: colorOverprint, inkManager },
+          );
 
-          const outlineEm = inlineStyle?.outline
-            ?? textStyle?.outline
-            ?? inheritStyle?.outline
-            ?? DEFAULT_OUTLINE;
+          const outlineEm = firstFinite(
+            [inlineStyle?.outline, textStyle?.outline, inheritStyle?.outline],
+            DEFAULT_OUTLINE,
+          );
           const { name: outlineColorName, tint: outlineTint, overprint: outlineOverprint } =
             resolveTextRunPaint(inlineStyle, textStyle, inheritStyle ?? {}, "outline");
-          const outlineCmyk = resolveTextPrintCmyk(colorRegistry, outlineColorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK;
-          const outlineColorSpec = resolveTextPrintColorSpec(colorRegistry, outlineColorName, {
-            tint: outlineTint,
-            ...(outlineOverprint !== undefined ? { overprint: outlineOverprint } : {}),
-            isTextOrLine: true,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          });
+          const { cmyk: outlineCmyk, colorSpec: outlineColorSpec } = resolveTextPrintPaintPair(
+            colorRegistry,
+            outlineColorName,
+            { tint: outlineTint, overprint: outlineOverprint, inkManager },
+          );
 
           chars.push({
             char,
-            rect: printCharRectOf(
+            rect: transformPrintRect(
               charXMm,
               lineTopMm + engine._getCharVerticalOffset(lineMaxFs, charFontSize, inlineStyle?.baselineShift ?? 0),
               charWidthMm,
@@ -347,24 +338,20 @@ export function buildTextFramePrintPostData(
         }
         decoStartMm += part.left;
         for (const deco of part.decorationRects ?? []) {
-          const explicitDecoColor = firstNonEmptyColorName(deco.colorName);
-          const decoColName = explicitDecoColor ?? effTextColorName;
-          const decoTint = explicitDecoColor !== undefined
-            ? firstTint([deco.colorTint], 100)
-            : firstTint([deco.colorTint, effTextTint], 100);
-          const decoOverprint = explicitDecoColor !== undefined
-            ? deco.colorOverprint
-            : firstDefinedBoolean([deco.colorOverprint, effTextOverprint]);
-          const decoCmyk = resolveTextPrintCmyk(colorRegistry, decoColName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK;
-          const decoColorSpec = resolveTextPrintColorSpec(colorRegistry, decoColName, {
-            tint: decoTint,
-            ...(decoOverprint !== undefined ? { overprint: decoOverprint } : {}),
-            isTextOrLine: true,
-            ...(inkManager !== undefined ? { inkManager } : {}),
-          });
+          const decoPaint = resolveInheritedSlotPrintPaint(
+            deco.colorName,
+            deco.colorTint,
+            deco.colorOverprint,
+            { name: effTextColorName ?? "", tint: effTextTint, overprint: effTextOverprint },
+          );
+          const { cmyk: decoCmyk, colorSpec: decoColorSpec } = resolveTextPrintPaintPair(
+            colorRegistry,
+            decoPaint.name,
+            { tint: decoPaint.tint, overprint: decoPaint.overprint, inkManager },
+          );
           decorations.push({
             kind: deco.kind,
-            ...printCharRectOf(
+            ...transformPrintRect(
               colLeftMm + decoStartMm + deco.x,
               absTopMm + alignOffsetMm2 + cumulativeTopMm + sb + li * lineExtraGapMm2 + deco.y,
               deco.width,
@@ -392,34 +379,30 @@ export function buildTextFramePrintPostData(
     if (ruleColorName !== '' && isSkippableShapePaintColorName(ruleColorName)) {
       continue;
     }
-    const transformed = printRectOf(
+    const transformed = transformPrintRect(
       absLeftMm + seg.x,
       absTopMm + seg.y1,
       0,
       seg.y2 - seg.y1,
       engine.absTransform,
     );
-    const inheritTextPaint = explicitRuleColor === undefined;
-    const ruleTint = firstTint(
-      [seg.tint, inheritTextPaint ? effTextTint : undefined],
-      inheritTextPaint ? effTextTint : 100,
-    );
-    const ruleOverprint = firstDefinedBoolean([
+    const rulePaint = resolveInheritedSlotPrintPaint(
+      seg.color,
+      seg.tint,
       seg.overprint,
-      inheritTextPaint ? effTextOverprint : undefined,
-    ]);
-    const colorSpec = resolveTextPrintColorSpec(colorRegistry, ruleColorName, {
-      tint: ruleTint,
-      ...(ruleOverprint !== undefined ? { overprint: ruleOverprint } : {}),
-      isTextOrLine: true,
-      ...(inkManager !== undefined ? { inkManager } : {}),
-    });
+      { name: effTextColorName ?? "", tint: effTextTint, overprint: effTextOverprint },
+    );
+    const { cmyk: ruleCmyk, colorSpec } = resolveTextPrintPaintPair(
+      colorRegistry,
+      rulePaint.name,
+      { tint: rulePaint.tint, overprint: rulePaint.overprint, inkManager },
+    );
     columnRules.push({
       x: transformed.x,
       y1: transformed.y,
       y2: transformed.y + transformed.height,
       width: seg.width,
-      color: resolveTextPrintCmyk(colorRegistry, ruleColorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK,
+      color: ruleCmyk,
       ...(colorSpec !== undefined ? { colorSpec } : {}),
       style: seg.style,
     });
@@ -447,7 +430,7 @@ export function buildTextFramePrintPostData(
 
   return [{
     data: textFrameData,
-    rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
+    rect: transformPrintRect(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
     chars,
     decorations,
     ...(columnRules.length > 0 ? { columnRules } : {}),
@@ -516,33 +499,23 @@ export function buildFootnotePrintParts(args: {
 
   for (const gArea of glyphAreas) {
     if (gArea.rule !== null && isPositiveFiniteNumber(gArea.rule.weightMm)) {
-      const { explicitRuleColor, resolvedRuleColor: ruleColorName, skipRule } =
-        resolveFootnoteRuleColorDecision(gArea.rule.colorName, defaultFnColor);
-      if (!skipRule) {
+      const rulePaint = resolveFootnoteRulePaint(gArea.rule, defaultFnPaint);
+      if (!rulePaint.skip) {
         const ruleX = absLeftMm + gArea.rule.xMm;
         const ruleW = gArea.rule.widthMm;
-        const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, absTransform);
-        const ruleTint = firstTint(
-          [gArea.rule.tint, explicitRuleColor === undefined ? defaultFnTint : 100],
-          100,
+        const tr = transformPrintRect(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, absTransform);
+        const { cmyk: ruleCmyk, colorSpec: ruleSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          rulePaint.colorName,
+          { tint: rulePaint.tint, overprint: rulePaint.overprint, inkManager },
         );
-        const ruleOverprint = firstDefinedBoolean([
-          gArea.rule.overprint,
-          explicitRuleColor === undefined ? defaultFnOverprint : undefined,
-        ]);
-        const ruleSpec = resolveTextPrintColorSpec(colorRegistry, ruleColorName, {
-          tint: ruleTint,
-          ...(ruleOverprint !== undefined ? { overprint: ruleOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
         parts.rules.push({
           x: tr.x,
           x2: tr.x + tr.width,
           y1: tr.y,
           y2: tr.y,
           width: gArea.rule.weightMm,
-          color: resolveTextPrintCmyk(colorRegistry, ruleColorName, DEFAULT_COLOR_CMYK) ?? DEFAULT_COLOR_CMYK,
+          color: ruleCmyk,
           ...(ruleSpec !== undefined ? { colorSpec: ruleSpec } : {}),
           style: gArea.rule.style,
         });
@@ -559,13 +532,11 @@ export function buildFootnotePrintParts(args: {
           "color",
           fallbackInheritStyle,
         );
-        const chCmyk = resolveTextPrintCmyk(colorRegistry, chColName, defaultFnCmyk) ?? defaultFnCmyk;
-        const chColorSpec = resolveTextPrintColorSpec(colorRegistry, chColName, {
-          tint: chTint,
-          ...(chOverprint !== undefined ? { overprint: chOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
+        const { cmyk: chCmyk, colorSpec: chColorSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          chColName,
+          { tint: chTint, overprint: chOverprint, inkManager, cmykFallback: defaultFnCmyk },
+        );
         const outlineEm = firstFinite(
           [
             ist?.outline,
@@ -584,16 +555,14 @@ export function buildFootnotePrintParts(args: {
         );
         // resolveTextRunPaint(..., "outline", ...) already inherits fill color,
         // tint, and overprint when outlineColor is omitted across all 4 layers.
-        const chOlCmyk = resolveTextPrintCmyk(colorRegistry, chOlColorName, chCmyk) ?? chCmyk;
-        const chOlColorSpec = resolveTextPrintColorSpec(colorRegistry, chOlColorName, {
-          tint: chOlTint,
-          ...(chOlOverprint !== undefined ? { overprint: chOlOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
+        const { cmyk: chOlCmyk, colorSpec: chOlColorSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          chOlColorName,
+          { tint: chOlTint, overprint: chOlOverprint, inkManager, cmykFallback: chCmyk },
+        );
         parts.chars.push({
           char: glyph.char,
-          rect: printCharRectOf(
+          rect: transformPrintRect(
             absLeftMm + glyph.xMm,
             absTopMm + glyph.yMm,
             glyph.widthMm,
@@ -615,30 +584,27 @@ export function buildFootnotePrintParts(args: {
         });
       }
       for (const deco of gBlock.decos) {
-        const explicitDecoColor = firstNonEmptyColorName(deco.colorName);
-        const decoColName = explicitDecoColor ?? (defaultFnColor !== '' ? defaultFnColor : undefined);
-        const decoTint = explicitDecoColor !== undefined
-          ? firstTint([deco.colorTint], 100)
-          : firstTint([deco.colorTint, defaultFnTint], 100);
-        const decoOverprint = explicitDecoColor !== undefined
-          ? deco.colorOverprint
-          : firstDefinedBoolean([deco.colorOverprint, defaultFnOverprint]);
-        const decoSpec = resolveTextPrintColorSpec(colorRegistry, decoColName, {
-          tint: decoTint,
-          ...(decoOverprint !== undefined ? { overprint: decoOverprint } : {}),
-          isTextOrLine: true,
-          ...(inkManager !== undefined ? { inkManager } : {}),
-        });
+        const decoPaint = resolveInheritedSlotPrintPaint(
+          deco.colorName,
+          deco.colorTint,
+          deco.colorOverprint,
+          { name: defaultFnColor, tint: defaultFnTint, overprint: defaultFnOverprint },
+        );
+        const { cmyk: decoCmyk, colorSpec: decoSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          decoPaint.name,
+          { tint: decoPaint.tint, overprint: decoPaint.overprint, inkManager, cmykFallback: defaultFnCmyk },
+        );
         parts.decorations.push({
           kind: deco.kind as PrintPostDecoration["kind"],
-          ...printCharRectOf(
+          ...transformPrintRect(
             absLeftMm + deco.xMm,
             absTopMm + deco.yMm,
             deco.widthMm,
             deco.heightMm,
             absTransform,
           ),
-          color: resolveTextPrintCmyk(colorRegistry, decoColName, defaultFnCmyk) ?? defaultFnCmyk,
+          color: decoCmyk,
           ...(decoSpec !== undefined ? { colorSpec: decoSpec } : {}),
         });
       }
@@ -646,111 +612,6 @@ export function buildFootnotePrintParts(args: {
   }
   return parts;
 }
-
-/**
- * 로컬 rect(부모-로컬 mm)에 소유 프레임의 S→P 아핀을 적용한 print rect를 만든다.
- *
- * 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 `x`/`y`는 T·로컬 원점,
- * `width`/`height`는 로컬 크기. 회전이 없으면 기존 원점 그대로
- * (byte-identical — 기존 경로와 동일한 값).
- *
- * @param x - 로컬 원점 X (mm)
- * @param y - 로컬 원점 Y (mm)
- * @param width - 로컬 너비 (mm)
- * @param height - 로컬 높이 (mm)
- * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
- * @returns print rect
- * @throws 없음
- *
- * @example
- * ```ts
- * // 회전 30° 프레임의 로컬 원점 (10, 20)은 최종 공전 위치로 전환된다:
- * printRectOf(10, 20, 50, 30, frame.absTransform);
- * ```
- */
-const printRectOf = (
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  transform: AbsTransform | undefined,
-): { x: number; y: number; width: number; height: number } => {
-  if (!transform || isIdentityTransform(transform)) {
-    return { x, y, width, height };
-  }
-  const p = applyTransform(transform, x, y);
-  return { x: p.x, y: p.y, width, height };
-}
-
-/**
- * 유효 각도가 0(ε 이내)이면 undefined를 반환한다 (omit-when-zero 규약 —
- * print 스냅샷 byte-identity의 뼈대, docs/ENGINE.md § 13.6).
- *
- * @param transform - 소유 프레임 아핀 (undefined 허용)
- * @returns 유효 각도 (도) 또는 undefined
- * @throws 없음
- *
- * @example
- * ```ts
- * rotationFieldOf(undefined);                        // → undefined (필드 생략)
- * rotationFieldDeg(frame.absTransform) === 45;         // 회전 존재 시 각도
- * ```
- */
-export function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
-  if (!transform || isIdentityTransform(transform)) return undefined;
-  const deg = effectiveRotationDeg(transform);
-  return Math.abs(deg) < ROTATION_EPSILON_DEG ? undefined : deg;
-}
-
-/**
- * 로컬 mm 점 rect(char/deco)에 소유 프레임의 S→P 아핀을 적용한다.
- *
- * 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 원점은 T·로컬 점,
- * 크기는 로컬 유지 (글자 각도는 엔트리 `rotation` 상속).
- * 회전이 없으면 기존 원점 그대로 (byte-identical).
- *
- * @param x - 로컬 X (mm)
- * @param y - 로컬 Y (mm)
- * @param width - 로컬 너비 (mm)
- * @param height - 로컬 높이 (mm)
- * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
- * @returns print rect
- * @throws 없음
- *
- * @example
- * ```ts
- * printCharRectOf(charXMm, lineTopMm, swidth, fs, engine.absTransform);
- * ```
- */
-const printCharRectOf = (
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  transform: AbsTransform | undefined,
-): { x: number; y: number; width: number; height: number } => {
-  if (!transform || isIdentityTransform(transform)) {
-    return { x, y, width, height };
-  }
-  const p = applyTransform(transform, x, y);
-  return { x: p.x, y: p.y, width, height };
-}
-
-/**
- * 변환이 병진 전용(회전 없음)인지 ε 판정한다 — 오버랩 fast-path와 동일 게이트.
- *
- * @param t - 판정할 아핀
- * @returns 회전 없음(병진 전용)이면 true
- * @throws 없음
- *
- * @example
- * ```ts
- * isIdentityTransform({ a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 }); // true
- * ```
- */
-const isIdentityTransform = (t: AbsTransform, epsilon: number = ROTATION_EPSILON_DEG): boolean => {
-  return Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
-};
 
 /**
  * inline 콘텐츠를 plain 오프셋 범위로 슬라이싱한다 (런 경계 보존).

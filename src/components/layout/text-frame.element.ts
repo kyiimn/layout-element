@@ -16,7 +16,7 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName, resolveTextFillCssColor, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName, resolveTextFillCssColor, resolveDomSurfacePaint, resolveDomRuleStrokePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -24,7 +24,6 @@ import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
 import {
   isPositiveFiniteNumber,
-  isSkippableShapePaintColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
@@ -504,7 +503,6 @@ export class LayoutTextFrameElement extends HTMLElement {
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
       const trimmedSegColor = seg.color.trim();
-      if (trimmedSegColor !== '' && isSkippableShapePaintColorName(seg.color)) continue;
       let resolvedRuleColor: string;
       let resolvedTint = seg.tint;
       let resolvedOverprint = seg.overprint;
@@ -515,21 +513,21 @@ export class LayoutTextFrameElement extends HTMLElement {
         resolvedTint = seg.tint ?? effText?.colorTint;
         resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
       }
-      if (isSkippableShapePaintColorName(resolvedRuleColor)) continue;
-      const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
-      if (cssColor === 'transparent') continue;
-      const line = document.createElement('div');
-      const linePaint = resolveDomSurfacePaint(this, {
-        kind: 'shape-stroke',
+      const ruleCssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
+      const rule = resolveDomRuleStrokePaint(this, {
         colorName: resolvedRuleColor,
         tint: resolvedTint,
         overprint: resolvedOverprint,
-        strokeWidthMm: seg.width,
+        style: seg.style,
+        widthMm: seg.width,
         ppm,
         geometryVisible: isPositiveFiniteNumber(seg.width) && seg.y2 > seg.y1,
-        preResolvedCssColor: cssColor,
+        preResolvedCssColor: ruleCssColor,
       });
-      syncDomOverprintAttr(line, linePaint.overprintActive);
+      if (rule.skip) continue;
+      const cssColor = rule.cssColor;
+      const line = document.createElement('div');
+      syncDomOverprintAttr(line, rule.overprintActive);
       Object.assign(line.style, {
         position: 'absolute',
         left: `${seg.x}mm`,

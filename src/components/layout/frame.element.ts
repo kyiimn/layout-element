@@ -3,7 +3,7 @@ import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import { isPositiveFiniteNumber, isSkippableShapePaintColorName, maxPositiveFiniteMm } from "@/engine/color-resolver";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, applyDomBackgroundPaint, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -696,7 +696,6 @@ export class LayoutFrameElement extends HTMLElement {
     this._updateResizeHandleCursors();
     this._ensureThreadPorts();
     this._refreshThreadPortsState();
-    const colorRegistry = ColorRegistry.getInstance();
 
     const tdParent = this.parentElement instanceof LayoutTableCellElement
       ? this.parentElement as LayoutTableCellElement
@@ -719,11 +718,6 @@ export class LayoutFrameElement extends HTMLElement {
       : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
-    const backgroundNone = resolvedBgCss === 'transparent';
-    const backgroundCss = this._shape === 'ellipse' || this._shape === 'line' || backgroundNone
-      ? 'transparent'
-      : resolvedBgCss + colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1);
     const hostStyle: Partial<CSSStyleDeclaration> = {
       display: this._visible === false ? 'none' : 'inline-block',
       boxSizing: 'border-box',
@@ -736,11 +730,15 @@ export class LayoutFrameElement extends HTMLElement {
       transformOrigin: 'center center',
       opacity: this._opacity !== undefined && this._opacity < 1 ? String(this._opacity) : '',
     };
-    if (!backgroundNone) hostStyle.backgroundColor = backgroundCss;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(hostRule.style, hostStyle);
-    if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
-      hostRule.style.removeProperty('background-color');
-    }
+    applyDomBackgroundPaint(hostRule.style, this, {
+      colorName: this._backgroundColor,
+      tint: this._backgroundTint,
+      opacity: this._opacity,
+      channelOpacity: this._backgroundOpacity,
+      overprint: this._backgroundOverprint,
+      forceTransparent: this._shape === 'ellipse' || this._shape === 'line',
+    });
     this._syncHostOverprintAttribute();
     if (this._opacity !== undefined && this._opacity < 0.25) {
       this.setAttribute('data-low-opacity', '');
@@ -1011,17 +1009,91 @@ export class LayoutFrameElement extends HTMLElement {
     return css !== undefined && css !== 'transparent';
   }
 
-  private _renderEllipseOverlay(): void {
-    const ppm = this._getPpm();
-    const colorRegistry = ColorRegistry.getInstance();
-
-    // 사각형/둥근 경로에서 전환 시 기존 테두리 DOM 잔여물을 제거한다(이중 렌더 방지).
+  /**
+   * 4분할 테두리 div(`_borderEls`)를 정리한다 — `activeDirs`가 주어지면
+   * 그 외 방향만, 생략하면 전체를 제거한다.
+   *
+   * @param activeDirs - 유지할 방향 집합 (생략 시 전체 제거)
+   * @returns 없음
+   */
+  private _clearBorderDivs(activeDirs?: ReadonlySet<string>): void {
     for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
+      if (activeDirs !== undefined && activeDirs.has(dir)) continue;
       if (this._borderEls[dir]) {
         this._borderEls[dir]!.remove();
         this._borderEls[dir] = null;
       }
     }
+  }
+
+  /**
+   * 타원 배경/테두리 페인트 상태를 단일 규칙으로 해석한다.
+   * `_renderEllipseOverlay`와 `_syncHostOverprintAttribute`가 공유한다.
+   *
+   * @param ppm - pixels-per-mm
+   * @returns 타원 스트로크 두께·배경/테두리 CSS·가시성·기하 가시성
+   */
+  private _resolveEllipsePaintState(ppm: number): {
+    strokeMm: number;
+    bgCss: string;
+    borderCss: string;
+    hasBorder: boolean;
+    hasBackground: boolean;
+    cx: number;
+    cy: number;
+    bgGeometryVisible: boolean;
+    borderGeometryVisible: boolean;
+  } {
+    const strokeMm = this._engine
+      ? this._engine.effectiveEllipseStrokeWidthMm
+      : maxPositiveFiniteMm([this.borderTopWidth, this.borderRightWidth, this.borderBottomWidth, this.borderLeftWidth]);
+    const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
+    const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent';
+    const hasBorder = this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
+    const trimmedBg = this._backgroundColor?.trim() ?? '';
+    const hasBackground = trimmedBg !== ''
+      && !isSkippableShapePaintColorName(this._backgroundColor)
+      && bgCss !== 'transparent';
+    const cx = (this.absWidth * ppm) / 2;
+    const cy = (this.absHeight * ppm) / 2;
+    const bgGeometryVisible = this._resolveEllipseBgGeometryVisible(cx, cy);
+    const tpx = computePositivePxFromMm(strokeMm, ppm);
+    const borderGeometryVisible = hasBorder
+      && tpx !== undefined
+      && isPositiveFiniteNumber(cx - tpx / 2)
+      && isPositiveFiniteNumber(cy - tpx / 2);
+    return { strokeMm, bgCss, borderCss, hasBorder, hasBackground, cx, cy, bgGeometryVisible, borderGeometryVisible };
+  }
+
+  /**
+   * 사각형/둥근 테두리 페인트 상태를 단일 규칙으로 해석한다.
+   * 4분할·둥근·호스트 overprint가 공유하는 테두리 CSS와 둥근 기하를 산출한다.
+   *
+   * @param ppm - pixels-per-mm
+   * @returns 테두리 CSS·스트로크 두께(mm)·px 환산 ppm·기하 가시성
+   */
+  private _resolveBorderPaintState(ppm: number): {
+    borderCss: string;
+    strokeWidthMm: number | undefined;
+    ppm: number;
+    geometryVisible: boolean;
+  } {
+    const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent';
+    const rounded = this._resolveRoundedBorderOverprintInput(ppm);
+    return {
+      borderCss,
+      strokeWidthMm: rounded.strokeWidthMm,
+      ppm: rounded.ppm,
+      geometryVisible: rounded.geometryVisible,
+    };
+  }
+
+  private _renderEllipseOverlay(): void {
+    const ppm = this._getPpm();
+    const colorRegistry = ColorRegistry.getInstance();
+
+    // 사각형/둥근 경로에서 전환 시 기존 테두리 DOM 잔여물을 제거한다(이중 렌더 방지).
+    this._clearBorderDivs();
     if (this._roundedBorderEl) {
       this._roundedBorderEl.remove();
       this._roundedBorderEl = null;
@@ -1032,17 +1104,8 @@ export class LayoutFrameElement extends HTMLElement {
       this._ellipseOverlayEl = null;
     }
 
-    const strokeMm = this._engine
-      ? this._engine.effectiveEllipseStrokeWidthMm
-      : maxPositiveFiniteMm([this.borderTopWidth, this.borderRightWidth, this.borderBottomWidth, this.borderLeftWidth]);
-    const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint);
-    const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
-    const hasBorder = this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
-    const trimmedBg = this._backgroundColor?.trim() ?? '';
-    const hasBackground = trimmedBg !== ''
-      && !isSkippableShapePaintColorName(this._backgroundColor)
-      && bgCss !== undefined
-      && bgCss !== 'transparent';
+    const ellipsePaint = this._resolveEllipsePaintState(ppm);
+    const { strokeMm, bgCss, borderCss, hasBorder, hasBackground } = ellipsePaint;
 
     // `border` 속성은 placeholder 외곽선 CSS(`:not([border])`)의 입력 계약이다 —
     // rect/rounded 경로와 동일하게 타원에서도 유지해, 타원 프레임에 직사각형
@@ -1064,10 +1127,8 @@ export class LayoutFrameElement extends HTMLElement {
 
     if (!hasBorder && !hasBackground && !hasPlaceholder) return;
 
-    const Wpx = this.absWidth * ppm;
-    const Hpx = this.absHeight * ppm;
-    const cx = Wpx / 2;
-    const cy = Hpx / 2;
+    const cx = ellipsePaint.cx;
+    const cy = ellipsePaint.cy;
     const ns = 'http://www.w3.org/2000/svg';
 
     const svg = document.createElementNS(ns, 'svg');
@@ -1094,7 +1155,7 @@ export class LayoutFrameElement extends HTMLElement {
       const bg = makeEllipse(cx, cy);
       bg.setAttribute(
         'fill',
-        (bgCss ?? 'transparent') +
+        bgCss +
         colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
       );
       const bgPaint = resolveDomSurfacePaint(this, {
@@ -1104,7 +1165,7 @@ export class LayoutFrameElement extends HTMLElement {
         overprint: this._backgroundOverprint,
         opacity: this._opacity,
         channelOpacity: this._backgroundOpacity,
-        geometryVisible: this._resolveEllipseBgGeometryVisible(cx, cy),
+        geometryVisible: ellipsePaint.bgGeometryVisible,
         preResolvedCssColor: bgCss,
       });
       syncDomOverprintAttr(bg, bgPaint.overprintActive);
@@ -1120,7 +1181,7 @@ export class LayoutFrameElement extends HTMLElement {
         if (isPositiveFiniteNumber(rx) && isPositiveFiniteNumber(ry)) {
           const stroke = makeEllipse(rx, ry);
           stroke.setAttribute('fill', 'none');
-          stroke.setAttribute('stroke', borderCss ?? 'transparent');
+          stroke.setAttribute('stroke', borderCss);
           stroke.setAttribute('stroke-width', String(tpx));
           stroke.setAttribute('stroke-linecap', 'butt');
           const style = this.borderStyle || DEFAULT_BORDER_STYLE;
@@ -1137,7 +1198,7 @@ export class LayoutFrameElement extends HTMLElement {
             opacity: this._opacity,
             strokeWidthMm: strokeMm,
             ppm,
-            geometryVisible: isPositiveFiniteNumber(rx) && isPositiveFiniteNumber(ry),
+            geometryVisible: ellipsePaint.borderGeometryVisible,
             preResolvedCssColor: borderCss,
           });
           syncDomOverprintAttr(stroke, borderPaint.overprintActive);
@@ -1174,12 +1235,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (!isPositiveFiniteNumber(ppm)) return;
 
     this.removeAttribute('border');
-    for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
-      if (this._borderEls[dir]) {
-        this._borderEls[dir]!.remove();
-        this._borderEls[dir] = null;
-      }
-    }
+    this._clearBorderDivs();
 
     const wMm = this.absWidth;
     const hMm = this.absHeight;
@@ -1352,7 +1408,6 @@ export class LayoutFrameElement extends HTMLElement {
     if (!this.isConnected || !this.parentModel) return;
 
     const ppm = this._getPpm();
-    const colorRegistry = ColorRegistry.getInstance();
 
     // 타원 경계 — 단일 SVG 오버레이(배경·테두리·placeholder)로 렌더링한다.
     if (this._shape === 'ellipse') {
@@ -1396,7 +1451,7 @@ export class LayoutFrameElement extends HTMLElement {
 
     const effectiveRadii = this._effectiveCornerRadii();
     if (hasNonZeroCornerRadius(effectiveRadii)) {
-      this._renderRoundedBorder(effectiveRadii, ppm, colorRegistry);
+      this._renderRoundedBorder(effectiveRadii, ppm);
       this._renderGuideOverlay();
       return;
     }
@@ -1409,13 +1464,14 @@ export class LayoutFrameElement extends HTMLElement {
 
     if (this._hasVisibleBorderColor() && this.borderColor) {
       this.setAttribute('border', '');
+      const borderPaintState = this._resolveBorderPaintState(ppm);
       const borderStyle: Partial<CSSStyleDeclaration> = {
         overflow: 'hidden',
         position: 'absolute',
         zIndex: String(Z_INDEX_FRAME_BORDER),
       };
       const borderInsideStyle: Partial<CSSStyleDeclaration> = {
-        borderColor: resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent',
+        borderColor: borderPaintState.borderCss,
         borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
         borderWidth: '0',
       };
@@ -1463,17 +1519,12 @@ export class LayoutFrameElement extends HTMLElement {
 
       if (activeDirs.size === 0) {
         this.removeAttribute('border');
-        for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
-          if (this._borderEls[dir]) {
-            this._borderEls[dir]!.remove();
-            this._borderEls[dir] = null;
-          }
-        }
+        this._clearBorderDivs();
         this._renderGuideOverlay();
         return;
       }
 
-      const resolvedDirBorderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
+      const resolvedDirBorderCss = borderPaintState.borderCss;
       for (const { dir, width, outerStyle, innerStyle } of directions) {
         const dirPaint = resolveDomSurfacePaint(this, {
           kind: 'shape-stroke',
@@ -1508,20 +1559,10 @@ export class LayoutFrameElement extends HTMLElement {
         }
       }
 
-      for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
-        if (!activeDirs.has(dir) && this._borderEls[dir]) {
-          this._borderEls[dir]!.remove();
-          this._borderEls[dir] = null;
-        }
-      }
+      this._clearBorderDivs(activeDirs);
     } else {
       this.removeAttribute('border');
-      for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
-        if (this._borderEls[dir]) {
-          this._borderEls[dir]!.remove();
-          this._borderEls[dir] = null;
-        }
-      }
+      this._clearBorderDivs();
     }
     this._renderGuideOverlay();
   }
@@ -1613,22 +1654,15 @@ export class LayoutFrameElement extends HTMLElement {
    *
    * @param effectiveRadii - 클램핑된 유효 외곽 반경 (mm)
    * @param ppm - pixels-per-mm (두께 px 환산)
-   * @param colorRegistry - 테두리 색상 hex 변환 레지스트리
    * @returns 없음
    * @throws 없음
    */
   private _renderRoundedBorder(
     effectiveRadii: ResolvedCornerRadii,
     ppm: number,
-    _colorRegistry: ColorRegistry,
   ): void {
     // 둥근 경로에서는 직선 4분할 테두리 div를 제거한다.
-    for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
-      if (this._borderEls[dir]) {
-        this._borderEls[dir]!.remove();
-        this._borderEls[dir] = null;
-      }
-    }
+    this._clearBorderDivs();
 
     // 직선 경로와 동일하게 면 두께가 전부 0이면 테두리 없음 취급한다 —
     // `border` 속성 유무가 placeholder 외곽선 CSS(:not([border]))의 입력이다.
@@ -1646,6 +1680,7 @@ export class LayoutFrameElement extends HTMLElement {
       return;
     }
 
+    const borderPaintState = this._resolveBorderPaintState(ppm);
     this.setAttribute('border', '');
     const pxWidth = (w: number): string => {
       const px = computePositivePxFromMm(w, ppm);
@@ -1659,23 +1694,22 @@ export class LayoutFrameElement extends HTMLElement {
       zIndex: String(Z_INDEX_FRAME_BORDER),
       borderRadius: toCssBorderRadiusMm(effectiveRadii),
       borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
-      borderColor: resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent',
+      borderColor: borderPaintState.borderCss,
       borderTopWidth: pxWidth(this.borderTopWidth),
       borderRightWidth: pxWidth(this.borderRightWidth),
       borderBottomWidth: pxWidth(this.borderBottomWidth),
       borderLeftWidth: pxWidth(this.borderLeftWidth),
     };
-    const roundedInput = this._resolveRoundedBorderOverprintInput(ppm);
     const roundedPaint = resolveDomSurfacePaint(this, {
       kind: 'shape-stroke',
       colorName: this.borderColor,
       tint: this._borderTint,
       overprint: this._borderOverprint,
       opacity: this._opacity,
-      strokeWidthMm: roundedInput.strokeWidthMm,
-      ppm: roundedInput.ppm,
-      geometryVisible: roundedInput.geometryVisible,
-      preResolvedCssColor: overlayStyle.borderColor,
+      strokeWidthMm: borderPaintState.strokeWidthMm,
+      ppm: borderPaintState.ppm,
+      geometryVisible: borderPaintState.geometryVisible,
+      preResolvedCssColor: borderPaintState.borderCss,
     });
     const roundedBorderOverprint = roundedPaint.overprintActive;
 
@@ -2219,26 +2253,8 @@ export class LayoutFrameElement extends HTMLElement {
       syncDomOverprintAttr(this, resolveHostOverprintActive([linePaint]));
       return;
     }
-    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
-    const resolvedBorderCss = resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
     if (this._shape === 'ellipse') {
-      const cx = (this.absWidth * ppm) / 2;
-      const cy = (this.absHeight * ppm) / 2;
-      const bgGeometryVisible = this._resolveEllipseBgGeometryVisible(cx, cy);
-      const strokeMm = this._engine
-        ? this._engine.effectiveEllipseStrokeWidthMm
-        : maxPositiveFiniteMm([
-            this.borderTopWidth,
-            this.borderRightWidth,
-            this.borderBottomWidth,
-            this.borderLeftWidth,
-          ]);
-      const tpx = computePositivePxFromMm(strokeMm, ppm);
-      const borderGeometryVisible =
-        this._hasVisibleBorderColor() &&
-        tpx !== undefined &&
-        isPositiveFiniteNumber(cx - tpx / 2) &&
-        isPositiveFiniteNumber(cy - tpx / 2);
+      const ellipsePaint = this._resolveEllipsePaintState(ppm);
       const bgPaint = resolveDomSurfacePaint(this, {
         kind: 'shape-fill',
         colorName: this._backgroundColor,
@@ -2246,8 +2262,8 @@ export class LayoutFrameElement extends HTMLElement {
         overprint: this._backgroundOverprint,
         opacity: this._opacity,
         channelOpacity: this._backgroundOpacity,
-        geometryVisible: bgGeometryVisible,
-        preResolvedCssColor: resolvedBgCss,
+        geometryVisible: ellipsePaint.bgGeometryVisible,
+        preResolvedCssColor: ellipsePaint.bgCss,
       });
       const borderPaint = resolveDomSurfacePaint(this, {
         kind: 'shape-stroke',
@@ -2255,15 +2271,16 @@ export class LayoutFrameElement extends HTMLElement {
         tint: this._borderTint,
         overprint: this._borderOverprint,
         opacity: this._opacity,
-        strokeWidthMm: strokeMm,
+        strokeWidthMm: ellipsePaint.strokeMm,
         ppm,
-        geometryVisible: borderGeometryVisible,
-        preResolvedCssColor: resolvedBorderCss,
+        geometryVisible: ellipsePaint.borderGeometryVisible,
+        preResolvedCssColor: ellipsePaint.borderCss,
       });
       syncDomOverprintAttr(this, resolveHostOverprintActive([bgPaint, borderPaint]));
       return;
     }
-    const roundedInput = this._resolveRoundedBorderOverprintInput(ppm);
+    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
+    const borderPaintState = this._resolveBorderPaintState(ppm);
     const rectWidth = this._engine ? this.absWidth : this._width;
     const rectHeight = this._engine ? this.absHeight : this._height;
     const bgPaint = resolveDomSurfacePaint(this, {
@@ -2282,10 +2299,10 @@ export class LayoutFrameElement extends HTMLElement {
       tint: this._borderTint,
       overprint: this._borderOverprint,
       opacity: this._opacity,
-      strokeWidthMm: roundedInput.strokeWidthMm,
-      ppm: roundedInput.ppm,
-      geometryVisible: roundedInput.geometryVisible,
-      preResolvedCssColor: resolvedBorderCss,
+      strokeWidthMm: borderPaintState.strokeWidthMm,
+      ppm: borderPaintState.ppm,
+      geometryVisible: borderPaintState.geometryVisible,
+      preResolvedCssColor: borderPaintState.borderCss,
     });
     syncDomOverprintAttr(this, resolveHostOverprintActive([bgPaint, borderPaint]));
   }

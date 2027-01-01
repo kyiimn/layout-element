@@ -1,9 +1,11 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, computePositivePxFromMm, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
+import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
+import { ColorRegistry } from "@/resource/color-registry";
+import { GenerationGate } from "@/resource/resource-loader-base";
 
 /**
  * URL 로더 함수 타입.
@@ -115,8 +117,8 @@ export class LayoutImageElement extends HTMLElement {
    */
   private _cachedResolvedUrl?: string | null;
 
-  private _renderGeneration = 0;
-  private _loadGeneration = 0;
+  private _renderGate?: GenerationGate;
+  private _loadGate?: GenerationGate;
 
   /**
    * 전역 URL 로더. 모든 `LayoutImageElement` 인스턴스가 공유한다.
@@ -226,13 +228,31 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
+    const ownerOpacity = this._resolveOwnerFrameOpacity();
+    const opacityVisible = Number.isFinite(ownerOpacity) && ownerOpacity > 0;
     const paint = resolveDomSurfacePaint(this, {
       kind: "shape-fill",
       colorName: this._colorizeColor,
       tint: this._colorizeTint,
       overprint: this._colorizeOverprint,
+      opacity: opacityVisible ? ownerOpacity : 0,
+      geometryVisible: Boolean(this._url?.trim()),
     });
     syncDomOverprintAttr(this, paint.overprintActive);
+  }
+
+  /** 소유 `<x-layout-frame>` 조상의 유효 opacity를 곱산한다 (undefined = 1). */
+  private _resolveOwnerFrameOpacity(): number {
+    let opacity = 1;
+    let el: Element | null = this.parentElement;
+    while (el) {
+      if (el.localName === 'x-layout-frame') {
+        const o = (el as unknown as { opacity?: number }).opacity;
+        opacity *= o !== undefined ? o : 1;
+      }
+      el = el.parentElement;
+    }
+    return opacity;
   }
 
   /**
@@ -350,7 +370,8 @@ export class LayoutImageElement extends HTMLElement {
    */
   async render() {
     if (!this.isConnected || !this.canvas) return;
-    const gen = ++this._renderGeneration;
+    const renderGate = (this._renderGate ??= new GenerationGate());
+    const gen = renderGate.next();
     const requestedUrl = this.url;
 
     const ctx = this.canvas.getContext('2d')!;
@@ -358,6 +379,7 @@ export class LayoutImageElement extends HTMLElement {
     if (!requestedUrl) {
       this._cachedResolvedUrl = null;
       this._fillTransparent(ctx);
+      this._syncHostOverprintAttribute();
       return;
     }
 
@@ -367,7 +389,7 @@ export class LayoutImageElement extends HTMLElement {
       resolvedUrl = this._cachedResolvedUrl;
     } else {
       resolvedUrl = await this._resolveUrl(requestedUrl);
-      if (gen !== this._renderGeneration || this.url !== requestedUrl || !this.isConnected) return;
+      if (!renderGate.isCurrent(gen) || this.url !== requestedUrl || !this.isConnected) return;
       this._cachedResolvedUrl = resolvedUrl;
     }
 
@@ -394,7 +416,7 @@ export class LayoutImageElement extends HTMLElement {
     }
 
     const img = await this._loadImage(resolvedUrl);
-    if (gen !== this._renderGeneration || this.url !== requestedUrl || !this.isConnected) return;
+    if (!renderGate.isCurrent(gen) || this.url !== requestedUrl || !this.isConnected) return;
     if (!img) {
       // 로드 실패는 표시 수준의 실패다. 엔진 rgbaData는 보존되므로(
       // _clearImageCache가 더 이상 지우지 않음), 엔진에 이미지가 있다면
@@ -477,13 +499,14 @@ export class LayoutImageElement extends HTMLElement {
       return this._imageLoadingPromise;
     }
 
-    const loadGen = ++this._loadGeneration;
+    const loadGate = (this._loadGate ??= new GenerationGate());
+    const loadGen = loadGate.next();
     this._inFlightImageSrc = src;
     this._imageLoadingPromise = new Promise<HTMLImageElement | null>((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        if (loadGen !== this._loadGeneration) {
+        if (!loadGate.isCurrent(loadGen)) {
           resolve(null);
           return;
         }
@@ -494,7 +517,7 @@ export class LayoutImageElement extends HTMLElement {
         resolve(img);
       };
       img.onerror = () => {
-        if (loadGen !== this._loadGeneration) {
+        if (!loadGate.isCurrent(loadGen)) {
           resolve(null);
           return;
         }
@@ -601,17 +624,23 @@ export class LayoutImageElement extends HTMLElement {
    * @throws 없음 — 캔버스 픽셀 API가 없는 환경에서는 무동작
    */
   private _applyColorize(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    const hex = resolveShapePaintCssColor(this._colorizeColor, 100);
-    if (!hex || hex === "transparent") return;
+    if (!this._colorizeColor) return;
     if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
-    const rgb = hexToRgb(hex);
-    if (!rgb) return;
+    let spot: { rgb: { r: number; g: number; b: number }; effectiveTint: number } | undefined;
+    try {
+      const registry = ColorRegistry.getInstance();
+      if (!registry.ready) return;
+      spot = registry.resolveColorizeSpotRgb(this._colorizeColor, this._colorizeTint ?? 100);
+    } catch {
+      return;
+    }
+    if (!spot) return;
     try {
       const imageData = ctx.getImageData(0, 0, width, height);
       const colored = colorizeGrayscalePixels(
         new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength),
-        rgb,
-        this._colorizeTint ?? 100,
+        spot.rgb,
+        spot.effectiveTint,
       );
       imageData.data.set(colored);
       ctx.putImageData(imageData, 0, 0);
@@ -693,8 +722,8 @@ export class LayoutImageElement extends HTMLElement {
     this._placedSpotInks = normalizePlacedSpotInks(data.placedSpotInks);
 
     if (urlChanged) {
-      this._renderGeneration++;
-      this._loadGeneration++;
+      this._renderGate?.invalidate();
+      this._loadGate?.invalidate();
       this._clearImageCache();
       if (this._engine) this._engine.rgbaData = null;
     }
@@ -742,10 +771,7 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
       ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
-      ...(() => {
-        const placedSpotInks = normalizePlacedSpotInks(this._placedSpotInks);
-        return placedSpotInks !== undefined ? { placedSpotInks } : {};
-      })(),
+      ...(this._placedSpotInks !== undefined ? { placedSpotInks: this._placedSpotInks } : {}),
     };
     if (!this._engine) {
       this._engine = ImageEngine.create(engineData);
@@ -834,8 +860,8 @@ export class LayoutImageElement extends HTMLElement {
   set url(value: string | undefined) {
     if (this._url === value) return;
     this._url = value;
-    this._renderGeneration++;
-    this._loadGeneration++;
+    this._renderGate?.invalidate();
+    this._loadGate?.invalidate();
     this._clearImageCache();
     this._updateEngine();
     // URL이 실제로 바뀌었으므로 이전 이미지의 픽셀은 오버랩 판정에서
@@ -855,8 +881,8 @@ export class LayoutImageElement extends HTMLElement {
    * @returns void — 실제 렌더링은 비동기(`render()`)로 진행된다.
    */
   reloadImage = (): void => {
-    this._renderGeneration++;
-    this._loadGeneration++;
+    this._renderGate?.invalidate();
+    this._loadGate?.invalidate();
     this._clearImageCache();
     if (this._engine) this._engine.rgbaData = null;
     this.render();
@@ -1106,10 +1132,7 @@ export class LayoutImageElement extends HTMLElement {
       ...(this._colorizeColor !== undefined ? { colorizeColor: this._colorizeColor } : {}),
       ...(this._colorizeTint !== undefined && this._colorizeTint !== 100 ? { colorizeTint: this._colorizeTint } : {}),
       ...(typeof this._colorizeOverprint === "boolean" ? { colorizeOverprint: this._colorizeOverprint } : {}),
-      ...(() => {
-        const placedSpotInks = normalizePlacedSpotInks(this._placedSpotInks);
-        return placedSpotInks !== undefined ? { placedSpotInks } : {};
-      })(),
+      ...(this._placedSpotInks !== undefined ? { placedSpotInks: this._placedSpotInks } : {}),
       type: this.type,
     };
   }

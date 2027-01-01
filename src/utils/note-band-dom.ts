@@ -3,14 +3,18 @@ import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-co
 import { type InheritStyle, type TextStyle } from "@/types/style";
 import {
   computePositiveOutlineStrokeMm,
-  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
-  isSkippableTextOutlineColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
-import { FontLoader } from "@/resource";
-import { resolveCssColorName, resolveOptionalCssColor } from "@/utils/css-color";
-import { resolveDomSurfacePaint, syncDomOverprintAttr } from "./dom-paint-applier";
+import { resolveFootnoteRulePaint, resolveTextOutlineCssColor } from "@/engine/paragraph-text-utils";
+import { FontLoader, ColorRegistry } from "@/resource";
+import { resolveCssColorName } from "@/utils/css-color";
+import {
+  resolveDomSurfacePaint,
+  resolveDomRuleStrokePaint,
+  resolveOverprintHostElement,
+  syncDomOverprintAttr,
+} from "./dom-paint-applier";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
 
 const GLYPH_WIDTH_RATIO_SCALE = 0.88;
@@ -73,11 +77,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
     "color",
     fallbackInheritStyle,
   );
-  const overprintHost = host instanceof Element
-    ? host
-    : (host as ShadowRoot).host instanceof Element
-      ? (host as ShadowRoot).host
-      : null;
+  const overprintHost = resolveOverprintHostElement(host as Element | ShadowRoot | null | undefined);
 
   const selector = datasetAttr === "tableFootnoteArea"
     ? ":scope > div[data-table-footnote-area]"
@@ -97,40 +97,32 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
 
   for (const gArea of areas) {
     if (gArea.rule !== null) {
-      const rulePaint = resolveInheritedSlotPaint(
-        gArea.rule.colorName,
-        gArea.rule.tint,
-        gArea.rule.overprint,
-        inheritedDefaultPaint,
+      const rulePaint = resolveFootnoteRulePaint(
+        { colorName: gArea.rule.colorName, tint: gArea.rule.tint, overprint: gArea.rule.overprint },
+        { name: inheritedDefaultPaint.name, tint: inheritedDefaultPaint.tint, overprint: inheritedDefaultPaint.overprint },
       );
-      const trimmedRuleColor = rulePaint.name.trim();
-      const skipRule = trimmedRuleColor !== "" && isSkippableShapePaintColorName(rulePaint.name);
-      if (isPositiveFiniteNumber(gArea.rule.weightMm) && !skipRule) {
-        const ruleColorKey = resolveImplicitBlackColorName(rulePaint.name);
-        const ruleCssColor = resolveCssColorName(rulePaint.name, rulePaint.tint);
-        // WU-P58-09 (C-05): decoEl(line 145) 및 columnRule과 대칭 — transparent 해석 시 빈 DOM 노드 생략
-        if (ruleCssColor !== "transparent") {
-          const ruleEl = document.createElement("div");
-          ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
-            ? "rule"
-            : `rule-${gArea.colLeftMm}`;
-          ruleEl.style.position = "absolute";
-          ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
-          ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
-          ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-          ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleCssColor}`;
-          const rulePaintResult = resolveDomSurfacePaint(overprintHost, {
-            kind: "shape-stroke",
-            colorName: ruleColorKey,
-            tint: rulePaint.tint,
-            overprint: rulePaint.overprint,
-            strokeWidthMm: gArea.rule.weightMm,
-            preResolvedCssColor: ruleCssColor,
-          });
-          syncDomOverprintAttr(ruleEl, rulePaintResult.overprintActive);
-          ruleEl.style.pointerEvents = "none";
-          host.appendChild(ruleEl);
-        }
+      const ruleCssColor = resolveCssColorName(rulePaint.colorName, rulePaint.tint);
+      const ruleStroke = resolveDomRuleStrokePaint(overprintHost, {
+        colorName: rulePaint.colorName,
+        tint: rulePaint.tint,
+        overprint: rulePaint.overprint,
+        style: gArea.rule.style,
+        widthMm: gArea.rule.weightMm,
+        preResolvedCssColor: ruleCssColor,
+      });
+      if (!ruleStroke.skip) {
+        const ruleEl = document.createElement("div");
+        ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
+          ? "rule"
+          : `rule-${gArea.colLeftMm}`;
+        ruleEl.style.position = "absolute";
+        ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
+        ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
+        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleStroke.cssColor}`;
+        syncDomOverprintAttr(ruleEl, ruleStroke.overprintActive);
+        ruleEl.style.pointerEvents = "none";
+        host.appendChild(ruleEl);
       }
     }
     for (const gBlock of gArea.blocks) {
@@ -230,21 +222,22 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             "outline",
             fallbackInheritStyle,
           );
-          if (!isSkippableTextOutlineColorName(outlinePaint.name)) {
+          const outlineCssColor = resolveTextOutlineCssColor(
+            ColorRegistry.getInstance(),
+            { name: outlinePaint.name, tint: outlinePaint.tint },
+          );
+          if (outlineCssColor !== undefined) {
             const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
-            const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
-            if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {
-              span.style.webkitTextStroke = `${outlineStrokeMm}mm ${outlineCssColor}`;
-              const outlinePaintResult = resolveDomSurfacePaint(overprintHost, {
-                kind: "text-outline",
-                colorName: outlineKey,
-                tint: outlinePaint.tint,
-                overprint: outlinePaint.overprint,
-                strokeWidthMm: outlineStrokeMm,
-                preResolvedCssColor: outlineCssColor,
-              });
-              outlineOverprint = outlinePaintResult.overprintActive;
-            }
+            span.style.webkitTextStroke = `${outlineStrokeMm}mm ${outlineCssColor}`;
+            const outlinePaintResult = resolveDomSurfacePaint(overprintHost, {
+              kind: "text-outline",
+              colorName: outlineKey,
+              tint: outlinePaint.tint,
+              overprint: outlinePaint.overprint,
+              strokeWidthMm: outlineStrokeMm,
+              preResolvedCssColor: outlineCssColor,
+            });
+            outlineOverprint = outlinePaintResult.overprintActive;
           }
         }
         syncDomOverprintAttr(span, fillPaintResult.overprintActive || outlineOverprint);

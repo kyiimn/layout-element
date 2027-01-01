@@ -2497,7 +2497,8 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       cell.cellDiagonalWidth = 0.5;
       expect(cell.cellDiagonalWidth).toBe(0.5);
 
-      // P2B-03: FrameEngine borderStyle='none' suppresses borderColorSpec while preserving legacy color
+      // P1B-01 (supersedes P2B-03): FrameEngine borderStyle='none' suppresses both
+      // borderColorSpec and legacy color (hasVisibleBorder === false gates both).
       const colorEng = ColorRegistryEngineImpl.create();
       colorEng.init({ ...createDefaultSystemSwatches(), SpotA: makeSpot("SpotA") });
       const fontEng = FontLoaderEngineImpl.create();
@@ -2566,7 +2567,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const framePost = post.find((item) => item.data.id === "f-p561");
       expect(framePost).toBeDefined();
       expect(framePost?.colorSpec).toBeUndefined();
-      expect(framePost?.color).toBeDefined();
+      expect(framePost?.color).toBeUndefined();
 
       // P2B-03: TableEngine diagonalWidth: 0 omits diagonal print entry
       const tblPost = post.find((item) => item.diagonals !== undefined);

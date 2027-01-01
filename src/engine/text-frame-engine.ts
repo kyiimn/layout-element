@@ -11,8 +11,9 @@ import {
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
-import { isPositiveFiniteNumber, isPrototypePollutionKey, isSkippableShapePaintColorName, normalizeReservedLookupName } from "./color-resolver";
-import { SYSTEM_SWATCH_BLACK, type InkManagerConfig } from "@/types";
+import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName, getInkManagerKey } from "./color-resolver";
+import { formatBlackFallbackTintHex } from "./spot-color/surface-paint-engine";
+import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -166,7 +167,7 @@ import {
   createNoParentError,
 } from "./types";
 import { _LRU } from "./lru-engine";
-import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
+import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstNonEmpty, resolveTextOutlineCssColor, styleShallowEqual } from "./paragraph-text-utils";
 import { normalizeOptionalTint } from "./tint";
 import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
@@ -353,6 +354,18 @@ export type TextFrameEngineData = {
  * 1. `_initLayoutMetrics()` - fontSize, lineGap, lineHeight 초기화
  * 2. `layoutStructure()` - 컬럼 폭/ppm 계산, `layoutText()` - 텍스트 래핑 수행
  */
+
+/** 장식선(밑줄/취소선) 병합 런 — `_collectPartDecorationRuns`의 반환 단위 (좌표·색상 미해석). */
+type PartDecorationRun = {
+  kind: 'underline' | 'breakline';
+  colorName: string;
+  colorTint: number;
+  colorOverprint: boolean | undefined;
+  thickness: number;
+  startMm: number;
+  endMm: number;
+};
+
 export class TextFrameEngine {
   private _id: string | undefined;
   private _zIndex: number | undefined;
@@ -602,7 +615,7 @@ export class TextFrameEngine {
     stylesRef?: readonly NamedStyleDefinition[];
     paragraphsRef?: ParagraphBlockStyle[];
     colorRev: number;
-    inkManagerRef: InkManagerConfig | undefined;
+    inkManagerKey: string;
   } | null = null;
 
   /**
@@ -2512,7 +2525,7 @@ export class TextFrameEngine {
         || this._layoutCache.stylesRef !== this._namedStyles
         || this._layoutCache.paragraphsRef !== this._paragraphs
         || this._layoutCache.colorRev !== (this._resources.colorRegistry.revision ?? 0)
-        || this._layoutCache.inkManagerRef !== this._resources.inkManager) {
+        || this._layoutCache.inkManagerKey !== getInkManagerKey(this._resources.inkManager)) {
         this._refreshInlineStylesOnly();
       }
       this._caretHint = undefined;
@@ -2615,7 +2628,7 @@ export class TextFrameEngine {
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
       colorRev: this._resources.colorRegistry.revision ?? 0,
-      inkManagerRef: this._resources.inkManager,
+      inkManagerKey: getInkManagerKey(this._resources.inkManager),
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -2694,7 +2707,7 @@ export class TextFrameEngine {
     this._drawListCache = null;
     if (this._layoutCache !== null) {
       this._layoutCache.colorRev = this._resources.colorRegistry.revision ?? 0;
-      this._layoutCache.inkManagerRef = this._resources.inkManager;
+      this._layoutCache.inkManagerKey = getInkManagerKey(this._resources.inkManager);
     }
   }
 
@@ -3119,7 +3132,7 @@ export class TextFrameEngine {
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
       colorRev: this._resources.colorRegistry.revision ?? 0,
-      inkManagerRef: this._resources.inkManager,
+      inkManagerKey: getInkManagerKey(this._resources.inkManager),
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -3162,6 +3175,124 @@ export class TextFrameEngine {
   }
 
   /**
+   * 밑줄/취소선 트랙을 글자 단위로 스캔해 연속 런(색상·tint·overprint 동일)으로 병합한다.
+   *
+   * `_computeDecorations`(런 장식 rect)와 `getCompositionMarkerRects`(조합 마커 underline)의
+   * 글자→트랙 분할 루프를 통합한 단일 소스다. 트랙 분할(색상/tint/overprint 변경 시
+   * flush)·최대 두께 병합·`charSkip`(탭/범위 필터) 시 flush를 그대로 보존한다.
+   * 좌표(x/y)·색상 해석은 호출자가 수행한다 — 두 소비처의 좌표계(문단 로컬 vs 지면
+   * 절대)와 색상 해석 시점(즉시 vs 지연)이 다르기 때문이다.
+   *
+   * @param part - 파트 데이터
+   * @param stripStart - strip 시작 raw 인덱스
+   * @param stripEnd - strip 끝 raw 인덱스
+   * @param baseFontSizeMm - 기본 글자 크기 (mm)
+   * @param eff - 유효 텍스트 스타일 (underline/breakline 폴백 플래그)
+   * @param options.forceUnderline - underline을 조합 마커로 강제 활성 (기본 false)
+   * @param options.charSkip - flush 후 건너뛸 raw 인덱스 판정 (탭/범위 필터)
+   * @returns 병합된 장식 런 배열 (좌표·색상 미해석)
+   * @throws 없음
+   */
+  private _collectPartDecorationRuns(
+    part: TextPartData,
+    stripStart: number,
+    stripEnd: number,
+    baseFontSizeMm: number,
+    eff: TextStyle,
+    options: {
+      forceUnderline?: boolean;
+      charSkip?: (i: number) => boolean;
+    } = {},
+  ): PartDecorationRun[] {
+    // 밑줄/취소선 트랙을 독립 유지 — 한 글자에 둘 다 활성이면 두 rect가 모두 산출된다.
+    const runs: Record<'underline' | 'breakline', {
+      active: boolean; colorName: string; colorTint: number; colorOverprint: boolean | undefined; thickness: number; startMm: number; endMm: number;
+    }> = {
+      underline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
+      breakline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
+    };
+    type Track = typeof runs['underline'];
+    const collected: PartDecorationRun[] = [];
+    const flushTrack = (track: Track, kind: 'underline' | 'breakline'): void => {
+      if (!track.active) return;
+      collected.push({
+        kind,
+        colorName: track.colorName,
+        colorTint: track.colorTint,
+        colorOverprint: track.colorOverprint,
+        thickness: track.thickness,
+        startMm: track.startMm,
+        endMm: track.endMm,
+      });
+      track.active = false;
+    };
+
+    for (let i = stripStart; i < stripEnd; i++) {
+      if (options.charSkip?.(i)) {
+        flushTrack(runs.underline, 'underline');
+        flushTrack(runs.breakline, 'breakline');
+        continue;
+      }
+
+      const inlineStyle = part.inlineStyles?.[i];
+      const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
+      const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
+
+      const ulPaint = resolveTextDecorationPaint(
+        inlineStyle,
+        this.declaredTextStyle,
+        this.inheritStyle ?? {},
+        "underline",
+      );
+      const blPaint = resolveTextDecorationPaint(
+        inlineStyle,
+        this.declaredTextStyle,
+        this.inheritStyle ?? {},
+        "breakline",
+      );
+      const ulColorName = ulPaint.name;
+      const blColorName = blPaint.name;
+      const ulTint = ulPaint.tint;
+      const blTint = blPaint.tint;
+      const ulOverprint = ulPaint.overprint;
+      const blOverprint = blPaint.overprint;
+      const ulOn = options.forceUnderline ? true : (inlineStyle?.underline ?? eff.underline!) === true;
+      const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
+
+      const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+      const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
+
+      for (const kind of ['underline', 'breakline'] as const) {
+        const track = runs[kind];
+        const on = kind === 'underline' ? ulOn : blOn;
+        const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
+        const tintForKind = kind === 'underline' ? ulTint : blTint;
+        const overprintForKind = kind === 'underline' ? ulOverprint : blOverprint;
+        if (!on) {
+          flushTrack(track, kind);
+          continue;
+        }
+        if (track.active && colorNameForKind === track.colorName && tintForKind === track.colorTint && overprintForKind === track.colorOverprint) {
+          track.endMm = charEndMm;
+          track.thickness = Math.max(track.thickness, thickness);
+        } else {
+          flushTrack(track, kind);
+          track.active = true;
+          track.colorName = colorNameForKind;
+          track.colorTint = tintForKind;
+          track.colorOverprint = overprintForKind;
+          track.thickness = thickness;
+          track.startMm = charStartMm;
+          track.endMm = charEndMm;
+        }
+      }
+    }
+    flushTrack(runs.underline, 'underline');
+    flushTrack(runs.breakline, 'breakline');
+    return collected;
+  }
+
+  /**
    * 장식선(밑줄/취소선) 구간 rect를 산출해 `TextPartData.decorationRects`를 채운다.
    *
    * 레이아웃 후처리 패스로, `charOffsets`(수평)과 `line.maxFontSize`/`lineHeight`(수직)가
@@ -3200,7 +3331,6 @@ export class TextFrameEngine {
 
     const eff = this.effectiveTextStyle;
     const baseFontSizeMm = eff.fontSize!;
-    const colorRegistry = this._resources.colorRegistry;
 
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
@@ -3221,107 +3351,65 @@ export class TextFrameEngine {
             continue;
           }
           const rects: TextDecorationRect[] = [];
-          // 밑줄/취소선 트랙을 독립 유지 — 한 글자에 둘 다 활성이면 두 rect가 모두 산출된다.
-          const runs: Record<'underline' | 'breakline', {
-            active: boolean; color: string; colorName: string; colorTint: number; colorOverprint: boolean | undefined; thickness: number; startMm: number; endMm: number;
-          }> = {
-            underline: { active: false, color: '', colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
-            breakline: { active: false, color: '', colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
-          };
-          type Track = typeof runs['underline'];
-
-          const flushTrack = (track: Track, kind: 'underline' | 'breakline'): void => {
-            if (!track.active) return;
+          const charBottomMm = line.maxFontSize ?? baseFontSizeMm;
+          const runs = this._collectPartDecorationRuns(
+            part,
+            stripStart,
+            stripEnd,
+            baseFontSizeMm,
+            eff,
+            { charSkip: (i) => part.content[i] === RIGHT_INDENT_TAB_CHAR },
+          );
+          for (const run of runs) {
             // rect.y는 **라인 top 기준**(누적 top 미포함 — DOM이 파트를 라인에
             // 배치하므로 라인 누적은 소비처가 추가한다). 수직 앵커는 getCharRect/
             // genCharStyle의 검증된 규칙(글자 하단 고정: lineTop + lineMaxFontSize)을 따른다.
-            const charBottomMm = line.maxFontSize ?? baseFontSizeMm;
-            const yForKind = kind === 'underline'
-              ? charBottomMm - track.thickness
-              : charBottomMm / 2 - track.thickness / 2;
+            const yForKind = run.kind === 'underline'
+              ? charBottomMm - run.thickness
+              : charBottomMm / 2 - run.thickness / 2;
             rects.push({
-              kind,
-              x: track.startMm,
+              kind: run.kind,
+              x: run.startMm,
               y: yForKind,
-              width: track.endMm - track.startMm,
-              height: track.thickness,
-              color: track.color,
-              colorName: track.colorName,
-              colorTint: track.colorTint,
-              ...(track.colorOverprint !== undefined ? { colorOverprint: track.colorOverprint } : {}),
+              width: run.endMm - run.startMm,
+              height: run.thickness,
+              color: this._resolveDecorationColor(run.colorName, run.colorTint),
+              colorName: run.colorName,
+              colorTint: run.colorTint,
+              ...(run.colorOverprint !== undefined ? { colorOverprint: run.colorOverprint } : {}),
             });
-            track.active = false;
-          };
-
-          for (let i = stripStart; i < stripEnd; i++) {
-            const char = part.content[i]!;
-            if (char === RIGHT_INDENT_TAB_CHAR) {
-              flushTrack(runs.underline, 'underline');
-              flushTrack(runs.breakline, 'breakline');
-              continue;
-            }
-
-            const inlineStyle = part.inlineStyles?.[i];
-            const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
-            const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
-
-            const ulPaint = resolveTextDecorationPaint(
-              inlineStyle,
-              this.declaredTextStyle,
-              this.inheritStyle ?? {},
-              "underline",
-            );
-            const blPaint = resolveTextDecorationPaint(
-              inlineStyle,
-              this.declaredTextStyle,
-              this.inheritStyle ?? {},
-              "breakline",
-            );
-            const ulColorName = ulPaint.name;
-            const blColorName = blPaint.name;
-            const ulTint = ulPaint.tint;
-            const blTint = blPaint.tint;
-            const ulOverprint = ulPaint.overprint;
-            const blOverprint = blPaint.overprint;
-            const ulOn = (inlineStyle?.underline ?? eff.underline!) === true;
-            const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
-
-            const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
-            const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
-
-            for (const kind of ['underline', 'breakline'] as const) {
-              const track = runs[kind];
-              const on = kind === 'underline' ? ulOn : blOn;
-              const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
-              const tintForKind = kind === 'underline' ? ulTint : blTint;
-              const overprintForKind = kind === 'underline' ? ulOverprint : blOverprint;
-              if (!on) {
-                flushTrack(track, kind);
-                continue;
-              }
-              if (track.active && colorNameForKind === track.colorName && tintForKind === track.colorTint && overprintForKind === track.colorOverprint) {
-                track.endMm = charEndMm;
-                track.thickness = Math.max(track.thickness, thickness);
-              } else {
-                flushTrack(track, kind);
-                track.active = true;
-                const effectiveDecoKey = colorNameForKind.trim() !== '' ? colorNameForKind : SYSTEM_SWATCH_BLACK;
-                track.color = colorRegistry.getCSSColor(effectiveDecoKey, tintForKind);
-                track.colorName = colorNameForKind;
-                track.colorTint = tintForKind;
-                track.colorOverprint = overprintForKind;
-                track.thickness = thickness;
-                track.startMm = charStartMm;
-                track.endMm = charEndMm;
-              }
-            }
           }
-          flushTrack(runs.underline, 'underline');
-          flushTrack(runs.breakline, 'breakline');
 
           part.decorationRects = rects.length > 0 ? rects : undefined;
         }
       }
+    }
+  }
+
+  /**
+   * 장식선 색상을 해석한다 — 레지스트리 미준비 시 순수 엔진 폴백을 적용한다.
+   *
+   * `colorRegistry.getCSSColor`는 레지스트리가 준비되기 전에 호출하면
+   * `Error: color map is not ready`를 던진다(조합 커서 등 조기 배치 경로에서 발생).
+   * 준비되지 않았거나 조회가 던지면 `[Black]` tint 폴백(`formatBlackFallbackTintHex`)으로
+   * 해석해 크래시를 방지한다. 준비된 경우 기존 `getCSSColor` 호출/결과를 그대로 유지한다.
+   *
+   * @param colorName - 장식선 색상명 (빈 문자열이면 `SYSTEM_SWATCH_BLACK` 폴백)
+   * @param colorTint - 장식선 tint (0–100)
+   * @returns CSS 색상 문자열
+   * @throws 없음
+   */
+  private _resolveDecorationColor(colorName: string, colorTint: number): string {
+    const registry = this._resources.colorRegistry;
+    if (!registry.ready) {
+      return formatBlackFallbackTintHex(colorTint);
+    }
+    const lookup = colorName.trim() !== '' ? colorName : SYSTEM_SWATCH_BLACK;
+    try {
+      return registry.getCSSColor(lookup, colorTint);
+    } catch {
+      // 준비 플래그와 실제 조회 사이의 레이스/미해석 스와치를 순수 폴백으로 흡수한다.
+      return formatBlackFallbackTintHex(colorTint);
     }
   }
 
@@ -5646,11 +5734,11 @@ export class TextFrameEngine {
       this.inheritStyle ?? {},
       "outline",
     );
-    const trimmedOutline = rawOutlineName.trim();
-    if (trimmedOutline !== "" && isSkippableShapePaintColorName(rawOutlineName)) return undefined;
-    const effectiveOutlineKey = trimmedOutline !== "" ? rawOutlineName : SYSTEM_SWATCH_BLACK;
-    const outlineCssColor = this._resources.colorRegistry.getCSSColor(effectiveOutlineKey, outlineTint);
-    if (!outlineCssColor || outlineCssColor === "transparent") return undefined;
+    const outlineCssColor = resolveTextOutlineCssColor(this._resources.colorRegistry, {
+      name: rawOutlineName,
+      tint: outlineTint,
+    });
+    if (outlineCssColor === undefined) return undefined;
     return `${outlineEm * fontSizeMm}mm ${outlineCssColor}`;
   }
 
@@ -6378,94 +6466,36 @@ export class TextFrameEngine {
           const { stripStart, stripEnd } = this._computeStripRange(part, line, p);
           const lineMaxFs = line.maxFontSize ?? baseFontSizeMm;
           const charBottomMm = lineMaxFs;
-          type Track = { active: boolean; colorName: string; colorTint: number; colorOverprint: boolean | undefined; thickness: number; startMm: number; endMm: number };
-          const tracks: Record<'underline' | 'breakline', Track> = {
-            underline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
-            breakline: { active: false, colorName: '', colorTint: 100, colorOverprint: undefined, thickness: 0, startMm: 0, endMm: 0 },
-          };
-          const flushTrack = (kind: 'underline' | 'breakline'): void => {
-            const track = tracks[kind];
-            if (!track.active) return;
-            const yForKind = kind === 'underline'
-              ? charBottomMm - track.thickness
-              : charBottomMm / 2 - track.thickness / 2;
+          const runs = this._collectPartDecorationRuns(
+            part,
+            stripStart,
+            stripEnd,
+            baseFontSizeMm,
+            eff,
+            {
+              forceUnderline: true,
+              charSkip: (i) => {
+                const plainIdx = partRangeStart + i;
+                return plainIdx < ccStart || plainIdx >= ccEnd;
+              },
+            },
+          );
+          for (const run of runs) {
+            const yForKind = run.kind === 'underline'
+              ? charBottomMm - run.thickness
+              : charBottomMm / 2 - run.thickness / 2;
             rects.push({
-              kind,
-              x: this._data.parentAbsRect.absLeft + columnLeftMm + partAbsLeftMm + track.startMm,
+              kind: run.kind,
+              x: this._data.parentAbsRect.absLeft + columnLeftMm + partAbsLeftMm + run.startMm,
               y: lineTopMm + yForKind,
-              width: track.endMm - track.startMm,
-              height: track.thickness,
-              color: this._resources.colorRegistry.getCSSColor(
-                track.colorName.trim() !== '' ? track.colorName : SYSTEM_SWATCH_BLACK,
-                track.colorTint,
-              ),
-              colorName: track.colorName,
-              colorTint: track.colorTint,
-              ...(track.colorOverprint !== undefined ? { colorOverprint: track.colorOverprint } : {}),
+              width: run.endMm - run.startMm,
+              height: run.thickness,
+              color: this._resolveDecorationColor(run.colorName, run.colorTint),
+              colorName: run.colorName,
+              colorTint: run.colorTint,
+              ...(run.colorOverprint !== undefined ? { colorOverprint: run.colorOverprint } : {}),
             });
-            track.active = false;
-          };
-
-          for (let i = stripStart; i < stripEnd; i++) {
-            const plainIdx = partRangeStart + i;
-            if (plainIdx < ccStart || plainIdx >= ccEnd) {
-              flushTrack('underline');
-              flushTrack('breakline');
-              continue;
-            }
-            const inlineStyle = part.inlineStyles?.[i];
-            const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
-            const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
-            const ulPaint = resolveTextDecorationPaint(
-              inlineStyle,
-              this.declaredTextStyle,
-              this.inheritStyle ?? {},
-              "underline",
-            );
-            const blPaint = resolveTextDecorationPaint(
-              inlineStyle,
-              this.declaredTextStyle,
-              this.inheritStyle ?? {},
-              "breakline",
-            );
-            const ulColorName = ulPaint.name;
-            const blColorName = blPaint.name;
-            const ulTint = ulPaint.tint;
-            const blTint = blPaint.tint;
-            const ulOverprint = ulPaint.overprint;
-            const blOverprint = blPaint.overprint;
-            // underline은 조합 마커로 강제 활성 — breakline만 런 설정 폴백.
-            const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
-            const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
-            const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
-
-            for (const kind of ['underline', 'breakline'] as const) {
-              const track = tracks[kind];
-              const on = kind === 'underline' ? true : blOn;
-              const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
-              const tintForKind = kind === 'underline' ? ulTint : blTint;
-              const overprintForKind = kind === 'underline' ? ulOverprint : blOverprint;
-              if (!on) {
-                flushTrack(kind);
-                continue;
-              }
-              if (track.active && colorNameForKind === track.colorName && tintForKind === track.colorTint && overprintForKind === track.colorOverprint) {
-                track.endMm = charEndMm;
-                track.thickness = Math.max(track.thickness, thickness);
-              } else {
-                flushTrack(kind);
-                track.active = true;
-                track.colorName = colorNameForKind;
-                track.colorTint = tintForKind;
-                track.colorOverprint = overprintForKind;
-                track.thickness = thickness;
-                track.startMm = charStartMm;
-                track.endMm = charEndMm;
-              }
-            }
           }
-          flushTrack('underline');
-          flushTrack('breakline');
 
           partStartMm += part.width;
         }
@@ -7426,7 +7456,10 @@ export class TextFrameEngine {
   /**
    * 새 `data`가 현재 `_data`와 레이아웃 입력으로 동등한지 판정한다.
    * 비교 방식은 레이아웃 입력 해시의 소비 필드 커버리지를 기준으로 한다:
-   * - `content`, `overlayEngines`, `parentAbsRect`, `resources`, `parentFrame`, `id`, `zIndex` — 참조 비교
+   * - `content`, `overlayEngines`, `parentAbsRect`, `parentFrame`, `id`, `zIndex` — 참조 비교
+   * - `resources` — 참조 또는 값 비교(`_resourcesEquivalent`: ppm/fontLoader/colorRegistry 참조 +
+   *   `getInkManagerKey` 값). `PageEngine.resources`/`DocumentEngine.resources`가
+   *   호출마다 방어적 클론 객체를 만들어도 동일 값이면 캐시를 소각하지 않는다(RB-03).
    * - `column`, `gap` — `valueEqual` (number | number[] 값 비교)
    * - `paragraphStyle`, `textStyle`, `inheritStyle` — 얕은 필드 비교
    *   (`extractData` 왕복이 스타일을 매번 새 객체로 조립하는 것을 흡수)
@@ -7442,7 +7475,7 @@ export class TextFrameEngine {
       && next.paragraphs === prev.paragraphs
       && next.overlayEngines === prev.overlayEngines
       && next.parentAbsRect === prev.parentAbsRect
-      && next.resources === prev.resources
+      && this._resourcesEquivalent(next.resources, prev.resources)
       && next.parentFrame === prev.parentFrame
       && next.id === prev.id
       && next.zIndex === prev.zIndex
@@ -7454,6 +7487,31 @@ export class TextFrameEngine {
       && styleShallowEqual(next.paragraphStyle, prev.paragraphStyle)
       && styleShallowEqual(next.textStyle, prev.textStyle)
       && styleShallowEqual(next.inheritStyle as Record<string, unknown>, prev.inheritStyle as Record<string, unknown>)
+    );
+  }
+
+  /**
+   * 엔진 리소스 번들이 레이아웃 입력으로 동등한지 판정한다(RB-03).
+   *
+   * `PageEngine.resources`와 `DocumentEngine.resources`는 방어적 불변성을 위해
+   * 호출마다 새 객체와 `cloneInkManagerConfig` 클론을 반환한다. 참조 비교만
+   * 사용하면 동일 값의 반복 주입이 `_layoutCache`를 불필요하게 소각하므로,
+   * ppm·fontLoader·colorRegistry 참조는 동일성으로, inkManager는 결정적
+   * `getInkManagerKey` 값으로 비교한다. 실제 값이 바뀐 경우에는 즉시 불동등으로
+   * 판정해 캐시를 무효화한다.
+   *
+   * @param next - 새 리소스 번들
+   * @param prev - 기존 리소스 번들
+   * @returns 레이아웃 입력이 동등하면 true
+   * @throws 없음
+   */
+  private _resourcesEquivalent(next: EngineResources, prev: EngineResources): boolean {
+    if (next === prev) return true;
+    return (
+      next.ppm === prev.ppm &&
+      next.fontLoader === prev.fontLoader &&
+      next.colorRegistry === prev.colorRegistry &&
+      getInkManagerKey(next.inkManager) === getInkManagerKey(prev.inkManager)
     );
   }
 

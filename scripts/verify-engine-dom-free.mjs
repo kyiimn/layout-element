@@ -12,47 +12,13 @@
  *
  * @file scripts/verify-engine-dom-free.mjs
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ts, collectTs, unwrapExpression, createStaticStringFolder } from './lib/ast-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(process.argv[2] ?? join(__dirname, '..', 'src', 'engine'));
-
-/**
- * TypeScript Compiler AST 파서를 로드한다.
- * - `typescript` 패키지가 `createSourceFile`을 제공하면(TS 5.x/6.x) 직접 사용한다.
- * - 워크스페이스 기본이 TS 7.x 네이티브 바이너리(JS AST API 미포함)인 경우,
- *   모노레포 `node_modules/.pnpm/typescript@*` 내 JS 컴파일러(최신 버전 우선)를 폴백으로 사용한다.
- */
-async function loadTypeScriptParser() {
-  try {
-    const mod = await import('typescript');
-    const ts = mod.default ?? mod;
-    if (typeof ts?.createSourceFile === 'function') return ts;
-  } catch {
-    // fall through to pnpm store lookup
-  }
-  const searchRoots = [
-    join(__dirname, '..', '..', '..', 'node_modules', '.pnpm'),
-    join(__dirname, '..', 'node_modules', '.pnpm'),
-  ];
-  for (const pnpmDir of searchRoots) {
-    if (!existsSync(pnpmDir)) continue;
-    const dirs = readdirSync(pnpmDir)
-      .filter((name) => name.startsWith('typescript@'))
-      .sort()
-      .reverse();
-    for (const name of dirs) {
-      const candidate = join(pnpmDir, name, 'node_modules', 'typescript', 'lib', 'typescript.js');
-      if (!existsSync(candidate)) continue;
-      const mod = await import(pathToFileURL(candidate).href);
-      const ts = mod.default ?? mod;
-      if (typeof ts?.createSourceFile === 'function') return ts;
-    }
-  }
-  throw new Error('Could not locate a TypeScript package exporting createSourceFile().');
-}
 
 const FORBIDDEN_REFERENCE_GLOBALS = new Set([
   'window',
@@ -61,6 +27,7 @@ const FORBIDDEN_REFERENCE_GLOBALS = new Set([
   'location',
   'screen',
   'history',
+  'matchMedia',
   'Image',
   'Range',
 ]);
@@ -151,32 +118,6 @@ const FORBIDDEN_GLOBAL_PROPS = new Set([
   'eval',
 ]);
 
-/** 재귀적으로 `.ts` 파일을 수집한다. */
-function collectTs(dir, out = []) {
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) collectTs(p, out);
-    else if (extname(p) === '.ts') out.push(p);
-  }
-  return out;
-}
-
-const ts = await loadTypeScriptParser();
-
-function unwrapExpression(expr) {
-  let current = expr;
-  while (
-    ts.isParenthesizedExpression(current) ||
-    ts.isAsExpression(current) ||
-    ts.isSatisfiesExpression(current) ||
-    ts.isTypeAssertionExpression(current) ||
-    ts.isNonNullExpression(current)
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
 function evalStaticNumberFromScope(expr, scopeStack, depth = 0) {
   if (!expr || depth > 8) return undefined;
   const u = unwrapExpression(expr);
@@ -215,35 +156,9 @@ function extractStringCodeMethodName(expr) {
 
 function extractStaticString(expr, scopeStack) {
   if (!expr) return undefined;
+  const folded = createStaticStringFolder(scopeStack)(expr);
+  if (folded !== undefined) return folded;
   const unwrapped = unwrapExpression(expr);
-  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
-    return unwrapped.text;
-  }
-  if (ts.isIdentifier(unwrapped) && Array.isArray(scopeStack)) {
-    for (let i = scopeStack.length - 1; i >= 0; i--) {
-      if (scopeStack[i].stringConsts.has(unwrapped.text)) {
-        return scopeStack[i].stringConsts.get(unwrapped.text);
-      }
-      if (scopeStack[i].bindings.has(unwrapped.text)) return undefined;
-    }
-  }
-  if (
-    ts.isBinaryExpression(unwrapped) &&
-    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
-  ) {
-    const left = extractStaticString(unwrapped.left, scopeStack);
-    const right = extractStaticString(unwrapped.right, scopeStack);
-    if (left !== undefined && right !== undefined) return left + right;
-  }
-  if (ts.isTemplateExpression(unwrapped)) {
-    let out = unwrapped.head.text;
-    for (const span of unwrapped.templateSpans) {
-      const part = extractStaticString(span.expression, scopeStack);
-      if (part === undefined) return undefined;
-      out += part + span.literal.text;
-    }
-    return out;
-  }
   if (ts.isCallExpression(unwrapped) && Array.isArray(scopeStack)) {
     const callee = unwrapExpression(unwrapped.expression);
     {
@@ -293,46 +208,6 @@ function extractStaticString(expr, scopeStack) {
             return undefined;
           }
         }
-      }
-    }
-    if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'join') {
-      const arrayExpr = unwrapExpression(callee.expression);
-      let parts;
-      let allStatic = false;
-      if (ts.isArrayLiteralExpression(arrayExpr)) {
-        parts = [];
-        allStatic = true;
-        for (const el of arrayExpr.elements) {
-          if (ts.isSpreadElement(el)) {
-            allStatic = false;
-            break;
-          }
-          const part = extractStaticString(el, scopeStack);
-          if (part === undefined) {
-            allStatic = false;
-            break;
-          }
-          parts.push(part);
-        }
-      } else if (ts.isIdentifier(arrayExpr)) {
-        for (let i = scopeStack.length - 1; i >= 0; i--) {
-          const scope = scopeStack[i];
-          if (scope.stringArrayConsts && scope.stringArrayConsts.has(arrayExpr.text)) {
-            parts = scope.stringArrayConsts.get(arrayExpr.text);
-            allStatic = true;
-            break;
-          }
-          if (scope.bindings && scope.bindings.has(arrayExpr.text)) break;
-        }
-      }
-      if (allStatic && parts) {
-        let separator = ',';
-        if (unwrapped.arguments.length >= 1) {
-          const sepValue = extractStaticString(unwrapped.arguments[0], scopeStack);
-          if (sepValue === undefined) return undefined;
-          separator = sepValue;
-        }
-        return parts.join(separator);
       }
     }
     if (ts.isIdentifier(callee)) {
@@ -598,8 +473,9 @@ let violations = 0;
 
 for (const file of files) {
   const src = readFileSync(file, 'utf8');
-  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const isTestFile = file.endsWith('.test.ts');
+  const scriptKind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, scriptKind);
+  const isTestFile = /\.(test|spec)\.[cm]?tsx?$/.test(file);
   const reportedLines = new Set();
 
   const report = (node, label) => {

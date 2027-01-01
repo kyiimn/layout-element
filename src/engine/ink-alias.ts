@@ -11,7 +11,7 @@ import {
 } from "../types";
 import {
   breakPlateAliasCycles,
-  hasValidBaseSwatchPayload,
+  isCustomSpotBaseSwatch,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
@@ -20,9 +20,7 @@ import {
   isSameInkPlate,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
-  normalizeSpotColorantName,
   normalizeSpotPlateKey,
-  resolveEffectiveSpotName,
 } from "./spot-color/plate-identity";
 import {
   isPlainObjectRecord,
@@ -65,11 +63,7 @@ export const isValidCustomSpotAliasSwatch = (
   if (INVALID_ALIAS_TARGETS.has(name)) return false;
   if (!isPlainObjectRecord(entry)) return false;
   const normalized = tryNormalizeSwatchEntry(entry as Parameters<typeof tryNormalizeSwatchEntry>[0]);
-  if (normalized === undefined) return false;
-  if (normalized.kind !== "base" || normalized.colorType !== "spot") return false;
-  if (normalized.systemRole !== undefined) return false;
-  if (!hasValidBaseSwatchPayload(normalized)) return false;
-  return normalizeSpotColorantName(resolveEffectiveSpotName(normalized.spotName, name)) !== null;
+  return isCustomSpotBaseSwatch(normalized, name);
 };
 
 /**
@@ -309,4 +303,104 @@ export const remapInkOverridesMap = (
   }
 
   return result;
+};
+
+export interface MergeInkOverridesByPlateOptions {
+  /** 유효 키 판정 (기본 `isValidInkManagerKey`). */
+  isValidKey?: (key: string) => boolean;
+  /** 원본 잉크 엔트리를 `SpotInkOverride`로 정규화한다. */
+  sanitizeEntry: (raw: unknown) => SpotInkOverride | undefined;
+  /** 무효화(삭제/강등)된 판 키 판정 (선택). */
+  isInvalidatedKey?: (key: string) => boolean;
+}
+
+/**
+ * `inkManager.inks` 두 맵(target/source)을 정규화 판 키 기준으로 결정론적으로 병합한다.
+ *
+ * - target의 무효 키/엔트리는 `targetHadInvalidEntries = true`로 표시하고 건너뛴다.
+ * - 동일 판 키 충돌은 `compareSpotPlateKeys`(NFC 우선 + UTF-16)로 결정론적으로 해소하고,
+ *   동률 시 기존 엔트리 우선(`existing.entry` 보존) 규칙을 유지한다.
+ * - source는 target 위에 병합되며, 동률 시 낮은 `compareSpotPlateKeys` 키가 승자가 된다.
+ * - 말포맷(null/비-plain/throwing getter) 입력에도 예외를 던지지 않는다.
+ *
+ * @param targetInks - 기존 잉크 맵 (비신뢰 입력 가능)
+ * @param sourceInks - 덮어쓸 잉크 맵 (비신뢰 입력 가능)
+ * @param options - 키 판정·엔트리 정규화·무효 판 콜백
+ * @returns 판 키 → `{ key, entry }` 병합 맵과 target 무효 엔트리 여부
+ * @throws 없음
+ */
+export const mergeInkOverridesByPlate = (
+  targetInks: unknown,
+  sourceInks: unknown,
+  options: MergeInkOverridesByPlateOptions,
+): {
+  mergedByPlate: Map<string, { key: string; entry: SpotInkOverride }>;
+  targetHadInvalidEntries: boolean;
+} => {
+  const isValidKey = options.isValidKey ?? isValidInkManagerKey;
+  const isInvalidatedKey = options.isInvalidatedKey;
+  const sanitizeEntry = options.sanitizeEntry;
+
+  const mergedByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
+  let targetHadInvalidEntries = false;
+
+  for (const [inkName, rawValue] of safeObjectEntries(
+    isPlainObjectRecord(targetInks) ? targetInks : {},
+  )) {
+    if (!isValidKey(inkName) || (isInvalidatedKey !== undefined && isInvalidatedKey(inkName))) {
+      targetHadInvalidEntries = true;
+      continue;
+    }
+    const cleaned = sanitizeEntry(rawValue);
+    if (cleaned === undefined) {
+      targetHadInvalidEntries = true;
+      continue;
+    }
+    const plateKey = normalizeSpotPlateKey(inkName);
+    const existing = mergedByPlate.get(plateKey);
+    if (existing !== undefined) {
+      targetHadInvalidEntries = true;
+      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
+        mergedByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
+      } else {
+        mergedByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
+      }
+    } else {
+      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
+    }
+  }
+
+  const sourceByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
+  for (const [inkName, rawValue] of safeObjectEntries(
+    isPlainObjectRecord(sourceInks) ? sourceInks : {},
+  )) {
+    if (!isValidKey(inkName) || (isInvalidatedKey !== undefined && isInvalidatedKey(inkName))) {
+      continue;
+    }
+    const cleaned = sanitizeEntry(rawValue);
+    if (cleaned === undefined) continue;
+    const plateKey = normalizeSpotPlateKey(inkName);
+    const existing = sourceByPlate.get(plateKey);
+    if (existing !== undefined) {
+      if (compareSpotPlateKeys(inkName, existing.key) < 0) {
+        sourceByPlate.set(plateKey, { key: inkName, entry: { ...existing.entry, ...cleaned } });
+      } else {
+        sourceByPlate.set(plateKey, { key: existing.key, entry: { ...cleaned, ...existing.entry } });
+      }
+    } else {
+      sourceByPlate.set(plateKey, { key: inkName, entry: cleaned });
+    }
+  }
+
+  for (const [plateKey, { key: inkName, entry: cleaned }] of sourceByPlate.entries()) {
+    const existing = mergedByPlate.get(plateKey);
+    if (existing !== undefined) {
+      const winnerKey = compareSpotPlateKeys(inkName, existing.key) < 0 ? inkName : existing.key;
+      mergedByPlate.set(plateKey, { key: winnerKey, entry: { ...existing.entry, ...cleaned } });
+    } else {
+      mergedByPlate.set(plateKey, { key: inkName, entry: cleaned });
+    }
+  }
+
+  return { mergedByPlate, targetHadInvalidEntries };
 };

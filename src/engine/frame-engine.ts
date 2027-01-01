@@ -14,7 +14,7 @@
 import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
-import { isPositiveFiniteNumber, maxPositiveFiniteMm, resolveOptionalPrintCmyk, resolveOptionalPrintColorSpec } from "./color-resolver";
+import { isPositiveFiniteNumber, maxPositiveFiniteMm, resolveOptionalPrintPaint } from "./color-resolver";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -45,7 +45,7 @@ import {
   rotationAboutCenterTransform,
   isTranslationOnly,
   applyTransform,
-  effectiveRotationDeg,
+  rotationFieldOf,
   rotatedAabb,
   type AbsTransform,
 } from "./affine-transform";
@@ -1777,18 +1777,18 @@ export class FrameEngine {
     const entryOrigin = rotated
       ? applyTransform(selfTransform, 0, 0)
       : { x: rect.absLeft, y: rect.absTop };
-    const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
+    const selfRotation = rotated ? rotationFieldOf(selfTransform) : undefined;
     if (this.isLine) {
       const resolved = this.resolvedLineStyle;
       const lineStyle = this._data.lineStyle;
-      const colorSpec = resolveOptionalPrintColorSpec(colorRegistry, resolved.strokeColor, {
+      const { cmyk: strokeCmyk, colorSpec } = resolveOptionalPrintPaint(colorRegistry, resolved.strokeColor, {
         ...(lineStyle?.strokeTint !== undefined ? { tint: lineStyle.strokeTint } : {}),
         ...(lineStyle?.strokeOverprint !== undefined ? { overprint: lineStyle.strokeOverprint } : {}),
         isTextOrLine: true,
         ...(inkManager !== undefined ? { inkManager } : {}),
       });
       data.push({
-        color: resolveOptionalPrintCmyk(colorRegistry, resolved.strokeColor),
+        color: strokeCmyk,
         ...(colorSpec !== undefined ? { colorSpec } : {}),
         ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
         data: this.extractData,
@@ -1815,25 +1815,27 @@ export class FrameEngine {
           isPositiveFiniteNumber(this._data.borderRightWidth) ||
           isPositiveFiniteNumber(this._data.borderBottomWidth) ||
           isPositiveFiniteNumber(this._data.borderLeftWidth));
-    const borderColorSpec = hasVisibleBorder
-      ? resolveOptionalPrintColorSpec(colorRegistry, rawBorder, {
+    const borderPaint = hasVisibleBorder
+      ? resolveOptionalPrintPaint(colorRegistry, rawBorder, {
           ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),
           ...(this._data.borderOverprint !== undefined ? { overprint: this._data.borderOverprint } : {}),
           isTextOrLine: true,
           ...(inkManager !== undefined ? { inkManager } : {}),
         })
       : undefined;
-    const backgroundSpec = resolveOptionalPrintColorSpec(colorRegistry, rawBg, {
+    const borderColorSpec = borderPaint?.colorSpec;
+    const borderCmyk = borderPaint?.cmyk;
+    const backgroundPaint = resolveOptionalPrintPaint(colorRegistry, rawBg, {
       ...(this._data.backgroundTint !== undefined ? { tint: this._data.backgroundTint } : {}),
       ...(this._data.backgroundOverprint !== undefined ? { overprint: this._data.backgroundOverprint } : {}),
       isTextOrLine: false,
       ...(inkManager !== undefined ? { inkManager } : {}),
     });
     data.push({
-      color: resolveOptionalPrintCmyk(colorRegistry, rawBorder),
+      color: borderCmyk,
       ...(borderColorSpec !== undefined ? { colorSpec: borderColorSpec } : {}),
-      backgroundColor: resolveOptionalPrintCmyk(colorRegistry, rawBg),
-      ...(backgroundSpec !== undefined ? { backgroundColorSpec: backgroundSpec } : {}),
+      backgroundColor: backgroundPaint.cmyk,
+      ...(backgroundPaint.colorSpec !== undefined ? { backgroundColorSpec: backgroundPaint.colorSpec } : {}),
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
       data: this.extractData,

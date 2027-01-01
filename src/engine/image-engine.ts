@@ -9,10 +9,11 @@ import type { AbsTransform } from "./affine-transform";
 import {
   applyTransform,
   buildImageContentTransform,
-  effectiveRotationDeg,
   identityTransform,
+  isTranslationOnly,
   normalizeImageFlip,
   normalizeImageRotation,
+  rotationFieldOf,
 } from "./affine-transform";
 import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTextWrap } from "./overlap-engine";
 import { hasNonZeroCornerRadius } from "./corner-radius";
@@ -791,7 +792,7 @@ export class ImageEngine {
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
     // 적용한다. data.x/y는 로컬 값 유지(§3.1 — 회전이 크기/로컬 좌표를 바꾸지 않음).
     const t = this._absTransform;
-    const rotated = !!t && (Math.abs(t.b) > 1e-9 || Math.abs(t.c) > 1e-9);
+    const rotated = !!t && !isTranslationOnly(t);
     if (rotated && t) {
       const contentOrigin = applyTransform(t, absRect.absLeft, absRect.absTop);
       return [{
@@ -802,7 +803,7 @@ export class ImageEngine {
           width: absRect.absWidth,
           height: absRect.absHeight,
         },
-        rotation: effectiveRotationDeg(t),
+        rotation: rotationFieldOf(t),
         ...clipEntry,
         ...(colorizeColorSpec !== undefined ? { colorizeColorSpec } : {}),
         ...placedSpotInks,

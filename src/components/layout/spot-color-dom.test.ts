@@ -18,6 +18,7 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutPageElement } from "./page.element";
 import type { LayoutTableCellElement } from "./td.element";
+import type { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutColumnElement } from "./column.element";
 import { updateLockupBoxOverlay, type LockupBoxMember } from "@/utils/lockup-box";
@@ -1278,6 +1279,8 @@ describe("spot color DOM component regressions", () => {
       BrokenMixed: { kind: "mixed-ink", components: [{ name: "MissingSpot", type: "spot", tint: 50 }] },
     });
     const img = document.createElement("x-layout-image") as LayoutImageElement;
+    // P2C-01: data-overprint requires a visible geometry (non-empty url).
+    img.url = "a.png";
     expect(() => {
       img.colorizeOverprint = true;
       img.colorizeColor = "SpotA";
@@ -1764,6 +1767,7 @@ describe("spot color DOM component regressions", () => {
     });
     // T3-02: image.element.ts colorizeTint setter syncs host data-overprint
     const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.url = "a.png";
     img.colorizeColor = "CyanProc";
     img.colorizeOverprint = true;
     img.colorizeTint = 50;
@@ -1982,6 +1986,7 @@ describe("spot color DOM component regressions", () => {
 
     const img = document.createElement("x-layout-image") as LayoutImageElement;
     expect(img.isConnected).toBe(false);
+    img.url = "a.png";
     img.colorizeColor = "CyanProc";
     img.colorizeTint = 50;
     img.colorizeOverprint = true;
@@ -2388,6 +2393,7 @@ describe("Patch 63 — Image/Table/Canvas SSOT Parity (P63-M-I..K)", () => {
 
   it("P63-M-I (T3-01): image colorizeColor='default' omits data-overprint and padded custom spot stays exact-match", () => {
     const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.url = "a.png";
     img.colorizeColor = "default";
     img.colorizeOverprint = true;
     expect(img.hasAttribute("data-overprint")).toBe(false);
@@ -3696,6 +3702,7 @@ describe("Common Spot Color Engine — Unified DOM Surface Parity (CE-M-E)", () 
 
       const image = document.createElement("x-layout-image") as LayoutImageElement;
       helperHost.appendChild(image);
+      image.url = "a.png";
       image.colorizeColor = "ZeroSpot";
       image.colorizeTint = 100;
       image.colorizeOverprint = true;
@@ -4279,6 +4286,427 @@ describe("Patch 74 DOM runtime contracts (P74-M-J)", () => {
     } finally {
       if (prevImage === undefined) delete g.Image;
       else g.Image = prevImage;
+    }
+  });
+});
+
+describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
+  it("P75-M-J (RC-04/P1B-02): set data colors+inkManager bumps ColorRegistry revision synchronously", () => {
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const before = ColorRegistry.getInstance().revision;
+    docEl.data = {
+      id: "p75-doc",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      colors: { ...colorSet },
+      inkManager: { inks: { SpotA: { solidity: 0.5 } } },
+      pages: [],
+    };
+    expect(ColorRegistry.getInstance().revision).toBeGreaterThan(before);
+    docEl.remove();
+  });
+
+  it("P75-M-J (P2C-01): url '' and parent frame opacity 0 clear image data-overprint", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    frame.appendChild(img);
+    document.body.appendChild(frame);
+    img.colorizeColor = "SpotA";
+    img.colorizeOverprint = true;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+
+    img.url = "a.png";
+    img.colorizeOverprint = false;
+    img.colorizeOverprint = true;
+    expect(img.getAttribute("data-overprint")).toBe("true");
+
+    frame.opacity = 0;
+    img.colorizeTint = 50;
+    expect(img.hasAttribute("data-overprint")).toBe(false);
+    frame.remove();
+  });
+
+  it("P75-M-J (P2C-02): [Paper] colorize skipped and TintColorSwatch single-stage tint matches base", async () => {
+    await ColorRegistry.getInstance().init({
+      ...colorSet,
+      SpotRed: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotRed",
+      },
+      Tint50: { kind: "tint", parentName: "SpotRed", tint: 50 },
+    });
+    const registry = ColorRegistry.getInstance();
+    expect(registry.resolveColorizeSpotRgb("[Paper]", 100)).toBeUndefined();
+
+    const tinted = registry.resolveColorizeSpotRgb("Tint50", 50);
+    const base = registry.resolveColorizeSpotRgb("SpotRed", 25);
+    expect(tinted).toBeDefined();
+    expect(base).toBeDefined();
+    expect(tinted?.rgb).toEqual(base?.rgb);
+    expect(tinted?.effectiveTint).toBeCloseTo(base?.effectiveTint ?? 0, 6);
+  });
+
+  it("P75-M-J (P1C-07): [Paper]/tint 0 caret resolves to #000000", async () => {
+    const { resolveCaretCssColor } = await import("@/utils/css-color");
+    await ColorRegistry.getInstance().init(colorSet);
+    expect(resolveCaretCssColor({ color: "[Paper]" }, 100)).toBe("#000000");
+    expect(resolveCaretCssColor({ color: "SpotA", colorTint: 0 }, 100)).toBe("#000000");
+    expect(resolveCaretCssColor({ color: "SpotA" }, 100)).toBe("#FF0000");
+  });
+
+  it("P75-M-I (P2C-04): style 'none' rule stroke skips and omits overprint", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const { resolveDomRuleStrokePaint } = await import("@/utils/dom-paint-applier");
+    const result = resolveDomRuleStrokePaint(document.body, {
+      colorName: "SpotA",
+      tint: 100,
+      overprint: true,
+      style: "none",
+      widthMm: 1,
+    });
+    expect(result.skip).toBe(true);
+    expect(result.overprintActive).toBe(false);
+    expect(result.cssColor).toBe("");
+  });
+
+  it("P75-M-K (P2A-07): superseded ColorRegistry.init never throws", async () => {
+    const registry = ColorRegistry.getInstance();
+    let resolveFirst: (v: CMYKColorSet) => void = () => {};
+    const firstLoader = new Promise<CMYKColorSet>((resolvePromise) => {
+      resolveFirst = resolvePromise;
+    });
+    ColorRegistry.registerLoader(() => firstLoader);
+    try {
+      const first = registry.init();
+      const second = registry.init(colorSet);
+      resolveFirst({ ...colorSet });
+      await expect(first).resolves.toBeDefined();
+      await expect(second).resolves.toBeDefined();
+    } finally {
+      ColorRegistry.resetLoader();
+    }
+  });
+
+  it("P75-M-I (P1C-01): glyph outline lineWidth is inverse-scaled to match fillText pixel width", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const { LayoutCanvasElement } = await import("./canvas.element");
+    const prevPath2D = (globalThis as { Path2D?: unknown }).Path2D;
+    class FakePath2D {
+      constructor(_data?: string) {}
+    }
+    vi.stubGlobal("Path2D", FakePath2D);
+
+    try {
+      type PaintHarness = {
+        _paintCharGlyph(
+          ctx: CanvasRenderingContext2D,
+          cmd: unknown,
+          engine: unknown,
+          colorRegistry: ColorRegistry,
+          ppm: number,
+          bleedMm: number,
+          fontLoader: unknown,
+        ): void;
+        _paintChar(
+          ctx: CanvasRenderingContext2D,
+          cmd: unknown,
+          engine: unknown,
+          colorRegistry: ColorRegistry,
+          ppm: number,
+          bleedMm: number,
+          fontLoader: unknown,
+        ): void;
+      };
+      const makeCtx = (): {
+        ctx: CanvasRenderingContext2D;
+        scaleX: number[];
+        strokeLineWidths: number[];
+      } => {
+        const scaleX: number[] = [];
+        const strokeLineWidths: number[] = [];
+        const state = { lineWidth: 0, fillStyle: "", strokeStyle: "", lineJoin: "" };
+        const ctx = {
+          get lineWidth() { return state.lineWidth; },
+          set lineWidth(value: number) { state.lineWidth = value; },
+          get fillStyle() { return state.fillStyle; },
+          set fillStyle(value: string) { state.fillStyle = value; },
+          get strokeStyle() { return state.strokeStyle; },
+          set strokeStyle(value: string) { state.strokeStyle = value; },
+          get lineJoin() { return state.lineJoin; },
+          set lineJoin(value: string) { state.lineJoin = value; },
+          save: () => {},
+          restore: () => {},
+          translate: () => {},
+          transform: () => {},
+          setLineDash: () => {},
+          scale: (x: number) => { scaleX.push(x); },
+          fill: () => {},
+          stroke: () => { strokeLineWidths.push(state.lineWidth); },
+          fillText: () => {},
+          strokeText: () => { strokeLineWidths.push(state.lineWidth); },
+        } as unknown as CanvasRenderingContext2D;
+        return { ctx, scaleX, strokeLineWidths };
+      };
+      const engine = {
+        widthRatio: 1,
+        isMissingGlyph: () => false,
+        _getCharVerticalOffset: () => 0,
+        getCharAscentMm: () => 3,
+      };
+      const fakeFont = {
+        unitsPerEm: 1000,
+        charToGlyph: () => ({ toPathData: () => "M0 0 L100 100 Z" }),
+        tables: {},
+      };
+      const fontLoader = { getParsedFont: () => fakeFont };
+      const cmd = {
+        kind: "char" as const,
+        char: "A",
+        charOffsetMm: 0,
+        lineLeftMm: 0,
+        lineTopMm: 0,
+        widthMm: 4,
+        fontSizeMm: 4,
+        lineMaxFontSizeMm: 4,
+        runStyle: {
+          inlineStyle: { color: "SpotA", outline: 0.05, outlineColor: "SpotB" },
+          textFrame: { textStyle: {}, inheritStyle: undefined },
+        },
+      };
+      const canvas = new LayoutCanvasElement() as unknown as PaintHarness;
+      const registry = ColorRegistry.getInstance();
+      const ppm = 96 / 25.4;
+      const glyph = makeCtx();
+      canvas._paintCharGlyph(glyph.ctx, cmd, engine, registry, ppm, 0, fontLoader);
+      const text = makeCtx();
+      canvas._paintChar(text.ctx, cmd, engine, registry, ppm, 0, fontLoader);
+
+      const outlineMm = 0.05 * 4;
+      const expectedPx = outlineMm * 2 * ppm;
+      const fontSizePx = 4 * ppm;
+      const expectedScaleX = (fontSizePx / 1000) * 1 * 0.88;
+      expect(glyph.scaleX[0]).toBeCloseTo(expectedScaleX, 6);
+      expect(glyph.strokeLineWidths).toHaveLength(1);
+      expect(text.strokeLineWidths).toHaveLength(1);
+      // glyph 모드 lineWidth는 unitsPerEm scale 좌표계이므로 scale 역보정되어야
+      // fillText 모드와 동등한 실제 픽셀 폭(expectedPx)을 만든다.
+      expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(expectedPx, 6);
+      expect(text.strokeLineWidths[0]).toBeCloseTo(expectedPx, 6);
+      expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(
+        text.strokeLineWidths[0]!,
+        6,
+      );
+    } finally {
+      if (prevPath2D === undefined) {
+        vi.unstubAllGlobals();
+      } else {
+        vi.stubGlobal("Path2D", prevPath2D);
+      }
+    }
+  });
+
+  it("P75-M-K (P2C-03/P1C-03): FontLoader retries failed parse, preserves fonts on load failure, reloads on weight/style", async () => {
+    vi.restoreAllMocks();
+    const { FontLoader } = await import("@/resource/font-loader");
+    const loaderInstance = FontLoader.getInstance();
+    const internal = loaderInstance as unknown as {
+      _fontFaces: Array<{ name: string; fontFace: { family: string } }>;
+      _ready: boolean;
+      _parsed: boolean;
+      _lastFontsSignature?: string;
+      _parseFonts: (fonts: unknown) => Promise<boolean>;
+    };
+    const saved = {
+      fontFaces: internal._fontFaces,
+      ready: internal._ready,
+      parsed: internal._parsed,
+      lastSignature: internal._lastFontsSignature,
+      parseFonts: internal._parseFonts,
+    };
+    const g = globalThis as unknown as { FontFace?: unknown };
+    const prevFontFace = g.FontFace;
+    const docRecord = document as unknown as Record<string, unknown>;
+    const prevFonts = docRecord.fonts;
+    let failLoad = false;
+    class FakeFontFace {
+      readonly family: string;
+      readonly source: string;
+      constructor(family: string, source: string) {
+        this.family = family;
+        this.source = source;
+      }
+      async load(): Promise<FakeFontFace> {
+        if (failLoad) throw new Error("fontFace.load failed");
+        return this;
+      }
+    }
+    const cleared: number[] = [];
+    const added: unknown[] = [];
+    g.FontFace = FakeFontFace;
+    docRecord.fonts = {
+      clear: () => cleared.push(1),
+      add: (face: unknown) => added.push(face),
+    };
+    internal._fontFaces = [];
+    internal._ready = false;
+    internal._parsed = false;
+    delete internal._lastFontsSignature;
+    let parseCalls = 0;
+    internal._parseFonts = async () => {
+      parseCalls += 1;
+      return parseCalls >= 2;
+    };
+    try {
+      const fontA = { family: "FontA", base64Data: "AA==" };
+      await loaderInstance.init([fontA]);
+      expect(parseCalls).toBe(1);
+      expect(loaderInstance.ready).toBe(true);
+      expect(internal._lastFontsSignature).toBeUndefined();
+      expect(cleared).toHaveLength(1);
+
+      await loaderInstance.init([fontA]);
+      expect(parseCalls).toBe(2);
+      expect(internal._lastFontsSignature).toBeDefined();
+      expect(cleared).toHaveLength(2);
+
+      await loaderInstance.init([fontA]);
+      expect(parseCalls).toBe(2);
+      expect(cleared).toHaveLength(2);
+
+      const clearedBeforeFail = cleared.length;
+      const addedBeforeFail = added.length;
+      failLoad = true;
+      await expect(
+        loaderInstance.init([{ family: "BadFont", base64Data: "AA==" }]),
+      ).rejects.toThrow("fontFace.load failed");
+      expect(cleared).toHaveLength(clearedBeforeFail);
+      expect(added).toHaveLength(addedBeforeFail);
+      expect(loaderInstance.getFontFamily("FontA")).toBe("FontA");
+
+      failLoad = false;
+      await loaderInstance.init([{ family: "FontA", weight: 400, base64Data: "AA==" } as never]);
+      const clearedAfterWeight400 = cleared.length;
+      await loaderInstance.init([{ family: "FontA", weight: 700, base64Data: "AA==" } as never]);
+      expect(cleared.length).toBe(clearedAfterWeight400 + 1);
+      await loaderInstance.init([
+        { family: "FontA", weight: 700, style: "italic", base64Data: "AA==" } as never,
+      ]);
+      expect(cleared.length).toBe(clearedAfterWeight400 + 2);
+    } finally {
+      FontLoader.resetLoader();
+      internal._fontFaces = saved.fontFaces;
+      internal._ready = saved.ready;
+      internal._parsed = saved.parsed;
+      if (saved.lastSignature === undefined) delete internal._lastFontsSignature;
+      else internal._lastFontsSignature = saved.lastSignature;
+      internal._parseFonts = saved.parseFonts;
+      if (prevFontFace === undefined) delete g.FontFace;
+      else g.FontFace = prevFontFace;
+      if (prevFonts === undefined) delete docRecord.fonts;
+      else docRecord.fonts = prevFonts;
+    }
+  });
+
+  it("P75-M-I (P2C-04): style 'none' footnote/column rules omit DOM nodes and data-overprint", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const footnoteHost = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host: footnoteHost,
+      areas: [
+        {
+          isSpanning: false,
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: {
+            xMm: 0,
+            yMm: 0,
+            widthMm: 10,
+            weightMm: 1,
+            style: "none" as unknown as "solid",
+            colorName: "SpotA",
+            overprint: true,
+          },
+          blocks: [],
+        },
+      ],
+      fnEffText: {},
+      datasetAttr: "footnoteArea",
+    });
+    expect(footnoteHost.querySelectorAll("[data-footnote-area]")).toHaveLength(0);
+    expect(footnoteHost.querySelectorAll('[data-overprint="true"]')).toHaveLength(0);
+
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    try {
+      docEl.data = {
+        id: "doc-rule-none",
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+        colors: colorSet,
+        pages: [
+          {
+            id: "p-rule-none",
+            pageNumber: 1,
+            width: 100,
+            height: 100,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: { lineGap: 1.25 },
+            textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+            children: [
+              {
+                type: "frame",
+                id: "f-rule-none",
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 60,
+                height: 20,
+                children: {
+                  type: "text-frame",
+                  id: "tf-rule-none",
+                  content: "AAA\nBBB",
+                  column: [25, 25],
+                  gap: [4],
+                  columnRule: {
+                    width: 0.5,
+                    color: "SpotA",
+                    style: "none" as unknown as "solid",
+                  },
+                  paragraphStyle: { lineGap: 1.25 },
+                  textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      docEl.layout();
+      docEl.render();
+      const tf = docEl.querySelector("#tf-rule-none") as LayoutTextFrameElement | null;
+      if (!tf) throw new Error("text frame missing");
+      const probe = tf as unknown as {
+        _model: { computeColumnRuleSegments: () => unknown[] } | undefined;
+      };
+      expect(probe._model?.computeColumnRuleSegments().length ?? 0).toBeGreaterThan(0);
+      const ruleNodes = tf.shadowRoot?.querySelectorAll("[data-column-rules] > div") ?? [];
+      expect(ruleNodes).toHaveLength(0);
+      expect(tf.shadowRoot?.querySelectorAll('[data-column-rules] [data-overprint="true"]') ?? []).toHaveLength(0);
+    } finally {
+      docEl.remove();
     }
   });
 });

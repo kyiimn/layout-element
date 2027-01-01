@@ -45,6 +45,7 @@ import {
   mergeMixedInkComponentsByPlate,
 } from "./spot-color/mixed-ink-rules";
 import {
+  isCustomSpotBaseSwatch,
   isForbiddenSwatchKey,
   isLegacyCmykColor,
   isPlainObjectRecord,
@@ -56,12 +57,12 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
-  safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
   safeShallowClonePlainRecord,
+  safeStructuredClone,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
@@ -587,31 +588,7 @@ export const visitDocumentColorSlots = (
       }
     }
     if (inkNeedsRemap) {
-      const mappedInks = remapInkOverridesMap(
-        inks,
-        mapper,
-        {
-          isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
-          isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
-          isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
-          isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
-          nullPrototype: false,
-        },
-      );
-      breakInkAliasCycles(mappedInks);
-      for (const [inkKey, override] of Object.entries(mappedInks)) {
-        if (Object.keys(override).length === 0) {
-          delete mappedInks[inkKey];
-        }
-      }
-      if (Object.keys(mappedInks).length === 0) {
-        delete doc.inkManager.inks;
-        if (Object.keys(doc.inkManager).length === 0) {
-          delete doc.inkManager;
-        }
-      } else {
-        doc.inkManager.inks = mappedInks;
-      }
+      finalizeRemappedInkManagerInPlace(doc, mapper);
     }
   }
 
@@ -990,13 +967,9 @@ const assertValidMutationTargetName = (name: string): void => {
 };
 
 const cloneDocumentData = (doc: DocumentData): DocumentData => {
-  try {
-    return structuredClone(doc);
-  } catch {
-    // DocumentData 전용 폴백: plain object가 아니면 빈 문서 객체로 안전 강등한다.
-    const fallback = safeDeepClonePlainValue(doc, "skip");
-    return (isPlainObjectRecord(fallback) ? fallback : {}) as DocumentData;
-  }
+  const cloned = safeStructuredClone(doc, "plain");
+  // DocumentData 전용 폴백: plain object가 아니면 빈 문서 객체로 안전 강등한다.
+  return (isPlainObjectRecord(cloned) ? cloned : {}) as DocumentData;
 };
 
 const assertValidMutationSourceName: (
@@ -1270,12 +1243,12 @@ const cleanupDependentsFixpoint = (
   }
 };
 
-const normalizeInkManagerInPlace = (doc: DocumentData): void => {
+const finalizeRemappedInkManagerInPlace = (doc: DocumentData, mapper: NameMapper): void => {
   const inkManager = doc.inkManager;
   if (!isPlainObjectRecord(inkManager) || !isPlainObjectRecord(inkManager.inks)) return;
   const mappedInks = remapInkOverridesMap(
     inkManager.inks,
-    (name) => name,
+    mapper,
     {
       isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
       isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
@@ -1300,6 +1273,10 @@ const normalizeInkManagerInPlace = (doc: DocumentData): void => {
   }
 };
 
+const normalizeInkManagerInPlace = (doc: DocumentData): void => {
+  finalizeRemappedInkManagerInPlace(doc, (name) => name);
+};
+
 const shouldPreserveLinkedExternalSpotName = (
   entry: unknown,
   originalName: string,
@@ -1308,6 +1285,7 @@ const shouldPreserveLinkedExternalSpotName = (
   && typeof entry === "object"
   && safeReadProp(entry, "kind") === "base"
   && safeReadProp(entry, "colorType") === "spot"
+  && safeReadProp(entry, "systemRole") === undefined
   && safeReadProp(entry, "linkedExternal") === true
   && (
     safeReadProp(entry, "spotName") === undefined
@@ -1440,22 +1418,16 @@ export const renameColorInDocumentData = (
     }
   }
   const mapper: NameMapper = (name) => (name === from ? to : name);
-  visitDocumentColorSlots(clone, mapper);
-  normalizeInkManagerInPlace(clone);
+  visitDocumentColorSlots(clone, mapper, undefined, false, false);
+  // P2B-03: inkManager.inks 키/aliasTo는 대소문자·NFD 판 변형(normalizeSpotPlateKey === fromPlateKey)까지 함께 리매핑한다.
+  finalizeRemappedInkManagerInPlace(clone, (name) =>
+    normalizeSpotPlateKey(name) === normalizeSpotPlateKey(from) ? to : name,
+  );
   if (Array.isArray(clone.mixedInkGroups)) {
     for (const group of clone.mixedInkGroups) {
       if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
-      const seenInkKeys = new Set<string>();
-      group.inks = group.inks.filter((ink) => {
-        if (!isPlainObjectRecord(ink) || typeof ink.name !== "string" || typeof ink.type !== "string") {
-          return true;
-        }
-        const key = ink.type === "spot"
-          ? `spot:${resolveMixedSpotPlateKey(clone.colors, ink.name)}`
-          : `${ink.type}:${ink.name}`;
-        if (seenInkKeys.has(key)) return false;
-        seenInkKeys.add(key);
-        return true;
+      group.inks = deduplicateMixedInkGroupInks(group.inks, {
+        resolvePlateKey: (ink) => resolveMixedSpotPlateKey(clone.colors, ink.name),
       });
     }
   }
@@ -1648,8 +1620,7 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
     const linkedExternal = normalized ? safeReadProp(normalized, "linkedExternal") : undefined;
     const spotName = normalized ? safeReadProp(normalized, "spotName") : undefined;
     if (
-      normalized?.kind === "base" &&
-      normalized.colorType === "spot" &&
+      isCustomSpotBaseSwatch(normalized, name) &&
       linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
         (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))
@@ -1700,8 +1671,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     const linkedExternal = safeReadProp(normalized, "linkedExternal");
     const spotName = safeReadProp(normalized, "spotName");
     if (
-      normalized.kind === "base" &&
-      normalized.colorType === "spot" &&
+      isCustomSpotBaseSwatch(normalized, name) &&
       linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
         (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))

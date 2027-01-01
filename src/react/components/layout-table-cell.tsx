@@ -1,14 +1,21 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutTableCellElement } from '@/components';
 import type { TableCellData } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutTableCellProps = {
   data: TableCellData;
   colspan?: number;
   rowspan?: number;
   backgroundColor?: string;
+  backgroundTint?: number;
+  backgroundOverprint?: boolean;
   backgroundOpacity?: number;
+  diagonals?: Array<'tl-br' | 'tr-bl'>;
+  diagonalWidth?: number;
+  diagonalColor?: string;
+  diagonalTint?: number;
+  diagonalOverprint?: boolean;
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
@@ -22,7 +29,14 @@ export const LayoutTableCell = forwardRef<LayoutTableCellElement, LayoutTableCel
     colspan,
     rowspan,
     backgroundColor,
+    backgroundTint,
+    backgroundOverprint,
     backgroundOpacity,
+    diagonals,
+    diagonalWidth,
+    diagonalColor,
+    diagonalTint,
+    diagonalOverprint,
     paddingTop,
     paddingRight,
     paddingBottom,
@@ -39,27 +53,21 @@ export const LayoutTableCell = forwardRef<LayoutTableCellElement, LayoutTableCel
       colspan,
       rowspan,
       backgroundColor,
+      backgroundTint,
+      backgroundOverprint,
       backgroundOpacity,
+      diagonals,
+      diagonalWidth,
+      diagonalColor,
+      diagonalTint,
+      diagonalOverprint,
       paddingTop,
       paddingRight,
       paddingBottom,
       paddingLeft,
     });
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-td ref={innerRef as unknown as React.Ref<LayoutTableCellElement>}>

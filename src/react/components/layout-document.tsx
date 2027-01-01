@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutDocumentElement } from '@/components';
 import type { BookDocumentRuntimeContext, DocumentData, ParagraphStyle, TextStyle } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutDocumentProps = {
   data?: DocumentData;
@@ -38,20 +38,7 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
     });
 
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-document ref={innerRef}>

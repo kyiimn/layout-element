@@ -1,7 +1,7 @@
 import { RIGHT_INDENT_TAB_CHAR, Z_INDEX_NOTE_CURSOR } from "@/constants";
 import type { InheritStyle } from "@/types";
 import { resolveTextDecorationPaint } from "@/engine";
-import { resolveCssColorName } from "@/utils";
+import { resolveCssColorName, resolveCaretCssColor } from "@/utils";
 import {
   deleteRangeFromRunMap,
   inlineToPlain,
@@ -959,8 +959,7 @@ export class NoteTextController implements EditableTextSurface {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
     const ts = this._manager.currentStyle?.textStyle;
-    const caretColor = resolveCssColorName(ts?.color ?? "", ts?.colorTint);
-    caretEl.style.color = caretColor === 'transparent' ? '#000000' : caretColor;
+    caretEl.style.color = resolveCaretCssColor(ts, ts?.colorTint);
 
     const hasSelection = this._normalizeNoteSelection(focused.selection) !== null;
     const rect = paintCursor(this, caretEl, focused.noteOffset, focused.bias, !hasSelection);

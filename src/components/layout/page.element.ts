@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, Z_INDEX_TEXT_HIGHLIGHT, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, Z_INDEX_TEXT_HIGHLIGHT, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, PageGuide, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { normalizePageGuides } from "@/engine";
 import { isPositiveFiniteNumber } from "@/engine/color-resolver";
@@ -20,7 +20,7 @@ import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
-import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
+import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
 import { genUUID, transformMmRectCorners } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
@@ -1139,26 +1139,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @throws 없음
    */
   private _ensureThreadConnectorLayer(): SVGSVGElement {
-    if (this._threadConnectorEl !== null && this._threadConnectorEl.isConnected) {
-      return this._threadConnectorEl;
-    }
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.classList.add('thread-connector-layer');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('width', '100%');
-    svg.setAttribute('height', '100%');
-    svg.style.cssText = [
-      'position: absolute',
-      'left: 0',
-      'top: 0',
-      'width: 100%',
-      'height: 100%',
-      'overflow: visible',
-      'pointer-events: none',
-      `z-index: ${Z_INDEX_THREAD_CONNECTOR}`,
-      'display: block',
-    ].join(';');
-    this._shadowRoot.appendChild(svg);
+    const svg = ensureThreadConnectorLayer(this._threadConnectorEl, this._shadowRoot, true);
     this._threadConnectorEl = svg;
     return svg;
   }
@@ -1171,11 +1152,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @throws 없음
    */
   private _threadFrameElement(textFrameId: string): LayoutFrameElement | null {
-    const para = this.ownerDocument.getElementById(textFrameId);
-    const parent = para?.parentElement ?? null;
-    return parent !== null && parent.localName === 'x-layout-frame'
-      ? parent as LayoutFrameElement
-      : null;
+    return findThreadFrameElement(this.ownerDocument, textFrameId) as LayoutFrameElement | null;
   }
 
   /**
@@ -1186,12 +1163,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @throws 없음
    */
   private _threadPageOf(el: Element): LayoutPageElement | null {
-    let node: Element | null = el;
-    while (node) {
-      if (node.localName === 'x-layout-page') return node as LayoutPageElement;
-      node = node.parentElement;
-    }
-    return null;
+    return findThreadPageOf(el) as LayoutPageElement | null;
   }
 
   /**
@@ -1232,23 +1204,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     from: { x: number; y: number },
     to: { x: number; y: number },
   ): void {
-    const NS = 'http://www.w3.org/2000/svg';
-    const line = document.createElementNS(NS, 'line');
-    line.setAttribute('x1', from.x.toFixed(2));
-    line.setAttribute('y1', from.y.toFixed(2));
-    line.setAttribute('x2', to.x.toFixed(2));
-    line.setAttribute('y2', to.y.toFixed(2));
-    line.setAttribute('stroke', '#4a90d9');
-    line.setAttribute('stroke-width', '1.5');
-    line.setAttribute('data-thread-connector', '');
-    layer.appendChild(line);
-
-    const polygon = document.createElementNS(NS, 'polygon');
-    const points = arrowPoints(from, to).map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
-    polygon.setAttribute('points', points);
-    polygon.setAttribute('fill', '#4a90d9');
-    polygon.setAttribute('data-thread-connector', '');
-    layer.appendChild(polygon);
+    drawThreadConnectorSegment(layer, from, to);
   }
 
   /**

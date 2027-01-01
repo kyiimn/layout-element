@@ -400,6 +400,36 @@ export function buildTextFrameDrawList(
     }
   }
 
+  const defaultMainPaint = resolveTextRunPaint(
+    undefined,
+    paragraphStyleRef.textStyle,
+    paragraphStyleRef.inheritStyle,
+    'color',
+  );
+  const defaultOutlinePaint = resolveTextRunPaint(
+    undefined,
+    paragraphStyleRef.textStyle,
+    paragraphStyleRef.inheritStyle,
+    'outline',
+  );
+  const tf = paragraphStyleRef.textStyle;
+  const inh = paragraphStyleRef.inheritStyle;
+  const defaultMainPaintKey = [
+    defaultMainPaint.name,
+    defaultMainPaint.tint ?? '',
+    defaultMainPaint.overprint ?? '',
+    defaultOutlinePaint.name,
+    defaultOutlinePaint.tint ?? '',
+    defaultOutlinePaint.overprint ?? '',
+    tf?.outline ?? inh?.outline ?? '',
+    tf?.fontFamily ?? inh?.fontFamily ?? '',
+    tf?.fontWeight ?? inh?.fontWeight ?? '',
+    tf?.fontStyle ?? inh?.fontStyle ?? '',
+    tf?.fontSize ?? inh?.fontSize ?? '',
+    tf?.widthRatio ?? inh?.widthRatio ?? '',
+    tf?.letterSpacing ?? inh?.letterSpacing ?? '',
+  ].join('\0');
+
   for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
     const col = columnContents[colIdx];
     if (!col) continue;
@@ -440,35 +470,6 @@ export function buildTextFrameDrawList(
       // 명령 객체 신규 할당 0. 라인 명령은 (lineLeftMm, lineTopMm)이 bake되어 있으므로
       // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
       // cumulativeTop이 이동) 판정 실패 — 재구성.
-      const defaultMainPaint = resolveTextRunPaint(
-        undefined,
-        paragraphStyleRef.textStyle,
-        paragraphStyleRef.inheritStyle,
-        'color',
-      );
-      const defaultOutlinePaint = resolveTextRunPaint(
-        undefined,
-        paragraphStyleRef.textStyle,
-        paragraphStyleRef.inheritStyle,
-        'outline',
-      );
-      const tf = paragraphStyleRef.textStyle;
-      const inh = paragraphStyleRef.inheritStyle;
-      const defaultMainPaintKey = [
-        defaultMainPaint.name,
-        defaultMainPaint.tint ?? '',
-        defaultMainPaint.overprint ?? '',
-        defaultOutlinePaint.name,
-        defaultOutlinePaint.tint ?? '',
-        defaultOutlinePaint.overprint ?? '',
-        tf?.outline ?? inh?.outline ?? '',
-        tf?.fontFamily ?? inh?.fontFamily ?? '',
-        tf?.fontWeight ?? inh?.fontWeight ?? '',
-        tf?.fontStyle ?? inh?.fontStyle ?? '',
-        tf?.fontSize ?? inh?.fontSize ?? '',
-        tf?.widthRatio ?? inh?.widthRatio ?? '',
-        tf?.letterSpacing ?? inh?.letterSpacing ?? '',
-      ].join('\0');
       const prevSpan = prevSpans.get(colIdx * 10000 + li);
       const prev = previous;
       if (

@@ -459,3 +459,152 @@ export function safeShallowClonePlainRecord(
   }
   return out;
 }
+
+/**
+ * CMYK 바이트 채널(0–255)을 유한 범위로 클램핑한다.
+ * 비유한(`NaN`/`±Infinity`)·비숫자 입력은 fail-safe로 `0`을 반환한다.
+ *
+ * @param value - 클램핑할 채널 값
+ * @returns `[0, 255]`로 클램핑된 값, 비유한 입력은 `0`
+ * @throws 없음
+ * @example
+ * ```ts
+ * clampCmykByte(300); // 255
+ * clampCmykByte(-5); // 0
+ * clampCmykByte(Number.NaN); // 0
+ * ```
+ */
+export const clampCmykByte = (value: number): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  const clamped = Math.max(0, Math.min(255, value));
+  return clamped === 0 ? 0 : clamped;
+};
+
+/**
+ * 값이 유효한 CMYK 바이트 채널(유한 0–255 숫자)인지 판별한다.
+ *
+ * @param value - 검사할 값
+ * @returns 유효한 바이트 채널이면 `true`
+ * @throws 없음
+ */
+export const isValidCmykByte = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 255;
+
+/**
+ * 값이 유효한 CMYK(`{ c, m, y, k }` 모두 0–255)인지 판별한다.
+ *
+ * @param cmyk - 검사할 값
+ * @returns 유효한 CMYK면 `true`
+ * @throws 없음
+ */
+export const hasValidCmyk = (
+  cmyk: unknown,
+): cmyk is { c: number; m: number; y: number; k: number } =>
+  isPlainObjectRecord(cmyk) &&
+  isValidCmykByte((cmyk as { c?: unknown }).c) &&
+  isValidCmykByte((cmyk as { m?: unknown }).m) &&
+  isValidCmykByte((cmyk as { y?: unknown }).y) &&
+  isValidCmykByte((cmyk as { k?: unknown }).k);
+
+/**
+ * 값이 `[min, max]` 범위의 유한 숫자인지 판별한다.
+ *
+ * @param value - 검사할 값
+ * @param min - 하한(포함)
+ * @param max - 상한(포함)
+ * @returns 범위 내 유한 숫자면 `true`
+ * @throws 없음
+ */
+export const isFiniteInRange = (
+  value: unknown,
+  min: number,
+  max: number,
+): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+
+/**
+ * 값이 유효한 CIE L*a*b*(`l` 0–100, `a`/`b` -128–127)인지 판별한다.
+ *
+ * @param lab - 검사할 값
+ * @returns 유효한 Lab이면 `true`
+ * @throws 없음
+ */
+export const hasValidLab = (lab: unknown): lab is { l: number; a: number; b: number } =>
+  isPlainObjectRecord(lab) &&
+  isFiniteInRange((lab as { l?: unknown }).l, 0, 100) &&
+  isFiniteInRange((lab as { a?: unknown }).a, -128, 127) &&
+  isFiniteInRange((lab as { b?: unknown }).b, -128, 127);
+
+/**
+ * `structuredClone` 우선, 실패 시 안전 깊은 복제 폴백을 수행하는 단일 SSOT.
+ *
+ * - 성공: `structuredClone` 결과를 그대로 반환한다.
+ * - 실패(순환/`BigInt`/함수/revoked Proxy 등): `fallbackMode === "plain"`(기본)이면
+ *   `safeDeepClonePlainValue(value, "skip")` 결과를, `"undefined"`이면 `undefined`를 반환한다.
+ *
+ * @param value - 복제할 값
+ * @param fallbackMode - `structuredClone` 실패 시 폴백 모드 (`"plain"` | `"undefined"`)
+ * @returns 복제된 값 또는 폴백 결과/`undefined`
+ * @throws 없음
+ * @example
+ * ```ts
+ * safeStructuredClone({ a: 1 }); // { a: 1 } (참조 분리)
+ * safeStructuredClone(bigIntValue); // BigInt 포함 시 plain 깊은 복제 폴백
+ * safeStructuredClone(bigIntValue, "undefined"); // undefined
+ * ```
+ */
+export const safeStructuredClone = <T>(
+  value: T,
+  fallbackMode: "plain" | "undefined" = "plain",
+): T | undefined => {
+  try {
+    return structuredClone(value);
+  } catch {
+    return fallbackMode === "undefined"
+      ? undefined
+      : (safeDeepClonePlainValue(value, "skip") as T | undefined);
+  }
+};
+
+/**
+ * plain object에서 허용 키(whitelist)만 얕게 골라 새 객체를 만든다.
+ * 프로토타입 오염 키를 차단하고, throwing getter는 해당 키만 건너뛴다.
+ *
+ * @param raw - 원본 값 (plain object가 아니면 `undefined`)
+ * @param allowed - 허용할 프로퍼티 키 집합
+ * @returns 허용 키만 담긴 새 record, 또는 plain object가 아니면 `undefined`
+ * @throws 없음
+ * @example
+ * ```ts
+ * safePickPlainObject({ a: 1, b: 2, __proto__: {} }, new Set(["a"])); // { a: 1 }
+ * safePickPlainObject(null, new Set(["a"])); // undefined
+ * ```
+ */
+export const safePickPlainObject = (
+  raw: unknown,
+  allowed: ReadonlySet<string>,
+): Record<string, unknown> | undefined => {
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(src);
+  } catch {
+    return undefined;
+  }
+  for (const key of keys) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+    if (!allowed.has(key)) continue;
+    let value: unknown;
+    try {
+      value = src[key];
+    } catch {
+      continue;
+    }
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+}

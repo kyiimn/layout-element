@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutFrameElement } from '@/components';
-import type { FrameData, FramePosition, FrameBorderStyle, FrameRole } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import type { FrameData, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameRole } from '@/types';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutFrameProps = {
   data: FrameData;
@@ -12,6 +12,8 @@ export type LayoutFrameProps = {
   position?: FramePosition;
   zIndex?: number;
   backgroundColor?: string;
+  backgroundTint?: number;
+  backgroundOverprint?: boolean;
   backgroundOpacity?: number;
   opacity?: number;
   borderTopWidth?: number;
@@ -20,6 +22,9 @@ export type LayoutFrameProps = {
   borderRightWidth?: number;
   borderStyle?: FrameBorderStyle;
   borderColor?: string;
+  borderTint?: number;
+  borderOverprint?: boolean;
+  borderRadius?: FrameBorderRadius;
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
@@ -44,6 +49,8 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
     position,
     zIndex,
     backgroundColor,
+    backgroundTint,
+    backgroundOverprint,
     backgroundOpacity,
     opacity,
     borderTopWidth,
@@ -52,6 +59,9 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
     borderRightWidth,
     borderStyle,
     borderColor,
+    borderTint,
+    borderOverprint,
+    borderRadius,
     paddingTop,
     paddingRight,
     paddingBottom,
@@ -78,6 +88,8 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
       position,
       zIndex,
       backgroundColor,
+      backgroundTint,
+      backgroundOverprint,
       backgroundOpacity,
       opacity,
       borderTopWidth,
@@ -86,6 +98,9 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
       borderRightWidth,
       borderStyle,
       borderColor,
+      borderTint,
+      borderOverprint,
+      borderRadius,
       editableLayout,
       paddingTop,
       paddingRight,
@@ -98,20 +113,7 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
       visible,
     });
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-frame ref={innerRef}>

@@ -1,12 +1,9 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import { resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
 import { resolveDomSurfacePaint, syncDomOverprintAttr } from "../utils/dom-paint-applier";
+import { applyDomTextGlyphPaint, resolveTextGlyphPaint } from "../utils/text-paint-applier";
 import {
-  computePositiveOutlineStrokeMm,
-  isPositiveFiniteNumber,
   isSkippableImplicitBlackPaintColorName,
-  isSkippableTextOutlineColorName,
-  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -2977,33 +2974,34 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.top = `${(rect.y - absTop) * ppm}px`;
       deco.style.width = `${rect.width * ppm}px`;
       deco.style.height = `${rect.height * ppm}px`;
+      let cssColor: string | undefined;
+      let colorName: string;
+      let tint: number | undefined;
+      let overprint: boolean | undefined;
       if (rect.color === '') {
         const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number; colorOverprint?: boolean } } } | null)
           ?.model?.effectiveTextStyle;
         const rawParentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color : '';
         const effectiveTint = rect.colorTint ?? tfStyle?.colorTint;
-        const parentColorCss = resolveTextFillCssColor(rawParentColorName, effectiveTint);
-        deco.style.backgroundColor = parentColorCss ?? 'currentColor';
-        const parentPaintResult = resolveDomSurfacePaint(this._textFrame, {
-          kind: 'text-decoration',
-          colorName: rawParentColorName,
-          tint: effectiveTint,
-          overprint: rect.colorOverprint ?? tfStyle?.colorOverprint,
-          preResolvedCssColor: parentColorCss,
-        });
-        syncDomOverprintAttr(deco, parentPaintResult.overprintActive);
+        cssColor = resolveTextFillCssColor(rawParentColorName, effectiveTint);
+        colorName = rawParentColorName;
+        tint = effectiveTint;
+        overprint = rect.colorOverprint ?? tfStyle?.colorOverprint;
       } else {
-        deco.style.backgroundColor = rect.color;
-        const markerColorName = typeof rect.colorName === 'string' ? rect.colorName : '';
-        const markerPaintResult = resolveDomSurfacePaint(this._textFrame, {
-          kind: 'text-decoration',
-          colorName: markerColorName,
-          tint: rect.colorTint,
-          overprint: rect.colorOverprint,
-          preResolvedCssColor: rect.color,
-        });
-        syncDomOverprintAttr(deco, markerPaintResult.overprintActive);
+        cssColor = rect.color;
+        colorName = typeof rect.colorName === 'string' ? rect.colorName : '';
+        tint = rect.colorTint;
+        overprint = rect.colorOverprint;
       }
+      deco.style.backgroundColor = cssColor ?? 'currentColor';
+      const paintResult = resolveDomSurfacePaint(this._textFrame, {
+        kind: 'text-decoration',
+        colorName,
+        tint,
+        overprint,
+        preResolvedCssColor: cssColor,
+      });
+      syncDomOverprintAttr(deco, paintResult.overprintActive);
       overlay.appendChild(deco);
     }
     this._compositionUnderlineApplied = true;
@@ -3409,85 +3407,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   ): void {
     const declared = model?.declaredTextStyle;
     const inherit: Partial<InheritStyle> = model?.inheritStyle ?? {};
-    const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
-    const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
-    const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
-    const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
-    const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
-    const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
-    const hasValidOutlineSize = outlineStrokeMm !== undefined;
-    const outlineCss =
-      hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
-        ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
-        : undefined;
-    const fillPaintResult = resolveDomSurfacePaint(this._textFrame, {
-      kind: "text-fill",
-      colorName: fillPaint.name,
-      tint: fillPaint.tint,
-      overprint: fillPaint.overprint,
-      preResolvedCssColor: fillCss,
+    const resolved = resolveTextGlyphPaint(this._textFrame, {
+      inline: inlineStyle,
+      declared,
+      inherit,
+      fontSize: model?.fontSize ?? 0,
     });
-    const outlinePaintResult = resolveDomSurfacePaint(this._textFrame, {
-      kind: "text-outline",
-      colorName: outlineKey,
-      tint: outlinePaint.tint,
-      overprint: outlinePaint.overprint,
-      preResolvedCssColor: outlineCss,
-      geometryVisible: hasValidOutlineSize,
+    applyDomTextGlyphPaint(span, resolved, {
+      inlineStyle,
+      modelFontSize: model?.fontSize,
     });
-    const fillOverprintActive = fillPaintResult.overprintActive;
-    const outlineOverprintActive = outlinePaintResult.overprintActive;
-
-    if (!inlineStyle) {
-      syncDomOverprintAttr(span, fillOverprintActive || outlineOverprintActive);
-      return;
-    }
-
-    if (inlineStyle.fontFamily) {
-      span.style.fontFamily = inlineStyle.fontFamily;
-    }
-    if (inlineStyle.fontWeight !== undefined) {
-      span.style.fontWeight = String(inlineStyle.fontWeight);
-    }
-    if (inlineStyle.fontStyle !== undefined) {
-      span.style.fontStyle = inlineStyle.fontStyle;
-    }
-    const hasColorOverride =
-      inlineStyle.color !== undefined ||
-      inlineStyle.colorTint !== undefined ||
-      inlineStyle.colorOverprint !== undefined;
-    if (hasColorOverride) {
-      span.style.color = fillCss ?? "";
-    }
-    const hasExplicitOutlineColor = Boolean(
-      inlineStyle.outlineColor?.trim() ||
-        declared?.outlineColor?.trim() ||
-        inherit?.outlineColor?.trim(),
-    );
-    const hasOutlineOverride =
-      inlineStyle.outline !== undefined ||
-      inlineStyle.outlineColor !== undefined ||
-      inlineStyle.outlineColorTint !== undefined ||
-      inlineStyle.outlineColorOverprint !== undefined ||
-      (!hasExplicitOutlineColor &&
-        isPositiveFiniteNumber(outlineEm) &&
-        (inlineStyle.color !== undefined ||
-          inlineStyle.colorTint !== undefined ||
-          inlineStyle.colorOverprint !== undefined));
-    if (hasOutlineOverride) {
-      span.style.webkitTextStroke =
-        outlineStrokeMm !== undefined && outlineCss !== undefined && outlineCss !== 'transparent'
-          ? `${outlineStrokeMm}mm ${outlineCss}`
-          : '';
-    }
-    if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {
-      span.style.fontSize = `${inlineStyle.fontSize}mm`;
-      span.style.lineHeight = `${inlineStyle.fontSize}mm`;
-      span.style.display = 'inline-block';
-      span.style.height = `${inlineStyle.fontSize}mm`;
-    }
-    syncDomOverprintAttr(span, fillOverprintActive || outlineOverprintActive);
   }
 
   /**

@@ -14,6 +14,7 @@
 
 import type { PageData } from "@/types";
 import { createLogger } from "@/utils/logger";
+import { isPositiveFiniteNumber } from "./color-resolver";
 
 const logger = createLogger("Bleed");
 
@@ -110,3 +111,28 @@ export const pairGutterMm = (
   const gap = resolveEffectiveBleed(left).right + resolveEffectiveBleed(right).left;
   return gap > 0 ? gap : 0;
 };
+
+/**
+ * bleed 필드 중 유효 양수만 골라 `omit-when-undefined/zero` 규약으로 반환한다.
+ *
+ * `page-engine.ts`와 `master-ops.ts`의 4면 bleed 조건부 직렬화(`undefined`/비양수 생략)를
+ * 단일 SSOT로 통합한다. 반환값을 `{ ...pickPositiveBleed(spec) }`로 펼쳐 사용한다.
+ *
+ * @param spec - bleed 필드를 보유한 소스 (PageData/MasterGeometrySpec 호환)
+ * @returns 유효 양수 bleed만 포함한 부분 객체
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * pickPositiveBleed({ bleedTop: 3, bleedRight: 0, bleedBottom: -1, bleedLeft: undefined });
+ * // → { bleedTop: 3 }
+ * ```
+ */
+export const pickPositiveBleed = (
+  spec: BleedSource,
+): Partial<Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'>> => ({
+  ...(spec.bleedTop !== undefined && isPositiveFiniteNumber(spec.bleedTop) && { bleedTop: spec.bleedTop }),
+  ...(spec.bleedRight !== undefined && isPositiveFiniteNumber(spec.bleedRight) && { bleedRight: spec.bleedRight }),
+  ...(spec.bleedBottom !== undefined && isPositiveFiniteNumber(spec.bleedBottom) && { bleedBottom: spec.bleedBottom }),
+  ...(spec.bleedLeft !== undefined && isPositiveFiniteNumber(spec.bleedLeft) && { bleedLeft: spec.bleedLeft }),
+});

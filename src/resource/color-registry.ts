@@ -2,6 +2,7 @@ import { CMYKColorSet, ColorMap, BaseColorSwatch, TintColorSwatch, MixedInkColor
 import { cmykToRgb, hexToRgb, opacityToHex } from "@/engine/color-conversion";
 import { ColorResolver } from "@/engine/color-resolver";
 import { createLogger } from "@/utils/logger";
+import { GenerationGate, loadJsonResource } from "./resource-loader-base";
 
 const logger = createLogger("ColorRegistry");
 
@@ -42,7 +43,7 @@ export class ColorRegistry {
 
   private _resolver = new ColorResolver();
   private _styleRevision = 0;
-  private _initGeneration = 0;
+  private _initGate = new GenerationGate();
 
   private constructor() {
   }
@@ -92,19 +93,7 @@ export class ColorRegistry {
 
   /** 서버에서 `color.json` 로드 (또는 커스텀 로더 사용) */
   private async _loadServer(): Promise<CMYKColorSet> {
-    if (ColorRegistry._customLoader) {
-      return ColorRegistry._customLoader();
-    }
-
-    try {
-      const res = await fetch('color.json');
-      if (!res.ok) throw new Error('server connection error');
-
-      const json = await res.json() as CMYKColorSet;
-      return json;
-    } catch (e) {
-      throw new Error("server connection error");
-    }
+    return loadJsonResource<CMYKColorSet>('color.json', ColorRegistry._customLoader);
   }
 
   /** 싱글턴 인스턴스 반환 */
@@ -123,10 +112,13 @@ export class ColorRegistry {
    * @throws {Error} 로드 실패 시
    */
   public async init(colorSet?: CMYKColorSet) {
-    const gen = ++this._initGeneration;
+    const gen = this._initGate.next();
     try {
       colorSet ??= await this._loadServer();
-      if (gen !== this._initGeneration) return this.colorMap;
+      if (!this._initGate.isCurrent(gen)) {
+        // superseded: 아직 초기화되지 않았다면 colorMap(예외 발생)을 호출하지 않는다.
+        return this.ready ? this.colorMap : [];
+      }
       this._resolver.init(colorSet);
 
       return this.colorMap;
@@ -188,6 +180,25 @@ export class ColorRegistry {
    */
   public getSwatch(name: string): BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch | undefined {
     return this._resolver.getSwatch(name);
+  }
+
+  /**
+   * 그레이스케일 컬러라이즈용 별색 화면 RGB를 단일 단계로 해석한다.
+   *
+   * `ColorResolver.resolveColorizeSpotRgb`에 위임한다. none/paper/missing/
+   * cycle/depth-limit은 `undefined`를 반환하고, base는 합성 틴트를, mixed-ink는
+   * 기존 화면 RGB 해석 결과를 반환한다.
+   *
+   * @param name - 스와치 이름
+   * @param tint - 로컬 컬러라이즈 Tint (0–100, 기본 100)
+   * @returns `{ rgb, effectiveTint }` 또는 해석 불가 시 `undefined`
+   * @throws 없음
+   */
+  public resolveColorizeSpotRgb(
+    name: string,
+    tint?: number,
+  ): { rgb: { r: number; g: number; b: number }; effectiveTint: number } | undefined {
+    return this._resolver.resolveColorizeSpotRgb(name, tint);
   }
 
   /**

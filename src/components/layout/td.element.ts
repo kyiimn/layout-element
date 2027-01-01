@@ -1,6 +1,5 @@
 import { GridCalculatorEngine, TableCellEngine, DEFAULT_BORDER_FACE } from "@/engine";
 import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
-import { ColorRegistry } from "@/resource";
 import {
   TableCellData,
   FrameData,
@@ -9,7 +8,7 @@ import {
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, applyDomBackgroundPaint, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -270,6 +269,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get backgroundColor(): string | undefined { return this._backgroundColor; }
   set backgroundColor(value: string | undefined) {
+    if (this._backgroundColor === value) return;
     this._backgroundColor = value;
     this._syncEngineCellData();
     this._syncHostOverprintAttribute();
@@ -298,6 +298,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get backgroundOpacity(): number | undefined { return this._backgroundOpacity; }
   set backgroundOpacity(value: number | undefined) {
+    if (this._backgroundOpacity === value) return;
     this._backgroundOpacity = value;
     this._syncEngineCellData();
     this._syncHostOverprintAttribute();
@@ -306,6 +307,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get diagonals(): Array<'tl-br' | 'tr-bl'> | undefined { return this._diagonals; }
   set diagonals(value: Array<'tl-br' | 'tr-bl'> | undefined) {
+    if (this._diagonals === value) return;
     this._diagonals = value;
     this._syncEngineCellData();
     this._syncHostOverprintAttribute();
@@ -317,6 +319,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get diagonalWidth(): number { return this._diagonalWidth; }
   set diagonalWidth(value: number) {
+    if (this._diagonalWidth === value) return;
     this._diagonalWidth = value;
     this._syncEngineCellData();
     this._syncHostOverprintAttribute();
@@ -345,6 +348,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
   get diagonalColor(): string | undefined { return this._diagonalColor; }
   set diagonalColor(value: string | undefined) {
+    if (this._diagonalColor === value) return;
     this._diagonalColor = value;
     this._syncEngineCellData();
     this._syncHostOverprintAttribute();
@@ -691,13 +695,6 @@ export class LayoutTableCellElement extends HTMLElement {
       }
     }
 
-    const colorRegistry = ColorRegistry.getInstance();
-    const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
-    const backgroundNone = resolvedBgCss === 'transparent';
-    const bg = backgroundNone
-      ? 'transparent'
-      : resolvedBgCss + colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1);
-
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
     const hostStyle: Partial<CSSStyleDeclaration> = {
       display: 'block',
@@ -708,11 +705,12 @@ export class LayoutTableCellElement extends HTMLElement {
       width: `${width}mm`,
       height: `${height}mm`,
     };
-    if (!backgroundNone) hostStyle.backgroundColor = bg;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(hostRule.style, hostStyle);
-    if (backgroundNone && typeof hostRule.style.removeProperty === 'function') {
-      hostRule.style.removeProperty('background-color');
-    }
+    applyDomBackgroundPaint(hostRule.style, this, {
+      colorName: this._backgroundColor,
+      tint: this._backgroundTint,
+      channelOpacity: this._backgroundOpacity,
+    });
     this._syncHostOverprintAttribute();
   }
 

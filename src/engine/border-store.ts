@@ -13,12 +13,13 @@
 
 import type { BorderFace, TableBorders } from "@/types";
 import type { FrameBorderStyle } from "@/types";
+import { SYSTEM_SWATCH_BLACK } from "@/types";
 import { isPositiveFiniteNumber } from "./color-resolver";
 
 /** 기본 면 값 (그리지 않음). */
 export const DEFAULT_BORDER_FACE: BorderFace = {
   width: 0,
-  color: 'black',
+  color: SYSTEM_SWATCH_BLACK,
   style: 'solid',
 } as const;
 
@@ -59,6 +60,44 @@ const faceEqual = (a: BorderFace, b: BorderFace): boolean => {
   return a.width === b.width && a.color === b.color && a.style === b.style
     && a.tint === b.tint && a.overprint === b.overprint;
 };
+
+/**
+ * 렌더링용 보더 선분을 조립한다 (면 → 선분 변환의 단일 SSOT).
+ *
+ * `toSegments`의 수평/수직 루프에서 반복되는 `BorderSegment` 객체 조립을 통합한다.
+ * tint/overprint는 `omit-when-undefined` 규약으로 조건부 방출한다.
+ *
+ * @param key - 엣지 식별 키 (`h-{line}-{col}` | `v-{row}-{line}`)
+ * @param direction - 엣지 방향
+ * @param x - 시작 X (mm)
+ * @param y - 시작 Y (mm)
+ * @param length - 엣지 길이 (mm)
+ * @param face - 보더 면
+ * @param lineIndex - 그리드 라인 인덱스 (외곽 판정용)
+ * @returns 렌더링용 선분
+ * @throws 없음
+ */
+export const buildBorderSegment = (
+  key: string,
+  direction: 'horizontal' | 'vertical',
+  x: number,
+  y: number,
+  length: number,
+  face: BorderFace,
+  lineIndex: number,
+): BorderSegment => ({
+  key,
+  direction,
+  x,
+  y,
+  length,
+  width: face.width,
+  color: face.color,
+  style: face.style,
+  ...(face.tint !== undefined ? { tint: face.tint } : {}),
+  ...(face.overprint !== undefined ? { overprint: face.overprint } : {}),
+  lineIndex,
+});
 
 /**
  * 테이블 보더 면 저장소.
@@ -383,19 +422,7 @@ export class TableBorderStore {
         const x = colWidths.slice(0, col).reduce((a, b) => a + b, 0);
         const length = colWidths[col] ?? 0;
         if (!isPositiveFiniteNumber(length)) continue;
-        segments.push({
-          key: `h-${line}-${col}`,
-          direction: 'horizontal',
-          x,
-          y,
-          length,
-          width: face.width,
-          color: face.color,
-          style: face.style,
-          ...(face.tint !== undefined ? { tint: face.tint } : {}),
-          ...(face.overprint !== undefined ? { overprint: face.overprint } : {}),
-          lineIndex: line,
-        });
+        segments.push(buildBorderSegment(`h-${line}-${col}`, 'horizontal', x, y, length, face, line));
       }
     }
 
@@ -407,19 +434,7 @@ export class TableBorderStore {
         const face = this.getVFace(row, line);
         if (!isPositiveFiniteNumber(face.width)) continue;
         const x = colWidths.slice(0, line).reduce((a, b) => a + b, 0);
-        segments.push({
-          key: `v-${row}-${line}`,
-          direction: 'vertical',
-          x,
-          y,
-          length,
-          width: face.width,
-          color: face.color,
-          style: face.style,
-          ...(face.tint !== undefined ? { tint: face.tint } : {}),
-          ...(face.overprint !== undefined ? { overprint: face.overprint } : {}),
-          lineIndex: line,
-        });
+        segments.push(buildBorderSegment(`v-${row}-${line}`, 'vertical', x, y, length, face, line));
       }
     }
 

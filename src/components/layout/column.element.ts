@@ -1,6 +1,6 @@
-import { resolveTextRunPaint } from "@/engine";
-import { resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
 import { resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils/dom-paint-applier";
+import { applyDomTextGlyphPaint, resolveTextGlyphPaint } from "@/utils/text-paint-applier";
+import { getActiveColorRevision } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import {
@@ -14,14 +14,8 @@ import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.t
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 import { type InheritStyle } from "@/types";
 import {
-  computePositiveOutlineStrokeMm,
-  isPositiveFiniteNumber,
   isSkippableImplicitBlackPaintColorName,
-  isSkippableTextOutlineColorName,
-  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
-import { firstNonEmptyColorName } from "@/engine/paragraph-text-utils";
-import { ColorRegistry } from "@/resource/color-registry";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -275,9 +269,9 @@ export class LayoutColumnElement extends HTMLElement {
   }
 
   /** 글자(span) DOM 요소를 생성하고 `genCharStyle()` 결과와 오프셋 속성을 적용한다. */
-  private _createSpanElement(char: string, renderedOffset: number, sourceOffset: number, charOffsetMm: number | undefined, inlineStyle: TextInlineStyle | undefined, lineMaxFontSize: number): HTMLSpanElement {
+  private _createSpanElement(char: string, renderedOffset: number, sourceOffset: number, charOffsetMm: number | undefined, inlineStyle: TextInlineStyle | undefined, lineMaxFontSize: number, colorRev: number): HTMLSpanElement {
     const charEl = document.createElement('span');
-    this._applySpanStyle(charEl, char, renderedOffset, sourceOffset, charOffsetMm, inlineStyle, lineMaxFontSize);
+    this._applySpanStyle(charEl, char, renderedOffset, sourceOffset, charOffsetMm, inlineStyle, lineMaxFontSize, 'full', colorRev);
     return charEl;
   }
 
@@ -333,8 +327,9 @@ export class LayoutColumnElement extends HTMLElement {
     inlineStyle: TextInlineStyle | undefined,
     lineMaxFontSize: number,
     mode: 'full' | 'inline-only' | 'position-only' = 'full',
+    colorRev: number,
   ): void {
-    const colorRev = String(ColorRegistry.getInstance().revision);
+    const colorRevStr = String(colorRev);
     if (mode === 'inline-only') {
       // 위치/치수/문자는 이미 동일(_skipSpanStyleIfUnchanged가 charOffset/char 비교 완료).
       // 런 오버라이드 필드(fontWeight/fontStyle/color/fontSize)만 적용하고
@@ -353,7 +348,7 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.dataset.swidth = String(swidth);
       charEl.dataset.lineMaxFs = String(lineMaxFontSize);
       charEl.dataset.dimKey = _dimensionKey(inlineStyle);
-      charEl.dataset.colorRev = colorRev;
+      charEl.dataset.colorRev = colorRevStr;
       this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
@@ -374,7 +369,7 @@ export class LayoutColumnElement extends HTMLElement {
       const { rawWidth, swidth } = this.model!.getCharWidths(char, inlineStyle);
       charEl.dataset.owidth = String(rawWidth);
       charEl.dataset.swidth = String(swidth);
-      charEl.dataset.colorRev = colorRev;
+      charEl.dataset.colorRev = colorRevStr;
       this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
@@ -427,7 +422,7 @@ export class LayoutColumnElement extends HTMLElement {
     const { rawWidth, swidth } = this.model!.getCharWidths(char, inlineStyle);
     charEl.dataset.owidth = String(rawWidth);
     charEl.dataset.swidth = String(swidth);
-    charEl.dataset.colorRev = colorRev;
+    charEl.dataset.colorRev = colorRevStr;
 
     this._syncMissingGlyphFlag(charEl, char, inlineStyle);
 
@@ -788,84 +783,16 @@ export class LayoutColumnElement extends HTMLElement {
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
     const declared = this.model?.declaredTextStyle;
     const inherit: Partial<InheritStyle> = this.model?.inheritStyle ?? {};
-    const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
-    const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
-    const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
-    const fs = inlineStyle?.fontSize ?? this.model?.fontSize ?? 0;
-    const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
-    const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
-    const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
-    const hasValidOutlineSize = outlineStrokeMm !== undefined;
-    const outlineCss = hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
-      ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
-      : undefined;
-    const fillPaintResult = resolveDomSurfacePaint(this, {
-      kind: 'text-fill',
-      colorName: fillPaint.name,
-      tint: fillPaint.tint,
-      overprint: fillPaint.overprint,
-      preResolvedCssColor: fillCss,
+    const resolved = resolveTextGlyphPaint(this, {
+      inline: inlineStyle,
+      declared,
+      inherit,
+      fontSize: this.model?.fontSize ?? 0,
     });
-    const outlinePaintResult = resolveDomSurfacePaint(this, {
-      kind: 'text-outline',
-      colorName: outlineKey,
-      tint: outlinePaint.tint,
-      overprint: outlinePaint.overprint,
-      preResolvedCssColor: outlineCss,
-      geometryVisible: hasValidOutlineSize,
+    applyDomTextGlyphPaint(charEl, resolved, {
+      inlineStyle,
+      modelFontSize: this.model?.fontSize,
     });
-    const fillOverprintActive = fillPaintResult.overprintActive;
-    const outlineOverprintActive = outlinePaintResult.overprintActive;
-
-    if (!inlineStyle) {
-      syncDomOverprintAttr(charEl, fillOverprintActive || outlineOverprintActive);
-      return;
-    }
-
-    if (inlineStyle.fontFamily) {
-      charEl.style.fontFamily = inlineStyle.fontFamily;
-    }
-    if (inlineStyle.fontWeight !== undefined) {
-      charEl.style.fontWeight = String(inlineStyle.fontWeight);
-    }
-    if (inlineStyle.fontStyle !== undefined) {
-      charEl.style.fontStyle = inlineStyle.fontStyle;
-    }
-    const hasColorOverride =
-      inlineStyle.color !== undefined ||
-      inlineStyle.colorTint !== undefined ||
-      inlineStyle.colorOverprint !== undefined;
-    if (hasColorOverride) {
-      charEl.style.color = resolveTextFillCssColor(fillPaint.name, fillPaint.tint) ?? '';
-    }
-    if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== this.model!.fontSize) {
-      charEl.style.fontSize = `${inlineStyle.fontSize}mm`;
-      charEl.style.lineHeight = `${inlineStyle.fontSize}mm`;
-      charEl.style.display = 'inline-block';
-      charEl.style.height = `${inlineStyle.fontSize}mm`;
-    }
-    const hasExplicitOutlineColor = firstNonEmptyColorName(
-      inlineStyle.outlineColor,
-      declared?.outlineColor,
-      inherit.outlineColor,
-    ) !== undefined;
-    const hasOutlineOverride =
-      inlineStyle.outline !== undefined ||
-      inlineStyle.outlineColor !== undefined ||
-      inlineStyle.outlineColorTint !== undefined ||
-      inlineStyle.outlineColorOverprint !== undefined ||
-      (!hasExplicitOutlineColor &&
-        isPositiveFiniteNumber(outlineEm) &&
-        (inlineStyle.color !== undefined ||
-          inlineStyle.colorTint !== undefined ||
-          inlineStyle.colorOverprint !== undefined));
-    if (hasOutlineOverride) {
-      charEl.style.webkitTextStroke =
-        outlineStrokeMm !== undefined && outlineCss !== undefined && outlineCss !== 'transparent'
-          ? `${outlineStrokeMm}mm ${outlineCss}`
-          : '';
-    }
-    syncDomOverprintAttr(charEl, fillOverprintActive || outlineOverprintActive);
   }
 
   /**
@@ -891,11 +818,12 @@ export class LayoutColumnElement extends HTMLElement {
     char: string,
     renderedOffset: number,
     sourceOffset: number,
-    charOffsetMm?: number,
-    inlineStyle?: TextInlineStyle,
-    lineMaxFontSize?: number,
+    charOffsetMm: number | undefined,
+    inlineStyle: TextInlineStyle | undefined,
+    lineMaxFontSize: number | undefined,
+    colorRev: number,
   ): boolean {
-    if ((charEl.dataset.colorRev ?? '') !== String(ColorRegistry.getInstance().revision)) {
+    if ((charEl.dataset.colorRev ?? '') !== String(colorRev)) {
       return false;
     }
     if (
@@ -948,6 +876,7 @@ export class LayoutColumnElement extends HTMLElement {
     const visibleGuide = pageEl?.visibleGuide ?? true;
 
     const { renderedOffset, sourceOffset } = this._computePerfSourceOffsets();
+    const colorRev = getActiveColorRevision();
 
     // Reuse or create <style> element
     const styleEl = existingStyleEl || document.createElement('style');
@@ -1117,14 +1046,14 @@ export class LayoutColumnElement extends HTMLElement {
           let charEl: HTMLSpanElement;
           if (existingSpan) {
             charEl = existingSpan;
-            if (!this._skipSpanStyleIfUnchanged(charEl, char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize)) {
+            if (!this._skipSpanStyleIfUnchanged(charEl, char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize, colorRev)) {
               const newInlineKey = _inlineStyleKey(charInlineStyle);
               const inlineKeyChanged = (charEl.dataset.inlineKey ?? '') !== newInlineKey;
               const lineMaxFsChanged = (charEl.dataset.lineMaxFs ?? '') !== String(lineMaxFontSize);
               const positionChanged = offsetMm !== undefined && charEl.dataset.charOffset !== String(offsetMm);
               const pathSwitched = (charEl.dataset.charOffset !== undefined) !== (offsetMm !== undefined);
               const dimKeyChanged = (charEl.dataset.dimKey ?? '') !== _dimensionKey(charInlineStyle);
-              const colorRevChanged = (charEl.dataset.colorRev ?? '') !== String(ColorRegistry.getInstance().revision);
+              const colorRevChanged = (charEl.dataset.colorRev ?? '') !== String(colorRev);
               // 같은 data-source-offset 슬롯에 다른 글자가 배치되면 폭이 달라질 수
               // 있으므로(탭의 0폭 등) position-only로 left만 갱신해서는 안 된다.
               // full 재적용으로 width/minWidth/visibility까지 새로 계산한다.
@@ -1149,12 +1078,12 @@ export class LayoutColumnElement extends HTMLElement {
               } else {
                 mode = 'full';
               }
-              this._applySpanStyle(charEl, char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize, mode);
+              this._applySpanStyle(charEl, char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize, mode, colorRev);
               restyledCount++;
             }
             existingSpans.delete(thisCharSourceOffset);
           } else {
-            charEl = this._createSpanElement(char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize);
+            charEl = this._createSpanElement(char, curRenderedOffset, curSourceOffset, offsetMm, charInlineStyle, lineMaxFontSize, colorRev);
             restyledCount++;
           }
 

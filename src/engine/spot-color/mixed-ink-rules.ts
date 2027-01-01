@@ -194,13 +194,43 @@ export const deduplicateMixedInkGroupInks = (
   const replacedIndices = options?.replacedIndices;
   const resolvePlateKey = options?.resolvePlateKey;
 
+  if (!safeIsArray(inks)) return [];
+
+  let keys: string[];
+  try {
+    keys = Object.keys(inks);
+  } catch {
+    return [];
+  }
+  const validIndices: number[] = [];
+  for (const key of keys) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
+    validIndices.push(idx);
+  }
+  validIndices.sort((a, b) => a - b);
+
+  const readInk = (idx: number): MixedInkGroupInk | undefined => {
+    let ink: unknown;
+    try {
+      ink = (inks as Readonly<Record<number, unknown>>)[idx];
+    } catch {
+      return undefined;
+    }
+    if (!ink || typeof ink !== "object") return undefined;
+    return ink as MixedInkGroupInk;
+  };
+  const readType = (ink: object): unknown => safeReadProp(ink, "type");
+  const readName = (ink: object): unknown => safeReadProp(ink, "name");
+
   // Pass 1: 기존(비치환) 프로세스 잉크 이름 수집
   const existingProcessNames = new Set<string>();
-  for (let i = 0; i < inks.length; i++) {
-    const ink = inks[i];
-    if (!ink || typeof ink !== "object") continue;
-    if (ink.type === "process" && replacedIndices?.has(i) !== true) {
-      existingProcessNames.add(ink.name);
+  for (const i of validIndices) {
+    const ink = readInk(i);
+    if (ink === undefined) continue;
+    if (readType(ink) === "process" && replacedIndices?.has(i) !== true) {
+      const name = readName(ink);
+      if (typeof name === "string") existingProcessNames.add(name);
     }
   }
 
@@ -210,27 +240,31 @@ export const deduplicateMixedInkGroupInks = (
   const seenSpotPlates = new Set<string>();
   const seenSpotNames = new Set<string>();
 
-  for (let i = 0; i < inks.length; i++) {
-    const ink = inks[i];
-    if (!ink || typeof ink !== "object") continue;
+  for (const i of validIndices) {
+    const ink = readInk(i);
+    if (ink === undefined) continue;
     const isReplaced = replacedIndices?.has(i) === true;
-    if (ink.type === "process") {
-      if (isReplaced && existingProcessNames.has(ink.name)) {
-        continue;
-      }
-      if (seenProcess.has(ink.name)) {
-        continue;
-      }
-      seenProcess.add(ink.name);
+    const type = readType(ink);
+    const name = readName(ink);
+    if (type === "process") {
+      if (typeof name !== "string") continue;
+      if (isReplaced && existingProcessNames.has(name)) continue;
+      if (seenProcess.has(name)) continue;
+      seenProcess.add(name);
       deduped.push(ink);
       continue;
     }
-    if (ink.type !== "spot") continue;
-    const plateKey = resolvePlateKey ? resolvePlateKey(ink) : normalizeSpotPlateKey(ink.name);
-    if (seenSpotNames.has(ink.name) || seenSpotPlates.has(plateKey)) {
-      continue;
+    if (type !== "spot") continue;
+    if (typeof name !== "string") continue;
+    let plateKey: string;
+    try {
+      plateKey = resolvePlateKey ? resolvePlateKey(ink) : normalizeSpotPlateKey(name);
+    } catch {
+      plateKey = normalizeSpotPlateKey(name);
     }
-    seenSpotNames.add(ink.name);
+    if (typeof plateKey !== "string") plateKey = normalizeSpotPlateKey(name);
+    if (seenSpotNames.has(name) || seenSpotPlates.has(plateKey)) continue;
+    seenSpotNames.add(name);
     seenSpotPlates.add(plateKey);
     deduped.push(ink);
   }

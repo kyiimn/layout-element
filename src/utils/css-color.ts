@@ -214,3 +214,39 @@ export const resolveTextFillCssColor = (
   }
   return undefined;
 };
+
+/**
+ * 활성 색상 리비전을 단일 규칙으로 반환한다.
+ *
+ * 주입된 레지스트리에 `revision`이 없으면 `0`을 반환하고, 레지스트리가
+ * 주입되지 않으면 전역 `ColorRegistry` 싱글턴의 `revision`을 반환한다
+ * (`P1B-02` — 전역 싱글턴으로의 잘못된 폴백 차단).
+ *
+ * @param registry - 선택적 `revision` 보유 레지스트리 (미지정 시 전역 싱글턴)
+ * @returns 활성 색상 리비전 (0 이상 정수)
+ * @throws 없음
+ */
+export const getActiveColorRevision = (
+  registry?: { revision?: number },
+): number => registry ? (registry.revision ?? 0) : ColorRegistry.getInstance().revision;
+
+/**
+ * 노트/본문 캐럿 CSS 색상을 안전하게 해석한다.
+ *
+ * `resolveCssColorName` 결과가 `'transparent'` 또는 `#FFFFFF`(대소문자 무관 —
+ * `[Paper]`·`colorTint: 0` 등 대비 불가)일 때 `#000000`으로 폴백해 흰 배경
+ * 위에서 캐럿이 사라지는 결함을 차단한다 (`P1C-07`).
+ *
+ * @param textStyle - 캐럿 색상을 결정할 텍스트 스타일 (color/colorTint)
+ * @param tint - `textStyle.colorTint` 부재 시 사용할 로컬 Tint (0–100)
+ * @returns 캐럿 CSS hex 색상. 투명/흰색은 `#000000`으로 안전 폴백
+ * @throws 없음
+ */
+export const resolveCaretCssColor = (
+  textStyle: { color?: string; colorTint?: number } | null | undefined,
+  tint?: number,
+): string => {
+  const result = resolveCssColorName(textStyle?.color ?? "", textStyle?.colorTint ?? tint);
+  if (result === "transparent" || result.toUpperCase() === "#FFFFFF") return "#000000";
+  return result;
+};

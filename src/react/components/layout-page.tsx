@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutPageElement } from '@/components';
 import type { PageData, ParagraphStyle, TextStyle } from '@/types';
-import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
+import { useForwardRef, useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutPageProps = {
   data?: PageData;
@@ -77,20 +77,7 @@ export const LayoutPage = forwardRef<LayoutPageElement, LayoutPageProps>(
       return () => element.removeEventListener('render-error', handler);
     }, [innerRef, onRenderError]);
 
-    useEffect(() => {
-      if (typeof ref === 'function') {
-        ref(innerRef.current);
-      } else if (ref) {
-        ref.current = innerRef.current;
-      }
-      return () => {
-        if (typeof ref === 'function') {
-          ref(null);
-        } else if (ref) {
-          ref.current = null;
-        }
-      };
-    }, [ref, innerRef]);
+    useForwardRef(ref, innerRef);
 
     return (
       <x-layout-page ref={innerRef}>

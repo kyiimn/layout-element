@@ -94,6 +94,7 @@ export const toNfcCanonical = (value: string): string =>
  * @throws 없음
  */
 export const hasLoneUtf16Surrogate = (value: string): boolean => {
+  if (typeof value !== "string") return false;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -117,8 +118,10 @@ export const hasLoneUtf16Surrogate = (value: string): boolean => {
  * @returns UTF-8 바이트 길이
  * @throws 없음
  */
-export const getPdfNameInternalByteLength = (rawName: string): number =>
-  UTF8_ENCODER.encode(rawName).byteLength;
+export const getPdfNameInternalByteLength = (rawName: string): number => {
+  if (typeof rawName !== "string") return 0;
+  return UTF8_ENCODER.encode(rawName).byteLength;
+};
 
 /**
  * 문자열에 제어문자(`\x00`–`\x1F`, `\x7F`)가 포함되어 있는지 판정한다.
@@ -128,6 +131,7 @@ export const getPdfNameInternalByteLength = (rawName: string): number =>
  * @throws 없음
  */
 export const hasControlChar = (value: string): boolean => {
+  if (typeof value !== "string") return false;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
@@ -227,6 +231,7 @@ export const normalizeSpotColorantName = (raw: string | undefined): PdfColorantN
  * @throws 없음
  */
 export const isReservedSpotColorantName = (name: string): boolean => {
+  if (typeof name !== "string") return false;
   const lower = name.trim().toLowerCase();
   return RESERVED_SPOT_NAMES_LOWER.has(lower) || PROCESS_COLORANT_NAMES_LOWER.has(lower);
 };

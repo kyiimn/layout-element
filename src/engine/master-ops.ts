@@ -1,5 +1,5 @@
 import { genUUID } from "@/utils/gen-uuid";
-import { isPositiveFiniteNumber } from "./color-resolver";
+import { pickPositiveBleed } from "./bleed";
 import { safeDeepClonePlainValue } from "./spot-color";
 import type {
   DocumentData,
@@ -68,54 +68,82 @@ export type UpdateMasterPagePatch = {
 };
 
 /**
+ * 프레임 트리(테이블 행/셀/셀 프레임 포함)를 단일 DFS로 순회하며 방문자 훅을 적용한다.
+ *
+ * `stripIdsDeep`(ID 제거)과 `reIdFrameDeep`(ID 재발급 + idMap/lockupIdMap)의 공통
+ * 순회 골격을 단일 SSOT로 통합한다. 순회 순서는 `프레임 → (자식 프레임 재귀 |
+ * 단일 객체 자식 → (테이블 행 → 셀 → 셀 프레임 재귀))`로 두 함수와 동일하다.
+ *
+ * @param frame - 순회 시작 프레임
+ * @param visitors.onFrame - 프레임(복제본) 방문 훅
+ * @param visitors.onChildObject - 단일 객체 자식(텍스트/이미지/테이블) 방문 훅
+ * @param visitors.onRow - 테이블 행 방문 훅
+ * @param visitors.onCell - 테이블 셀 방문 훅
+ * @returns 방문 훅이 적용된 복제 프레임
+ * @throws 없음
+ */
+const mapFrameTreeWithTable = (
+  frame: FrameData,
+  visitors: {
+    onFrame: (cloned: FrameData) => void;
+    onChildObject?: (childObj: Record<string, unknown>) => void;
+    onRow?: (row: Record<string, unknown>) => void;
+    onCell?: (cell: Record<string, unknown>) => void;
+  },
+): FrameData => {
+  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
+  visitors.onFrame(cloned);
+  if (Array.isArray(cloned.children)) {
+    cloned.children = cloned.children.map((child) => mapFrameTreeWithTable(child, visitors));
+    return cloned;
+  }
+  if (cloned.children && typeof cloned.children === "object") {
+    const childObj = cloned.children as unknown as Record<string, unknown>;
+    visitors.onChildObject?.(childObj);
+    if (childObj.type === "table" && Array.isArray(childObj.children)) {
+      childObj.children = (childObj.children as unknown[]).map((row) => {
+        if (!row || typeof row !== "object") return row;
+        const rowRecord = row as Record<string, unknown>;
+        visitors.onRow?.(rowRecord);
+        if (Array.isArray(rowRecord.children)) {
+          rowRecord.children = (rowRecord.children as unknown[]).map((cell) => {
+            if (!cell || typeof cell !== "object") return cell;
+            const cellRecord = cell as Record<string, unknown>;
+            visitors.onCell?.(cellRecord);
+            if (Array.isArray(cellRecord.children)) {
+              cellRecord.children = (cellRecord.children as FrameData[]).map((child) =>
+                mapFrameTreeWithTable(child, visitors),
+              );
+            }
+            return cellRecord;
+          });
+        }
+        return rowRecord;
+      });
+    }
+    return cloned;
+  }
+  return cloned;
+};
+
+/**
  * 프레임 및 하위 트리에서 모든 ID(`id`)를 제거한다.
  */
-const stripIdsDeep = (frame: FrameData): FrameData => {
-  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
-  const { id: _id, ...rest } = cloned;
-  if (Array.isArray(rest.children)) {
-    return {
-      ...rest,
-      children: rest.children.map(stripIdsDeep),
-    };
-  }
-  if (rest.children && typeof rest.children === "object") {
-    const { id: _cid, ...childRest } = rest.children as unknown as Record<string, unknown>;
-    if (childRest.type === "table" && Array.isArray(childRest.children)) {
-      return {
-        ...rest,
-        children: {
-          ...childRest,
-          children: (childRest.children as unknown[]).map((row) => {
-            if (!row || typeof row !== "object") return row;
-            const { id: _rid, ...rowRest } = row as Record<string, unknown>;
-            const rowChildren = rowRest.children;
-            if (!Array.isArray(rowChildren)) return rowRest;
-            return {
-              ...rowRest,
-              children: rowChildren.map((cell) => {
-                if (!cell || typeof cell !== "object") return cell;
-                const { id: _cellId, ...cellRest } = cell as Record<string, unknown>;
-                const cellChildren = cellRest.children;
-                return {
-                  ...cellRest,
-                  ...(Array.isArray(cellChildren) && {
-                    children: (cellChildren as FrameData[]).map(stripIdsDeep),
-                  }),
-                };
-              }),
-            };
-          }),
-        } as unknown as FrameData["children"],
-      };
-    }
-    return {
-      ...rest,
-      children: childRest as unknown as FrameData["children"],
-    };
-  }
-  return rest;
-};
+const stripIdsDeep = (frame: FrameData): FrameData =>
+  mapFrameTreeWithTable(frame, {
+    onFrame: (cloned) => {
+      delete cloned.id;
+    },
+    onChildObject: (childObj) => {
+      delete childObj.id;
+    },
+    onRow: (row) => {
+      delete row.id;
+    },
+    onCell: (cell) => {
+      delete cell.id;
+    },
+  });
 
 const createEmptySlotPage = (
   doc: DocumentData,
@@ -128,10 +156,7 @@ const createEmptySlotPage = (
   ...(spec.paddingRight !== undefined && { paddingRight: spec.paddingRight }),
   ...(spec.paddingBottom !== undefined && { paddingBottom: spec.paddingBottom }),
   ...(spec.paddingLeft !== undefined && { paddingLeft: spec.paddingLeft }),
-  ...(spec.bleedTop !== undefined && isPositiveFiniteNumber(spec.bleedTop) && { bleedTop: spec.bleedTop }),
-  ...(spec.bleedRight !== undefined && isPositiveFiniteNumber(spec.bleedRight) && { bleedRight: spec.bleedRight }),
-  ...(spec.bleedBottom !== undefined && isPositiveFiniteNumber(spec.bleedBottom) && { bleedBottom: spec.bleedBottom }),
-  ...(spec.bleedLeft !== undefined && isPositiveFiniteNumber(spec.bleedLeft) && { bleedLeft: spec.bleedLeft }),
+  ...pickPositiveBleed(spec),
   columns: spec.columns,
   gap: spec.gap,
   ...((spec.styleName ?? doc.styleName) !== undefined && { styleName: spec.styleName ?? doc.styleName }),
@@ -144,61 +169,45 @@ const reIdFrameDeep = (
   frame: FrameData,
   idMap?: Map<string, string>,
   lockupIdMap?: Map<string, string>,
-): FrameData => {
-  const newId = genUUID();
-  if (idMap && frame.id) {
-    idMap.set(frame.id, newId);
-  }
-  const nextLockupId =
-    frame.lockupId && lockupIdMap
-      ? (lockupIdMap.get(frame.lockupId) ?? frame.lockupId)
-      : frame.lockupId;
-  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
-  cloned.id = newId;
-  if (nextLockupId !== undefined) {
-    cloned.lockupId = nextLockupId;
-  }
-  if (Array.isArray(frame.children)) {
-    cloned.children = frame.children.map((child) => reIdFrameDeep(child, idMap, lockupIdMap));
-  } else if (frame.children && typeof frame.children === "object") {
-    const childObj = cloned.children as unknown as Record<string, unknown>;
-    if (typeof childObj.id === "string") {
-      const nextChildId = genUUID();
-      idMap?.set(childObj.id, nextChildId);
-      childObj.id = nextChildId;
-    }
-    if (childObj.type === "table" && Array.isArray(childObj.children)) {
-      childObj.children = (childObj.children as unknown[]).map((row) => {
-        if (!row || typeof row !== "object") return row;
-        const rowRecord = row as Record<string, unknown>;
-        if (typeof rowRecord.id === "string") {
-          const nextRowId = genUUID();
-          idMap?.set(rowRecord.id, nextRowId);
-          rowRecord.id = nextRowId;
-        }
-        if (Array.isArray(rowRecord.children)) {
-          rowRecord.children = (rowRecord.children as unknown[]).map((cell) => {
-            if (!cell || typeof cell !== "object") return cell;
-            const cellRecord = cell as Record<string, unknown>;
-            if (typeof cellRecord.id === "string") {
-              const nextCellId = genUUID();
-              idMap?.set(cellRecord.id, nextCellId);
-              cellRecord.id = nextCellId;
-            }
-            if (Array.isArray(cellRecord.children)) {
-              cellRecord.children = (cellRecord.children as FrameData[]).map((child) =>
-                reIdFrameDeep(child, idMap, lockupIdMap),
-              );
-            }
-            return cellRecord;
-          });
-        }
-        return rowRecord;
-      });
-    }
-  }
-  return cloned;
-};
+): FrameData =>
+  mapFrameTreeWithTable(frame, {
+    onFrame: (cloned) => {
+      const oldId = cloned.id;
+      const newId = genUUID();
+      if (idMap && oldId) {
+        idMap.set(oldId, newId);
+      }
+      const nextLockupId =
+        cloned.lockupId && lockupIdMap
+          ? (lockupIdMap.get(cloned.lockupId) ?? cloned.lockupId)
+          : cloned.lockupId;
+      cloned.id = newId;
+      if (nextLockupId !== undefined) {
+        cloned.lockupId = nextLockupId;
+      }
+    },
+    onChildObject: (childObj) => {
+      if (typeof childObj.id === "string") {
+        const nextChildId = genUUID();
+        idMap?.set(childObj.id, nextChildId);
+        childObj.id = nextChildId;
+      }
+    },
+    onRow: (row) => {
+      if (typeof row.id === "string") {
+        const nextRowId = genUUID();
+        idMap?.set(row.id, nextRowId);
+        row.id = nextRowId;
+      }
+    },
+    onCell: (cell) => {
+      if (typeof cell.id === "string") {
+        const nextCellId = genUUID();
+        idMap?.set(cell.id, nextCellId);
+        cell.id = nextCellId;
+      }
+    },
+  });
 
 const wouldCreateMasterCycle = (
   masters: ReadonlyArray<MasterPageData>,
@@ -1031,6 +1040,57 @@ const syncOptionalFrameField = <K extends keyof FrameData>(
   }
 };
 
+/** 마스터 → 로컬 프레임으로 무조건 동기화되는 선택적 필드 목록 (omit-when-undefined). */
+const SYNCED_FRAME_FIELDS: ReadonlyArray<keyof FrameData> = [
+  "zIndex",
+  "rotation",
+  "role",
+  "priority",
+  "crossPage",
+  "primaryFlow",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "borderStyle",
+  "borderColor",
+  "borderTint",
+  "borderOverprint",
+  "backgroundColor",
+  "backgroundTint",
+  "backgroundOverprint",
+  "backgroundOpacity",
+  "opacity",
+];
+
+/** 마스터 → 로컬 이미지로 무조건 동기화되는 레이아웃 필드. */
+const SYNCED_IMAGE_FIELDS: ReadonlyArray<"textWrapMode" | "textWrapOffset"> = [
+  "textWrapMode",
+  "textWrapOffset",
+];
+
+/** 로컬 이미지가 명시적으로 오버라이드하지 않은 경우에만 마스터에서 동기화되는 컬러라이즈 필드 (P1B-03). */
+const SYNCED_IMAGE_COLORIZE_FIELDS: ReadonlyArray<
+  "colorizeColor" | "colorizeTint" | "colorizeOverprint"
+> = ["colorizeColor", "colorizeTint", "colorizeOverprint"];
+
+const syncOptionalImageField = <K extends keyof ImageData>(
+  target: ImageData,
+  source: ImageData,
+  key: K,
+): void => {
+  if (source[key] !== undefined) {
+    target[key] = source[key];
+  } else {
+    delete target[key];
+  }
+};
+
+
 export const mergeFrameLayoutFromMaster = (
   localFrame: FrameData,
   masterFrame: FrameData,
@@ -1046,29 +1106,9 @@ export const mergeFrameLayoutFromMaster = (
     position: masterFrame.position,
   };
 
-  syncOptionalFrameField(next, masterFrame, "zIndex");
-  syncOptionalFrameField(next, masterFrame, "rotation");
-  syncOptionalFrameField(next, masterFrame, "role");
-  syncOptionalFrameField(next, masterFrame, "priority");
-  syncOptionalFrameField(next, masterFrame, "crossPage");
-  syncOptionalFrameField(next, masterFrame, "primaryFlow");
-  syncOptionalFrameField(next, masterFrame, "paddingTop");
-  syncOptionalFrameField(next, masterFrame, "paddingRight");
-  syncOptionalFrameField(next, masterFrame, "paddingBottom");
-  syncOptionalFrameField(next, masterFrame, "paddingLeft");
-  syncOptionalFrameField(next, masterFrame, "borderTopWidth");
-  syncOptionalFrameField(next, masterFrame, "borderRightWidth");
-  syncOptionalFrameField(next, masterFrame, "borderBottomWidth");
-  syncOptionalFrameField(next, masterFrame, "borderLeftWidth");
-  syncOptionalFrameField(next, masterFrame, "borderStyle");
-  syncOptionalFrameField(next, masterFrame, "borderColor");
-  syncOptionalFrameField(next, masterFrame, "borderTint");
-  syncOptionalFrameField(next, masterFrame, "borderOverprint");
-  syncOptionalFrameField(next, masterFrame, "backgroundColor");
-  syncOptionalFrameField(next, masterFrame, "backgroundTint");
-  syncOptionalFrameField(next, masterFrame, "backgroundOverprint");
-  syncOptionalFrameField(next, masterFrame, "backgroundOpacity");
-  syncOptionalFrameField(next, masterFrame, "opacity");
+  for (const field of SYNCED_FRAME_FIELDS) {
+    syncOptionalFrameField(next, masterFrame, field);
+  }
   if (masterFrame.lineStyle !== undefined) {
     next.lineStyle = { ...masterFrame.lineStyle };
   } else {
@@ -1098,15 +1138,13 @@ export const mergeFrameLayoutFromMaster = (
       const mergedImg: ImageData = {
         ...localImg,
       };
-      if (masterImg.textWrapMode !== undefined) {
-        mergedImg.textWrapMode = masterImg.textWrapMode;
-      } else {
-        delete mergedImg.textWrapMode;
+      for (const field of SYNCED_IMAGE_FIELDS) {
+        syncOptionalImageField(mergedImg, masterImg, field);
       }
-      if (masterImg.textWrapOffset !== undefined) {
-        mergedImg.textWrapOffset = masterImg.textWrapOffset;
-      } else {
-        delete mergedImg.textWrapOffset;
+      for (const field of SYNCED_IMAGE_COLORIZE_FIELDS) {
+        if (mergedImg[field] === undefined) {
+          syncOptionalImageField(mergedImg, masterImg, field);
+        }
       }
       next.children = mergedImg;
     } else {

@@ -1,5 +1,5 @@
-import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
-import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
+import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER } from "@/constants";
+import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition, MixedInkGroupDef, InkManagerConfig } from "@/types";
 import { normalizeDocumentData } from "@/engine";
 import { isPositiveFiniteNumber } from "@/engine/color-resolver";
@@ -548,6 +548,35 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /**
+   * 스타일 리소스(색상셋·Ink Manager·Mixed Ink Group) 변경 시
+   * `ColorRegistry` 초기화와 스타일 리비전 증가를 단일 규칙으로 적용한다.
+   *
+   * `colors`가 주어지면 해당 색상셋으로 `init`하고, 주어지지 않고 기존 색상이
+   * 있었으면(`clearColors`) 빈 셋으로 초기화한다. `bumpRevision`이면
+   * `ColorRegistry.bumpStyleRevision()`을 실행한다 — 색상셋 동반 여부와 무관하게
+   * Ink Manager/Mixed Ink Group 변경 시 리비전이 증가하도록 보장한다(RC-04).
+   *
+   * @param colors - 새 색상셋 (`undefined`면 초기화하지 않음)
+   * @param options.clearColors - 색상셋이 제거된 경우 빈 셋 초기화 여부
+   * @param options.bumpRevision - 스타일 리비전 증가 여부
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applyStyleResourceUpdate(
+    colors: CMYKColorSet | undefined,
+    options: { clearColors?: boolean; bumpRevision?: boolean },
+  ): void {
+    if (colors !== undefined) {
+      void ColorRegistry.getInstance().init(colors).catch(() => {});
+    } else if (options.clearColors) {
+      void ColorRegistry.getInstance().init({}).catch(() => {});
+    }
+    if (options.bumpRevision) {
+      ColorRegistry.getInstance().bumpStyleRevision();
+    }
+  }
+
+  /**
    * 편집 중 스타일셋(명명 스타일·색) 변경을 비파괴로 즉시 반영한다.
    *
    * `data` 전체 재주입과 달리 페이지/프레임/텍스트 요소 구조·포커스·커서·undo
@@ -575,7 +604,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     if (colors !== undefined) {
       this._colors = Object.keys(colors).length > 0 ? colors : undefined;
-      void ColorRegistry.getInstance().init(colors).catch(() => {});
     }
     if (options !== undefined && 'mixedInkGroups' in options) {
       this._mixedInkGroups = options.mixedInkGroups !== undefined && options.mixedInkGroups.length > 0
@@ -584,10 +612,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     if (options !== undefined && 'inkManager' in options) {
       this._inkManager = options.inkManager;
-      ColorRegistry.getInstance().bumpStyleRevision();
-    } else if (options !== undefined && 'mixedInkGroups' in options) {
-      ColorRegistry.getInstance().bumpStyleRevision();
     }
+    this._applyStyleResourceUpdate(colors, {
+      bumpRevision: options !== undefined && ('inkManager' in options || 'mixedInkGroups' in options),
+    });
 
     if (this._engine) {
       const nextEngineData: DocumentData = { ...this._engine.data };
@@ -1640,24 +1668,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   private _ensureDocumentThreadConnectorLayer(): SVGSVGElement {
-    if (this._documentThreadConnectorEl !== null && this._documentThreadConnectorEl.isConnected) {
-      return this._documentThreadConnectorEl;
-    }
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.classList.add('thread-connector-layer');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = [
-      'position: absolute',
-      'left: 0',
-      'top: 0',
-      'width: 100%',
-      'height: 100%',
-      'overflow: visible',
-      'pointer-events: none',
-      `z-index: ${Z_INDEX_THREAD_CONNECTOR}`,
-      'display: block',
-    ].join(';');
-    this._shadowRoot.appendChild(svg);
+    const svg = ensureThreadConnectorLayer(this._documentThreadConnectorEl, this._shadowRoot, false);
     this._documentThreadConnectorEl = svg;
     return svg;
   }
@@ -1670,11 +1681,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   private _threadFrameElement(textFrameId: string): LayoutFrameElement | null {
-    const para = this.ownerDocument.getElementById(textFrameId);
-    const parent = para?.parentElement ?? null;
-    return parent !== null && parent.localName === 'x-layout-frame'
-      ? parent as LayoutFrameElement
-      : null;
+    return findThreadFrameElement(this.ownerDocument, textFrameId) as LayoutFrameElement | null;
   }
 
   /**
@@ -1685,12 +1692,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   private _threadPageOf(el: Element): LayoutPageElement | null {
-    let node: Element | null = el;
-    while (node) {
-      if (node.localName === 'x-layout-page') return node as LayoutPageElement;
-      node = node.parentElement;
-    }
-    return null;
+    return findThreadPageOf(el) as LayoutPageElement | null;
   }
 
   /**
@@ -1707,23 +1709,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     from: { x: number; y: number },
     to: { x: number; y: number },
   ): void {
-    const NS = 'http://www.w3.org/2000/svg';
-    const line = document.createElementNS(NS, 'line');
-    line.setAttribute('x1', from.x.toFixed(2));
-    line.setAttribute('y1', from.y.toFixed(2));
-    line.setAttribute('x2', to.x.toFixed(2));
-    line.setAttribute('y2', to.y.toFixed(2));
-    line.setAttribute('stroke', '#4a90d9');
-    line.setAttribute('stroke-width', '1.5');
-    line.setAttribute('data-thread-connector', '');
-    layer.appendChild(line);
-
-    const polygon = document.createElementNS(NS, 'polygon');
-    const points = arrowPoints(from, to).map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
-    polygon.setAttribute('points', points);
-    polygon.setAttribute('fill', '#4a90d9');
-    polygon.setAttribute('data-thread-connector', '');
-    layer.appendChild(polygon);
+    drawThreadConnectorSegment(layer, from, to);
   }
 
   /**
@@ -1989,18 +1975,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._mixedInkGroups = data.mixedInkGroups && data.mixedInkGroups.length > 0 ? data.mixedInkGroups : undefined;
       this._inkManager = data.inkManager;
       this._lists = data.lists && data.lists.length > 0 ? data.lists : undefined;
-      if (data.colors !== undefined) {
-        void ColorRegistry.getInstance().init(data.colors).catch(() => {});
-      } else if (prevColors !== undefined) {
-        void ColorRegistry.getInstance().init({}).catch(() => {});
-      } else if (
-        data.inkManager !== undefined ||
-        prevInkManager !== undefined ||
-        data.mixedInkGroups !== undefined ||
-        prevMixedInkGroups !== undefined
-      ) {
-        ColorRegistry.getInstance().bumpStyleRevision();
-      }
+      this._applyStyleResourceUpdate(data.colors, {
+        clearColors: prevColors !== undefined,
+        bumpRevision:
+          data.inkManager !== undefined ||
+          prevInkManager !== undefined ||
+          data.mixedInkGroups !== undefined ||
+          prevMixedInkGroups !== undefined,
+      });
       this._threads = data.stories;
       this._tableStories = data.tableStories && data.tableStories.length > 0 ? data.tableStories : undefined;
       this._masters = data.masters;
