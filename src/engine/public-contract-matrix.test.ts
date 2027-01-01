@@ -17,6 +17,7 @@ import {
   ColorResolver,
   cloneInkManagerConfig,
   combineSubtractiveTintPercent,
+  computePositiveOutlineStrokeMm,
   createDefaultSystemSwatches,
   isForbiddenSwatchKey,
   isLegacyCmykColor,
@@ -70,6 +71,7 @@ import {
   renameColorInDocumentData,
   replaceColorInDocumentData,
 } from "./color-references";
+import { pruneOrphanedLongDocEntries } from "./document-cleanup";
 import { DocumentEngine } from "./document-engine";
 import { PageEngine } from "./page-engine";
 import { TableCellEngine } from "./table-engine";
@@ -6363,6 +6365,91 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         color: "SpotA",
       };
       expect(tf.computeColumnRuleSegments()).toEqual([]);
+    });
+  });
+
+  describe("Patch 71.2.1 — Public Contract Matrix (P71.2.1-M-A..C)", () => {
+    it("P71.2.1-M-A: cloneInkManagerConfig keeps circular self reference and symmetrically omits non-plain root/ink fields", () => {
+      let inksReads = 0;
+      const inksContainer: Record<string, unknown> = {
+        SpotGood: { solidity: 0.5 },
+        SpotBad: new Date(0),
+      };
+      const raw: Record<string, unknown> = {
+        allSpotsToProcess: false,
+        badRoot: new Date(0),
+      };
+      raw.self = raw;
+      Object.defineProperty(raw, "inks", {
+        enumerable: true,
+        get() {
+          inksReads += 1;
+          return inksContainer;
+        },
+      });
+
+      const cloned = cloneInkManagerConfig(raw as never)!;
+      const clonedRecord = cloned as unknown as Record<string, unknown>;
+      expect(inksReads).toBe(1);
+      expect(clonedRecord.self).toBe(cloned);
+      expect("badRoot" in clonedRecord).toBe(false);
+      expect(cloned.inks?.SpotGood?.solidity).toBe(0.5);
+      expect("SpotBad" in (cloned.inks ?? {})).toBe(false);
+    });
+
+    it("P71.2.1-M-B: pruneOrphanedLongDocEntries preserves non-plain extension fields on frozen documents", () => {
+      const extraDate = new Date("2027-01-01T00:00:00Z");
+      const extraMap = new Map<string, number>([["k", 1]]);
+      const doc = Object.freeze({
+        ...makeMinimalDoc({ id: "p71-2-1-cleanup" }),
+        footnotes: [{ id: "fn-orphan", content: "Orphan" }],
+        extraDate,
+        extraMap,
+      });
+      const out = pruneOrphanedLongDocEntries(doc as never) as unknown as Record<string, unknown>;
+      expect("footnotes" in out).toBe(false);
+      expect(out.extraDate).toBe(extraDate);
+      expect(out.extraMap).toBe(extraMap);
+      expect(out.extraDate instanceof Date).toBe(true);
+      expect(out.extraMap instanceof Map).toBe(true);
+      expect("footnotes" in doc).toBe(true);
+    });
+
+    it("P71.2.1-M-C: throwing linkedExternal/spotName getters and throwing colors stay non-throwing; outline stroke SSOT rejects overflow", () => {
+      const spot: Record<string, unknown> = { ...makeSpot("PANTONE 185 C") };
+      Object.defineProperty(spot, "linkedExternal", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("linkedExternal boom");
+        },
+      });
+      Object.defineProperty(spot, "spotName", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("spotName boom");
+        },
+      });
+      const doc = makeMinimalDoc({ id: "p71-2-1-throwing-spot", colors: { SpotA: spot as never } });
+      expect(() => renameColorInDocumentData(doc, "SpotA", "SpotC")).not.toThrow();
+
+      const throwingColors = new Proxy(
+        { SpotA: makeSpot("SpotA") },
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error("descriptor boom");
+          },
+        },
+      );
+      const doc2 = makeMinimalDoc({ id: "p71-2-1-throwing-colors", colors: throwingColors as never });
+      expect(() => renameColorInDocumentData(doc2, "SpotA", "SpotC")).not.toThrow();
+
+      expect(computePositiveOutlineStrokeMm(0.1, 10)).toBe(1);
+      expect(computePositiveOutlineStrokeMm(1e308, 10)).toBeUndefined();
+      expect(computePositiveOutlineStrokeMm(Number.NaN, 10)).toBeUndefined();
+      expect(computePositiveOutlineStrokeMm(Number.POSITIVE_INFINITY, 10)).toBeUndefined();
+      expect(computePositiveOutlineStrokeMm(0, 10)).toBeUndefined();
     });
   });
 });

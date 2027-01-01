@@ -2,6 +2,7 @@ import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
 import { SYSTEM_SWATCH_BLACK, type InheritStyle, type TextStyle } from "@/types/style";
 import {
+  computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
@@ -200,7 +201,8 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           fallbackInheritStyle?.outline ??
           0;
         let outlineOverprint = false;
-        if (isPositiveFiniteNumber(ol) && isPositiveFiniteNumber(fs)) {
+        const outlineStrokeMm = computePositiveOutlineStrokeMm(ol, fs);
+        if (outlineStrokeMm !== undefined) {
           const outlinePaint = resolveTextRunPaint(
             ist,
             fnEffText,
@@ -212,7 +214,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
             const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
             if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {
-              span.style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
+              span.style.webkitTextStroke = `${outlineStrokeMm}mm ${outlineCssColor}`;
               outlineOverprint = isTextFillOverprintActive(
                 outlineKey,
                 outlinePaint.overprint,

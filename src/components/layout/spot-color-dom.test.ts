@@ -3086,3 +3086,107 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     }
   });
 });
+
+describe("Patch 71.2.1 — Outline Stroke Overflow Parity (P71.2.1-M-D)", () => {
+  beforeEach(() => {
+    ensureDomShims(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("P71.2.1-M-D: 1e308 outline never leaks Infinitymm or stale outline overprint across all 3 render paths", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+
+    const span = document.createElement("span");
+    const controller = Object.create(TextEditController.prototype) as {
+      _textFrame: { model: unknown };
+      _applyOptimisticInlineOverrides(
+        span: HTMLSpanElement,
+        style: TextInlineStyle | undefined,
+        model: unknown,
+      ): void;
+    };
+    const model = {
+      fontSize: 10,
+      effectiveTextStyle: { fontSize: 10 },
+      declaredTextStyle: {},
+      inheritStyle: {},
+    };
+    controller._textFrame = { model };
+    controller._applyOptimisticInlineOverrides(
+      span,
+      { outline: 1e308, fontSize: 10, outlineColor: "SpotA", outlineColorOverprint: true },
+      model,
+    );
+    expect(span.style.webkitTextStroke).toBe("");
+    expect(span.hasAttribute("data-overprint")).toBe(false);
+
+    const host = document.createElement("div");
+    renderFootnoteAreasToDom({
+      host,
+      datasetAttr: "footnoteArea",
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: null,
+          blocks: [
+            {
+              footnoteId: "fn-p7121",
+              yMm: 0,
+              heightMm: 10,
+              decos: [],
+              glyphs: [
+                {
+                  char: "A",
+                  xMm: 0,
+                  yMm: 0,
+                  widthMm: 5,
+                  fontSizeMm: 10,
+                  lineMaxFontSizeMm: 10,
+                  inlineStyle: {
+                    outline: 1e308,
+                    fontSize: 10,
+                    outlineColor: "SpotA",
+                    outlineColorOverprint: true,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      fnEffText: { fontSize: 10 },
+    });
+    const noteSpan = host.querySelector<HTMLSpanElement>("span");
+    if (!noteSpan) throw new Error("footnote span missing");
+    expect(noteSpan.style.webkitTextStroke).toBe("");
+    expect(noteSpan.style.webkitTextStroke ?? "").not.toContain("Infinitymm");
+    expect(noteSpan.hasAttribute("data-overprint")).toBe(false);
+
+    const { LayoutColumnElement } = await import("./column.element");
+    const colEl = document.createElement("span");
+    const fakeCol = {
+      model: {
+        fontSize: 10,
+        effectiveTextStyle: { fontSize: 10 },
+        declaredTextStyle: { fontSize: 10 },
+        inheritStyle: {},
+      },
+    };
+    (LayoutColumnElement.prototype as unknown as {
+      _applyInlineOverrides: (el: HTMLSpanElement, style: TextInlineStyle) => void;
+    })._applyInlineOverrides.call(fakeCol, colEl, {
+      outline: 1e308,
+      fontSize: 10,
+      outlineColor: "SpotA",
+      outlineColorOverprint: true,
+    });
+    expect(colEl.style.webkitTextStroke).toBe("");
+    expect(colEl.style.webkitTextStroke ?? "").not.toContain("Infinitymm");
+    expect(colEl.hasAttribute("data-overprint")).toBe(false);
+  });
+});

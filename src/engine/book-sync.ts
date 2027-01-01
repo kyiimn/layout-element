@@ -129,6 +129,7 @@ const clone = <T>(value: T): T => {
   try {
     return structuredClone(value);
   } catch {
+    // 범용 폴백: plain/array 값은 복제본을, non-plain 원시/객체는 원본 `value`를 그대로 반환한다.
     const fallback = safeDeepClonePlainValue(value, "skip");
     return (fallback !== undefined ? fallback : value) as T;
   }

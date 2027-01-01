@@ -43,9 +43,7 @@ const scanInlineContent = (
 };
 
 import {
-  isPlainObjectRecord,
   MAX_RECURSION_DEPTH,
-  safeDeepClonePlainValue,
   safeReadProp,
   safeShallowClonePlainRecord,
 } from "./color-resolver";
@@ -224,12 +222,8 @@ export const pruneOrphanedLongDocEntries = <T extends LongDocCleanupDocument>(do
     return doc;
   }
 
-  const deepCloned = safeDeepClonePlainValue(doc, "skip");
-  const next = (
-    isPlainObjectRecord(deepCloned)
-      ? deepCloned
-      : (safeShallowClonePlainRecord(doc, "skip") ?? {})
-  ) as LongDocCleanupDocument & Record<string, unknown>;
+  const next = (safeShallowClonePlainRecord(doc, "skip") ?? {}) as LongDocCleanupDocument &
+    Record<string, unknown>;
   if (fnRes.next !== undefined) next.footnotes = fnRes.next;
   else delete next.footnotes;
 

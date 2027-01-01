@@ -399,30 +399,45 @@ export const safeDeepClonePlainValue = (
  *
  * - `raw`와 `raw.inks`, 각 잉크 항목을 각각 정확히 1회만 읽는 단일 패스로 복제한다
  *   (stateful getter를 2회 호출하지 않는다).
+ * - `raw`와 `raw.inks` 컨테이너를 `seen`에 선등록해 `raw.self = raw` 같은 순환 참조에서도
+ *   `cloned.self === cloned`가 성립한다.
  * - plain object가 아닌 `raw`는 `undefined`, plain object가 아닌 `inks`는 생략으로 처리한다.
+ * - 루트와 `inks` 항목 모두 non-plain 값(`Date`/`Map` 등)은 `undefined`로 뭉개지 않고 생략하며,
+ *   명시적 `undefined`는 보존한다(대칭 계약).
  *
  * @param raw - 복제할 InkManagerConfig (비신뢰 입력 가능)
  * @returns 깊은 복제본 또는 `undefined`
  * @throws 없음
+ * @example
+ * ```ts
+ * const raw: Record<string, unknown> = { inks: { SpotA: { solidity: 0.5 } } };
+ * raw.self = raw;
+ * const cloned = cloneInkManagerConfig(raw as never);
+ * // cloned.self === cloned
+ * ```
  */
 export const cloneInkManagerConfig = (
   raw: import("@/types").InkManagerConfig | undefined,
 ): import("@/types").InkManagerConfig | undefined => {
   if (!isPlainObjectRecord(raw)) return undefined;
   const out: Record<string, unknown> = {};
+  const seen = new WeakMap<object, unknown>();
+  seen.set(raw, out);
   for (const [key, val] of safeObjectEntries(raw)) {
     if (isPrototypePollutionKey(key)) continue;
     if (key === "inks") {
       if (!isPlainObjectRecord(val)) continue;
       const clonedInks: Record<string, unknown> = {};
+      seen.set(val, clonedInks);
       for (const [ik, iv] of safeObjectEntries(val)) {
         if (isPrototypePollutionKey(ik)) continue;
-        clonedInks[ik] = safeDeepClonePlainValue(iv, "skip");
+        const clonedEntry = safeDeepClonePlainValue(iv, "skip", seen, 1);
+        if (clonedEntry !== undefined || iv === undefined) clonedInks[ik] = clonedEntry;
       }
       out[key] = clonedInks;
       continue;
     }
-    const cloned = safeDeepClonePlainValue(val, "skip");
+    const cloned = safeDeepClonePlainValue(val, "skip", seen, 1);
     if (cloned !== undefined || val === undefined) out[key] = cloned;
   }
   return out as unknown as import("@/types").InkManagerConfig;
@@ -2528,6 +2543,34 @@ export function isSkippableShapePaintColorName(colorName: unknown): boolean {
 export const isSkippableTextOutlineColorName = (name: string | undefined | null): boolean => {
   if (typeof name !== "string" || name.trim() === "") return false;
   return isSkippableShapePaintColorName(name);
+};
+
+/**
+ * 텍스트 외곽선 두께(`outlineEm * fontSizeMm`, 단위 mm)를 계산하는 단일 SSOT.
+ *
+ * 피연산자 또는 곱셈 결과가 유한 양수가 아니면(예: `NaN`, `Infinity`, `1e308 * 10`)
+ * `undefined`를 반환해 CSS `"Infinitymm"` 오염과 외곽선 overprint 불일치를 원천 차단한다.
+ *
+ * @param outlineEm - 외곽선 두께 (Em 단위, 비신뢰 입력 가능)
+ * @param fontSizeMm - 글자 크기 (mm 단위, 비신뢰 입력 가능)
+ * @returns 유효한 외곽선 두께(mm), 또는 유효하지 않으면 `undefined`
+ * @throws 없음
+ * @example
+ * ```ts
+ * computePositiveOutlineStrokeMm(0.1, 10); // 1
+ * computePositiveOutlineStrokeMm(1e308, 10); // undefined
+ * computePositiveOutlineStrokeMm(NaN, 10); // undefined
+ * ```
+ */
+export const computePositiveOutlineStrokeMm = (
+  outlineEm: unknown,
+  fontSizeMm: unknown,
+): number | undefined => {
+  if (!isPositiveFiniteNumber(outlineEm) || !isPositiveFiniteNumber(fontSizeMm)) {
+    return undefined;
+  }
+  const strokeMm = outlineEm * fontSizeMm;
+  return isPositiveFiniteNumber(strokeMm) ? strokeMm : undefined;
 };
 
 /**

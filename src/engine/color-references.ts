@@ -71,6 +71,23 @@ import { clampTintPercent } from "./tint";
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
 
 /**
+ * own property 존재 여부를 throwing Proxy/getter로부터 안전하게 판정한다.
+ *
+ * @param record - 비신뢰 객체
+ * @param key - 프로퍼티 키
+ * @returns own property가 존재하면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
+ * @throws 없음
+ */
+const safeHasOwn = (record: unknown, key: string): boolean => {
+  if (record === null || record === undefined || typeof record !== "object") return false;
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return false;
+  }
+};
+
+/**
  * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
  *
  * @param name - 스와치 이름
@@ -93,11 +110,11 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
   if (isProtectedSwatchName(name)) return true;
   const entry =
     isPlainObjectRecord(doc.colors)
-    && Object.prototype.hasOwnProperty.call(doc.colors, name)
-      ? doc.colors[name]
+    && safeHasOwn(doc.colors, name)
+      ? safeReadProp(doc.colors, name)
       : undefined;
   if (entry === undefined) return false;
-  const normalized = tryNormalizeSwatchEntry(entry);
+  const normalized = tryNormalizeSwatchEntry(entry as ColorSwatchEntry);
   if (normalized === undefined) return true;
   if (normalized.kind !== "base" || normalized.colorType === "process") return true;
   return normalized.systemRole !== undefined;
@@ -108,8 +125,8 @@ const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (PDF_PROCESS_COLORANT_NAMES.has(name)) return false;
   const entry =
     isPlainObjectRecord(doc.colors)
-    && Object.prototype.hasOwnProperty.call(doc.colors, name)
-      ? doc.colors[name]
+    && safeHasOwn(doc.colors, name)
+      ? safeReadProp(doc.colors, name)
       : undefined;
   if (entry === undefined) return false;
   return !isValidCustomSpotAliasSwatch(name, entry);
@@ -632,16 +649,8 @@ const renameColorSetKey = (
     throw new Error(`Invalid target swatch name "${to}"`);
   }
   if (!colors || from === to) return colors;
-  let hasFrom = false;
-  let hasTo = false;
-  try {
-    hasFrom = Object.prototype.hasOwnProperty.call(colors, from);
-    if (!hasFrom) return colors;
-    hasTo = Object.prototype.hasOwnProperty.call(colors, to);
-  } catch {
-    return colors;
-  }
-  if (hasTo) {
+  if (!safeHasOwn(colors, from)) return colors;
+  if (safeHasOwn(colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
   const next: CMYKColorSet = {};
@@ -689,16 +698,18 @@ const resolveMixedSpotPlateKey = (
   swatchKey: string,
 ): string => {
   const raw =
-    colors !== undefined && Object.prototype.hasOwnProperty.call(colors, swatchKey)
-      ? colors[swatchKey]
+    colors !== undefined && safeHasOwn(colors, swatchKey)
+      ? safeReadProp(colors, swatchKey)
       : undefined;
-  const normalized = raw !== undefined ? tryNormalizeSwatchEntry(raw) : undefined;
+  const normalized = raw !== undefined ? tryNormalizeSwatchEntry(raw as ColorSwatchEntry) : undefined;
+  const normalizedSpotName =
+    normalized !== undefined ? safeReadProp(normalized, "spotName") : undefined;
   const rawSpotName =
     normalized !== undefined &&
     normalized.kind === "base" &&
-    typeof normalized.spotName === "string" &&
-    normalized.spotName.trim().length > 0
-      ? normalized.spotName
+    typeof normalizedSpotName === "string" &&
+    normalizedSpotName.trim().length > 0
+      ? normalizedSpotName
       : swatchKey;
   return normalizeSpotPlateKey(rawSpotName);
 };
@@ -772,10 +783,11 @@ const cleanupMixedInksAfterReplacement = (
     cleanupMixedInkGroupsAfterReplacement(doc, targetName, PDF_PROCESS_COLORANT_NAMES.has(targetName));
     return;
   }
-  const targetEntry = Object.prototype.hasOwnProperty.call(colors, targetName)
-    ? colors[targetName]
+  const targetEntry = safeHasOwn(colors, targetName)
+    ? safeReadProp(colors, targetName)
     : undefined;
-  const targetNormalized = targetEntry !== undefined ? tryNormalizeSwatchEntry(targetEntry) : undefined;
+  const targetNormalized =
+    targetEntry !== undefined ? tryNormalizeSwatchEntry(targetEntry as ColorSwatchEntry) : undefined;
   const targetIsProcess =
     targetNormalized !== undefined
       ? targetNormalized.kind === "base" && targetNormalized.colorType === "process"
@@ -980,17 +992,9 @@ const cloneDocumentData = (doc: DocumentData): DocumentData => {
   try {
     return structuredClone(doc);
   } catch {
+    // DocumentData 전용 폴백: plain object가 아니면 빈 문서 객체로 안전 강등한다.
     const fallback = safeDeepClonePlainValue(doc, "skip");
     return (isPlainObjectRecord(fallback) ? fallback : {}) as DocumentData;
-  }
-};
-
-const safeHasOwn = (record: unknown, key: string): boolean => {
-  if (record === null || record === undefined || typeof record !== "object") return false;
-  try {
-    return Object.prototype.hasOwnProperty.call(record, key);
-  } catch {
-    return false;
   }
 };
 
@@ -1019,10 +1023,10 @@ const dependsTransitivelyOnAny = (
     const current = stack.pop();
     if (current === undefined || visited.has(current)) continue;
     visited.add(current);
-    if (!Object.prototype.hasOwnProperty.call(colors, current)) continue;
-    const raw = colors[current];
+    if (!safeHasOwn(colors, current)) continue;
+    const raw = safeReadProp(colors, current);
     if (raw === undefined) continue;
-    const norm = tryNormalizeSwatchEntry(raw);
+    const norm = tryNormalizeSwatchEntry(raw as ColorSwatchEntry);
     if (norm === undefined) continue;
     if (norm.kind === "tint") {
       if (sourceSet.has(norm.parentName)) return true;
@@ -1043,10 +1047,10 @@ const assertReplacementTargetSafe = (
   sourceSet: ReadonlySet<string>,
   targetName: string,
 ): void => {
-  if (!colors || !Object.prototype.hasOwnProperty.call(colors, targetName)) return;
-  const rawTarget = colors[targetName];
+  if (!colors || !safeHasOwn(colors, targetName)) return;
+  const rawTarget = safeReadProp(colors, targetName);
   if (rawTarget === undefined) return;
-  const normalizedTarget = tryNormalizeSwatchEntry(rawTarget);
+  const normalizedTarget = tryNormalizeSwatchEntry(rawTarget as ColorSwatchEntry);
   if (normalizedTarget === undefined) return;
   if (
     (normalizedTarget.kind === "tint" || normalizedTarget.kind === "mixed-ink") &&
@@ -1065,11 +1069,11 @@ const roundTintTo4 = (value: number): number => Math.round(value * 10_000) / 10_
 const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Set<string> => {
   const colors = doc.colors;
   if (!colors) return new Set<string>();
-  const rawTarget = Object.prototype.hasOwnProperty.call(colors, targetName)
-    ? colors[targetName]
+  const rawTarget = safeHasOwn(colors, targetName)
+    ? safeReadProp(colors, targetName)
     : undefined;
   const targetNormalized =
-    rawTarget !== undefined ? tryNormalizeSwatchEntry(rawTarget) : undefined;
+    rawTarget !== undefined ? tryNormalizeSwatchEntry(rawTarget as ColorSwatchEntry) : undefined;
   const normalizedTarget = normalizeReservedLookupName(targetName);
   const targetSystemRole =
     normalizedTarget === SYSTEM_SWATCH_NONE
@@ -1112,11 +1116,13 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
       // Case B: target is itself a Tint -> flatten to target's Base parent
       if (targetNormalized?.kind === "tint") {
         const grandParentName = targetNormalized.parentName;
-        const grandParentRaw = Object.prototype.hasOwnProperty.call(colors, grandParentName)
-          ? colors[grandParentName]
+        const grandParentRaw = safeHasOwn(colors, grandParentName)
+          ? safeReadProp(colors, grandParentName)
           : undefined;
         const grandParentNorm =
-          grandParentRaw !== undefined ? tryNormalizeSwatchEntry(grandParentRaw) : undefined;
+          grandParentRaw !== undefined
+            ? tryNormalizeSwatchEntry(grandParentRaw as ColorSwatchEntry)
+            : undefined;
         const grandParentValid =
           grandParentName !== tintKey &&
           ((grandParentNorm?.kind === "base" &&
@@ -1260,12 +1266,11 @@ const shouldPreserveLinkedExternalSpotName = (
 ): entry is BaseColorSwatch =>
   entry !== null
   && typeof entry === "object"
-  && "kind" in entry
-  && (entry as { kind?: unknown }).kind === "base"
-  && (entry as { linkedExternal?: unknown }).linkedExternal === true
+  && safeReadProp(entry, "kind") === "base"
+  && safeReadProp(entry, "linkedExternal") === true
   && (
-    (entry as { spotName?: unknown }).spotName === undefined
-    || (entry as { spotName?: unknown }).spotName === ""
+    safeReadProp(entry, "spotName") === undefined
+    || safeReadProp(entry, "spotName") === ""
   )
   && normalizeSpotColorantName(originalName) !== null;
 
@@ -1285,26 +1290,32 @@ export const renameColorInDocumentData = (
   if (from !== to && doc.colors && safeHasOwn(doc.colors, from)) {
     const rawFrom = safeReadProp(doc.colors, from);
     const fromNorm = rawFrom !== undefined ? tryNormalizeSwatchEntry(rawFrom as ColorSwatchEntry) : undefined;
+    const fromSpotName = fromNorm
+      ? (safeReadProp(fromNorm, "spotName") as string | undefined)
+      : undefined;
     const isCustomSpot =
       fromNorm?.kind === "base" &&
       fromNorm.colorType === "spot" &&
       fromNorm.systemRole === undefined;
     if (isCustomSpot) {
+      const rawLinkedExternal = isPlainObjectRecord(rawFrom)
+        ? safeReadProp(rawFrom, "linkedExternal")
+        : undefined;
+      const rawSpotName = isPlainObjectRecord(rawFrom)
+        ? safeReadProp(rawFrom, "spotName")
+        : undefined;
       const isLinkedExternalWithoutSpotName =
-        isPlainObjectRecord(rawFrom) &&
-        "linkedExternal" in rawFrom &&
-        rawFrom.linkedExternal === true &&
-        (!("spotName" in rawFrom) || rawFrom.spotName === undefined || rawFrom.spotName === "");
+        rawLinkedExternal === true && (rawSpotName === undefined || rawSpotName === "");
       const canPreserveFromAsSpotName =
         isLinkedExternalWithoutSpotName && normalizeSpotColorantName(from) !== null;
       if (!isValidInkManagerKey(to)) {
         throw new Error(`Invalid spot target swatch name "${to}"`);
       }
-      if (!fromNorm.spotName && !canPreserveFromAsSpotName && normalizeSpotColorantName(to) === null) {
+      if (!fromSpotName && !canPreserveFromAsSpotName && normalizeSpotColorantName(to) === null) {
         throw new Error(`Invalid spot target swatch name "${to}"`);
       }
       const targetKeyPlate = normalizeSpotPlateKey(to);
-      const targetEffectiveSpotName = fromNorm.spotName ?? (canPreserveFromAsSpotName ? from : to);
+      const targetEffectiveSpotName = fromSpotName ?? (canPreserveFromAsSpotName ? from : to);
       const targetPlateKey = normalizeSpotPlateKey(targetEffectiveSpotName);
       for (const [existingKey, existingRaw] of safeObjectEntries(doc.colors)) {
         if (existingKey === from || isForbiddenSwatchKey(existingKey)) continue;
@@ -1317,8 +1328,11 @@ export const renameColorInDocumentData = (
           if (normalizeSpotPlateKey(existingKey) === targetKeyPlate) {
             throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
           }
-          if (!fromNorm.spotName && !canPreserveFromAsSpotName) {
-            const existingEffective = resolveEffectiveSpotName(existingNorm.spotName, existingKey);
+          if (!fromSpotName && !canPreserveFromAsSpotName) {
+            const existingSpotName = safeReadProp(existingNorm, "spotName") as
+              | string
+              | undefined;
+            const existingEffective = resolveEffectiveSpotName(existingSpotName, existingKey);
             if (existingEffective !== undefined && normalizeSpotPlateKey(existingEffective) === targetPlateKey) {
               throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);
             }
@@ -1449,13 +1463,14 @@ export const mergeColorsInDocumentData = (
   if (clone.colors) {
     const original = clone.colors;
     const targetIsProtected = isProtectedSwatchName(targetName);
-    let targetEntry: ColorSwatchEntry | undefined =
-      Object.prototype.hasOwnProperty.call(original, targetName) ? original[targetName] : undefined;
+    let targetEntry: ColorSwatchEntry | undefined = safeHasOwn(original, targetName)
+      ? (safeReadProp(original, targetName) as ColorSwatchEntry | undefined)
+      : undefined;
     let selectedSourceName: string | undefined;
     let targetInserted = targetEntry !== undefined;
     if (targetEntry === undefined && !targetIsProtected) {
       const sortedSources = Array.from(sourceSet)
-        .filter((name) => Object.prototype.hasOwnProperty.call(original, name))
+        .filter((name) => safeHasOwn(original, name))
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       const pickPriority = (name: string): number => {
         const raw = original[name];
@@ -1540,14 +1555,15 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
     true,
     true,
   );
-  if (doc.colors && Object.prototype.hasOwnProperty.call(doc.colors, name)) {
-    const normalized = tryNormalizeSwatchEntry(doc.colors[name]);
+  if (doc.colors && safeHasOwn(doc.colors, name)) {
+    const normalized = tryNormalizeSwatchEntry(safeReadProp(doc.colors, name) as ColorSwatchEntry);
+    const linkedExternal = normalized ? safeReadProp(normalized, "linkedExternal") : undefined;
+    const spotName = normalized ? safeReadProp(normalized, "spotName") : undefined;
     if (
       normalized?.kind === "base" &&
-      normalized.linkedExternal === true &&
+      linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
-        (normalized.spotName !== undefined &&
-          placedSpotNames.has(normalizeSpotPlateKey(normalized.spotName))))
+        (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))
     ) {
       count += 1;
     }
@@ -1592,12 +1608,13 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     if (raw === undefined) return true;
     const normalized = tryNormalizeSwatchEntry(raw);
     if (normalized === undefined) return true;
+    const linkedExternal = safeReadProp(normalized, "linkedExternal");
+    const spotName = safeReadProp(normalized, "spotName");
     if (
       normalized.kind === "base" &&
-      normalized.linkedExternal === true &&
+      linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
-        (normalized.spotName !== undefined &&
-          placedSpotNames.has(normalizeSpotPlateKey(normalized.spotName))))
+        (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))
     ) {
       return false;
     }

@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2: Blocked cases (179 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2.1: Blocked cases (186 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -217,6 +217,14 @@ const mustFail = [
   "const getK = () => 'document'; export const d = globalThis[getK()];",
   "const make = (x) => x; export const d = make(globalThis)['document'];",
   "const handlers = { get: () => globalThis }; export const p = new Proxy({}, handlers);",
+  // P71.2.1-M-I (WU-P71.2.1-06): +7 blocked double-call/wrapper/destructure/assign/join/nested/spread cases
+  "export const x = x.constructor('return 1')();",
+  "const { constructor: C } = (() => {}); C('return document')()",
+  "Function.prototype.call.call(eval, null, '1')",
+  "Object.assign({}, { e: eval }).e('1')",
+  "globalThis[['doc', 'ument'].join('')]",
+  "const box = { inner: { e: eval } }; box.inner.e('1')",
+  "const a = { g: globalThis }; const b = { ...a }; export const x = b.g['document']",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -225,7 +233,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2: Allowed cases (47 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2.1: Allowed cases (48 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -280,6 +288,8 @@ const mustPass = [
   "const g = globalThis as { require?: (id: string) => unknown }; export const png = g.require?.('pngjs');",
   // P71.2-M-I (WU-P71.2-07): FP-03 receiver-aware .constructor (user object method call)
   "export const m = (obj: { constructor: () => number }) => obj.constructor();",
+  // P71.2.1-M-I (WU-P71.2.1-06): FP-03 safe this.constructor clone pattern
+  "export class Widget { clone(): Widget { return new (this.constructor as any)(); } }",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

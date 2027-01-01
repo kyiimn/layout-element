@@ -210,6 +210,34 @@ function extractStaticString(expr, scopeStack) {
   }
   if (ts.isCallExpression(unwrapped) && Array.isArray(scopeStack)) {
     const callee = unwrapExpression(unwrapped.expression);
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'join') {
+      const arrayExpr = unwrapExpression(callee.expression);
+      if (ts.isArrayLiteralExpression(arrayExpr)) {
+        const parts = [];
+        let allStatic = true;
+        for (const el of arrayExpr.elements) {
+          if (ts.isSpreadElement(el)) {
+            allStatic = false;
+            break;
+          }
+          const part = extractStaticString(el, scopeStack);
+          if (part === undefined) {
+            allStatic = false;
+            break;
+          }
+          parts.push(part);
+        }
+        if (allStatic) {
+          let separator = ',';
+          if (unwrapped.arguments.length >= 1) {
+            const sepValue = extractStaticString(unwrapped.arguments[0], scopeStack);
+            if (sepValue === undefined) return undefined;
+            separator = sepValue;
+          }
+          return parts.join(separator);
+        }
+      }
+    }
     if (ts.isIdentifier(callee)) {
       for (let i = scopeStack.length - 1; i >= 0; i--) {
         const scope = scopeStack[i];
@@ -867,11 +895,17 @@ for (const file of files) {
     }
     if (ts.isObjectBindingPattern(p)) {
       const pm = ts.isObjectLiteralExpression(init) ? buildObjectLiteralPropMap(init) : undefined;
+      const isCtorReceiver = isFunctionLikeConstructorReceiver(init);
       for (const el of p.elements) {
         if (!ts.isBindingElement(el)) continue;
         const key = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
         const val = key !== undefined && pm ? pm.get(key) : undefined;
-        if ((val && isTaintedDynamicExecExpr(val)) || (el.initializer && isTaintedDynamicExecExpr(el.initializer))) {
+        const fromCtorReceiver = isCtorReceiver && key === 'constructor';
+        if (
+          fromCtorReceiver ||
+          (val && isTaintedDynamicExecExpr(val)) ||
+          (el.initializer && isTaintedDynamicExecExpr(el.initializer))
+        ) {
           recordBindingNamesAsDynamicExec(el.name);
         }
       }
@@ -949,6 +983,24 @@ for (const file of files) {
     return false;
   };
 
+  const isDynamicExecWrapperInvocation = (callExpr, depth = 0) => {
+    if (!callExpr || depth > 8 || !ts.isCallExpression(callExpr)) return false;
+    const callee = unwrapExpression(callExpr.expression);
+    let method;
+    if (ts.isPropertyAccessExpression(callee)) {
+      method = callee.name.text;
+    } else if (ts.isElementAccessExpression(callee)) {
+      method = extractStaticString(callee.argumentExpression, scopeStack);
+    } else {
+      return false;
+    }
+    if (method === undefined || !DYNAMIC_EXEC_WRAPPERS.has(method)) return false;
+    if (!callExpr.arguments || callExpr.arguments.length < 1) return false;
+    const firstArg = callExpr.arguments[0];
+    const argExpr = ts.isSpreadElement(firstArg) ? firstArg.expression : firstArg;
+    return isTaintedDynamicExecExpr(argExpr, depth + 1);
+  };
+
   const isTaintedDynamicExecExpr = (expr, depth = 0) => {
     if (!expr || depth > 8) return false;
     const u = unwrapExpression(expr);
@@ -987,20 +1039,8 @@ for (const file of files) {
       ) {
         return true;
       }
-      const base = unwrapExpression(u.expression);
-      if (ts.isObjectLiteralExpression(base)) {
-        const pm = buildObjectLiteralPropMap(base);
-        const val = pm.get(u.name.text);
-        if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
-      }
-      if (ts.isIdentifier(base)) {
-        const bound = lookupObjectLiteralBinding(base.text);
-        if (bound) {
-          const pm = buildObjectLiteralPropMap(bound);
-          const val = pm.get(u.name.text);
-          if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
-        }
-      }
+      const lookedUp = lookupObjectPropExpr(u.expression, u.name.text, depth + 1);
+      if (lookedUp !== undefined && isTaintedDynamicExecExpr(lookedUp, depth + 1)) return true;
       return false;
     }
     if (ts.isElementAccessExpression(u)) {
@@ -1026,24 +1066,18 @@ for (const file of files) {
         );
       }
       if (isDynamicExecArrayLike(base, depth + 1)) return true;
-      if (ts.isObjectLiteralExpression(base) && key !== undefined) {
-        const pm = buildObjectLiteralPropMap(base);
-        const val = pm.get(key);
-        if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
-      }
-      if (ts.isIdentifier(base) && key !== undefined) {
-        const bound = lookupObjectLiteralBinding(base.text);
-        if (bound) {
-          const pm = buildObjectLiteralPropMap(bound);
-          const val = pm.get(key);
-          if (val && isTaintedDynamicExecExpr(val, depth + 1)) return true;
-        }
+      if (key !== undefined) {
+        const lookedUp = lookupObjectPropExpr(base, key, depth + 1);
+        if (lookedUp !== undefined && isTaintedDynamicExecExpr(lookedUp, depth + 1)) return true;
       }
       return false;
     }
     if (ts.isCallExpression(u)) {
       const callee = unwrapExpression(u.expression);
-      if (ts.isCallExpression(callee) && isConstructorAccess(unwrapExpression(callee.expression))) {
+      if (isConstructorAccess(callee)) {
+        return true;
+      }
+      if (isDynamicExecWrapperInvocation(u, depth + 1)) {
         return true;
       }
       if (ts.isIdentifier(callee)) {
@@ -1115,8 +1149,8 @@ for (const file of files) {
     return false;
   };
 
-  const isForbiddenGlobalObjectBase = (expr) => {
-    if (!expr) return false;
+  const isForbiddenGlobalObjectBase = (expr, depth = 0) => {
+    if (!expr || depth > 8) return false;
     const u = unwrapExpression(expr);
     if (ts.isIdentifier(u)) {
       for (let i = scopeStack.length - 1; i >= 0; i--) {
@@ -1131,8 +1165,12 @@ for (const file of files) {
       if (ts.isIdentifier(baseExpr) && isTaintedMember(baseExpr.text, u.name.text)) {
         return true;
       }
+      const lookedUp = lookupObjectPropExpr(u.expression, u.name.text, depth + 1);
+      if (lookedUp !== undefined && isForbiddenGlobalObjectBase(lookedUp, depth + 1)) {
+        return true;
+      }
       return (
-        isForbiddenGlobalObjectBase(u.expression) &&
+        isForbiddenGlobalObjectBase(u.expression, depth + 1) &&
         FORBIDDEN_GLOBAL_OBJECT_BASES.has(u.name.text)
       );
     }
@@ -1143,8 +1181,14 @@ for (const file of files) {
         return true;
       }
       if (isTaintedContainerExpr(u.expression)) return true;
+      if (key !== undefined) {
+        const lookedUp = lookupObjectPropExpr(u.expression, key, depth + 1);
+        if (lookedUp !== undefined && isForbiddenGlobalObjectBase(lookedUp, depth + 1)) {
+          return true;
+        }
+      }
       return (
-        isForbiddenGlobalObjectBase(u.expression) &&
+        isForbiddenGlobalObjectBase(u.expression, depth + 1) &&
         key !== undefined &&
         FORBIDDEN_GLOBAL_OBJECT_BASES.has(key)
       );
@@ -1310,20 +1354,35 @@ for (const file of files) {
     }
   };
 
-  const buildObjectLiteralPropMap = (obj) => {
+  const buildObjectLiteralPropMap = (obj, depth = 0, visited = new Set()) => {
     const propMap = new Map();
+    if (!obj || depth > 8 || visited.has(obj)) return propMap;
+    visited.add(obj);
     for (const prop of obj.properties) {
       if (ts.isSpreadAssignment(prop)) {
         const spreadExpr = unwrapExpression(prop.expression);
         if (ts.isObjectLiteralExpression(spreadExpr)) {
-          for (const [sk, sv] of buildObjectLiteralPropMap(spreadExpr)) {
+          for (const [sk, sv] of buildObjectLiteralPropMap(spreadExpr, depth + 1, visited)) {
             propMap.set(sk, sv);
           }
         } else if (ts.isIdentifier(spreadExpr)) {
           const bound = lookupObjectLiteralBinding(spreadExpr.text);
           if (bound) {
-            for (const [sk, sv] of buildObjectLiteralPropMap(bound)) {
+            for (const [sk, sv] of buildObjectLiteralPropMap(bound, depth + 1, visited)) {
               propMap.set(sk, sv);
+            }
+          }
+        } else if (ts.isCallExpression(spreadExpr)) {
+          const assignMethod = matchStaticMemberCall(spreadExpr.expression, 'Object', new Set(['assign']), scopeStack);
+          if (assignMethod !== null) {
+            for (const arg of spreadExpr.arguments) {
+              const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
+              const argUnwrapped = unwrapExpression(argExpr);
+              if (ts.isObjectLiteralExpression(argUnwrapped) || ts.isIdentifier(argUnwrapped)) {
+                for (const [sk, sv] of buildObjectLiteralPropMap(argUnwrapped, depth + 1, visited)) {
+                  propMap.set(sk, sv);
+                }
+              }
             }
           }
         }
@@ -1342,6 +1401,45 @@ for (const file of files) {
       }
     }
     return propMap;
+  };
+
+  const lookupObjectPropExpr = (expr, propName, depth = 0) => {
+    if (!expr || depth > 8 || propName === undefined) return undefined;
+    const u = unwrapExpression(expr);
+    if (ts.isObjectLiteralExpression(u)) {
+      return buildObjectLiteralPropMap(u, depth + 1).get(propName);
+    }
+    if (ts.isIdentifier(u)) {
+      const bound = lookupObjectLiteralBinding(u.text);
+      if (bound) return lookupObjectPropExpr(bound, propName, depth + 1);
+      return undefined;
+    }
+    if (ts.isCallExpression(u)) {
+      const assignMethod = matchStaticMemberCall(u.expression, 'Object', new Set(['assign']), scopeStack);
+      if (assignMethod !== null) {
+        let found;
+        for (const arg of u.arguments) {
+          if (ts.isSpreadElement(arg)) continue;
+          const value = lookupObjectPropExpr(arg, propName, depth + 1);
+          if (value !== undefined) found = value;
+        }
+        return found;
+      }
+      return undefined;
+    }
+    if (ts.isPropertyAccessExpression(u)) {
+      const parent = lookupObjectPropExpr(u.expression, u.name.text, depth + 1);
+      if (parent === undefined) return undefined;
+      return lookupObjectPropExpr(parent, propName, depth + 1);
+    }
+    if (ts.isElementAccessExpression(u)) {
+      const parentKey = extractStaticString(u.argumentExpression, scopeStack);
+      if (parentKey === undefined) return undefined;
+      const parent = lookupObjectPropExpr(u.expression, parentKey, depth + 1);
+      if (parent === undefined) return undefined;
+      return lookupObjectPropExpr(parent, propName, depth + 1);
+    }
+    return undefined;
   };
 
   const isExprReturningGlobalFn = (expr) => {
@@ -1813,7 +1911,12 @@ for (const file of files) {
         }
       }
     } else if (ts.isNewExpression(node)) {
-      if (isConstructorAccess(unwrapExpression(node.expression))) {
+      const ctorExpr = unwrapExpression(node.expression);
+      const isSafeThisConstructorClone =
+        isConstructorAccess(ctorExpr) &&
+        unwrapExpression(ctorExpr.expression).kind === ts.SyntaxKind.ThisKeyword &&
+        (!node.arguments || node.arguments.length === 0);
+      if (isConstructorAccess(ctorExpr) && !isSafeThisConstructorClone) {
         report(node, 'new (x.constructor)(...)');
       }
       if (isProxyReturningGlobal(node)) {
@@ -1882,7 +1985,7 @@ for (const file of files) {
         if (spec === undefined || isForbiddenEngineImportSpecifier(spec)) {
           report(node, 'import.meta.resolve(...)');
         }
-      } else if (isTaintedDynamicExecExpr(callee)) {
+      } else if (isTaintedDynamicExecExpr(callee) || isDynamicExecWrapperInvocation(node)) {
         report(node, 'dynamic code execution (eval/Function)');
       } else {
         if (

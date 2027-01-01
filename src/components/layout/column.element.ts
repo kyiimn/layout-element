@@ -12,7 +12,12 @@ import {
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 import { SYSTEM_SWATCH_BLACK, type InheritStyle } from "@/types";
-import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  computePositiveOutlineStrokeMm,
+  isPositiveFiniteNumber,
+  isSkippableShapePaintColorName,
+  isSkippableTextOutlineColorName,
+} from "@/engine/color-resolver";
 import { firstNonEmptyColorName } from "@/engine/paragraph-text-utils";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -772,13 +777,14 @@ export class LayoutColumnElement extends HTMLElement {
     const fs = inlineStyle?.fontSize ?? this.model?.fontSize ?? 0;
     const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
-    const outlineCss = isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs) && !isSkippableShapePaintColorName(outlineKey)
+    const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
+    const hasValidOutlineSize = outlineStrokeMm !== undefined;
+    const outlineCss = hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
     const outlineOverprintActive =
-      isPositiveFiniteNumber(outlineEm) &&
-      isPositiveFiniteNumber(fs) &&
+      hasValidOutlineSize &&
       outlineCss !== undefined &&
       isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
@@ -830,8 +836,8 @@ export class LayoutColumnElement extends HTMLElement {
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       charEl.style.webkitTextStroke =
-        isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs) && outlineCss !== undefined && outlineCss !== 'transparent'
-          ? `${outlineEm * fs}mm ${outlineCss}`
+        outlineStrokeMm !== undefined && outlineCss !== undefined && outlineCss !== 'transparent'
+          ? `${outlineStrokeMm}mm ${outlineCss}`
           : '';
     }
     if (fillOverprintActive || outlineOverprintActive) {

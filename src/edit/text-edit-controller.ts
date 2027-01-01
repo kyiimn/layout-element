@@ -2,6 +2,7 @@ import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
+  computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
@@ -3403,7 +3404,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
     const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
-    const hasValidOutlineSize = isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs);
+    const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
+    const hasValidOutlineSize = outlineStrokeMm !== undefined;
     const outlineCss =
       hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
@@ -3455,10 +3457,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           inlineStyle.colorTint !== undefined ||
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
-      const strokeMm = outlineEm * fs;
       span.style.webkitTextStroke =
-        hasValidOutlineSize && isPositiveFiniteNumber(strokeMm) && outlineCss !== undefined && outlineCss !== 'transparent'
-          ? `${strokeMm}mm ${outlineCss}`
+        outlineStrokeMm !== undefined && outlineCss !== undefined && outlineCss !== 'transparent'
+          ? `${outlineStrokeMm}mm ${outlineCss}`
           : '';
     }
     if (inlineStyle.fontSize !== undefined && inlineStyle.fontSize !== model?.fontSize) {

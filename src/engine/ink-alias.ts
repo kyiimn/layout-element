@@ -107,13 +107,15 @@ const clearAliasToSafe = (
   if (!Object.isFrozen(inks)) {
     const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
     if (!keyDesc || keyDesc.writable) {
-      const deepCloned = safeDeepClonePlainValue(entry, "skip");
-      const copy = (
-        isPlainObjectRecord(deepCloned)
-          ? deepCloned
-          : safeShallowClonePlainRecord(entry, "skip")
-      ) as SpotInkOverride | undefined;
+      const copy = safeShallowClonePlainRecord(entry, "skip") as
+        | (SpotInkOverride & Record<string, unknown>)
+        | undefined;
       if (copy !== undefined) {
+        for (const [propKey, propVal] of safeObjectEntries(copy)) {
+          if (isPlainObjectRecord(propVal) || Array.isArray(propVal)) {
+            copy[propKey] = safeDeepClonePlainValue(propVal, "skip");
+          }
+        }
         delete copy.aliasTo;
         inks[key] = copy;
         return copy;
