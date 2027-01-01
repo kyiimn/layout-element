@@ -177,6 +177,42 @@ function unwrapExpression(expr) {
   return current;
 }
 
+function evalStaticNumberFromScope(expr, scopeStack, depth = 0) {
+  if (!expr || depth > 8) return undefined;
+  const u = unwrapExpression(expr);
+  if (ts.isNumericLiteral(u)) return Number(u.text);
+  if (ts.isPrefixUnaryExpression(u)) {
+    const operand = evalStaticNumberFromScope(u.operand, scopeStack, depth + 1);
+    if (operand === undefined) return undefined;
+    if (u.operator === ts.SyntaxKind.MinusToken) return -operand;
+    if (u.operator === ts.SyntaxKind.PlusToken) return operand;
+    return undefined;
+  }
+  if (ts.isIdentifier(u) && Array.isArray(scopeStack)) {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.numericConsts && scope.numericConsts.has(u.text)) {
+        return scope.numericConsts.get(u.text);
+      }
+      if (scope.bindings && scope.bindings.has(u.text)) return undefined;
+    }
+  }
+  return undefined;
+}
+
+function extractStringCodeMethodName(expr) {
+  const u = unwrapExpression(expr);
+  if (
+    ts.isPropertyAccessExpression(u) &&
+    (u.name.text === 'fromCharCode' || u.name.text === 'fromCodePoint') &&
+    ts.isIdentifier(unwrapExpression(u.expression)) &&
+    unwrapExpression(u.expression).text === 'String'
+  ) {
+    return u.name.text;
+  }
+  return undefined;
+}
+
 function extractStaticString(expr, scopeStack) {
   if (!expr) return undefined;
   const unwrapped = unwrapExpression(expr);
@@ -210,30 +246,52 @@ function extractStaticString(expr, scopeStack) {
   }
   if (ts.isCallExpression(unwrapped) && Array.isArray(scopeStack)) {
     const callee = unwrapExpression(unwrapped.expression);
-    if (
-      ts.isPropertyAccessExpression(callee) &&
-      (callee.name.text === 'fromCharCode' || callee.name.text === 'fromCodePoint') &&
-      ts.isIdentifier(unwrapExpression(callee.expression)) &&
-      unwrapExpression(callee.expression).text === 'String'
-    ) {
-      const codes = [];
-      let allNumeric = unwrapped.arguments.length > 0;
-      for (const arg of unwrapped.arguments) {
-        const a = unwrapExpression(arg);
-        if (ts.isNumericLiteral(a)) {
-          codes.push(Number(a.text));
-        } else {
-          allNumeric = false;
-          break;
+    {
+      let methodName = extractStringCodeMethodName(callee);
+      let codeArgs;
+      if (methodName) {
+        codeArgs = unwrapped.arguments;
+      } else if (
+        ts.isPropertyAccessExpression(callee) &&
+        (callee.name.text === 'apply' || callee.name.text === 'call')
+      ) {
+        methodName = extractStringCodeMethodName(callee.expression);
+        if (methodName) {
+          if (callee.name.text === 'apply') {
+            const argsArray = unwrapped.arguments.length >= 2
+              ? unwrapExpression(unwrapped.arguments[1])
+              : undefined;
+            if (argsArray && ts.isArrayLiteralExpression(argsArray)) {
+              codeArgs = argsArray.elements;
+            }
+          } else {
+            codeArgs = unwrapped.arguments.slice(1);
+          }
         }
       }
-      if (allNumeric) {
-        try {
-          return callee.name.text === 'fromCharCode'
-            ? String.fromCharCode(...codes)
-            : String.fromCodePoint(...codes);
-        } catch {
-          return undefined;
+      if (methodName && codeArgs && codeArgs.length > 0) {
+        const codes = [];
+        let allNumeric = true;
+        for (const arg of codeArgs) {
+          if (ts.isSpreadElement(arg)) {
+            allNumeric = false;
+            break;
+          }
+          const num = evalStaticNumberFromScope(arg, scopeStack);
+          if (num === undefined) {
+            allNumeric = false;
+            break;
+          }
+          codes.push(num);
+        }
+        if (allNumeric) {
+          try {
+            return methodName === 'fromCharCode'
+              ? String.fromCharCode(...codes)
+              : String.fromCodePoint(...codes);
+          } catch {
+            return undefined;
+          }
         }
       }
     }
@@ -792,28 +850,8 @@ for (const file of files) {
     return matchStaticMemberCall(u, 'Reflect', REFLECT_ACCESS_METHODS, scopeStack) !== null;
   };
 
-  const evalStaticNumber = (expr, depth = 0) => {
-    if (!expr || depth > 8) return undefined;
-    const u = unwrapExpression(expr);
-    if (ts.isNumericLiteral(u)) return Number(u.text);
-    if (ts.isPrefixUnaryExpression(u)) {
-      const operand = evalStaticNumber(u.operand, depth + 1);
-      if (operand === undefined) return undefined;
-      if (u.operator === ts.SyntaxKind.MinusToken) return -operand;
-      if (u.operator === ts.SyntaxKind.PlusToken) return operand;
-      return undefined;
-    }
-    if (ts.isIdentifier(u)) {
-      for (let i = scopeStack.length - 1; i >= 0; i--) {
-        const scope = scopeStack[i];
-        if (scope.numericConsts && scope.numericConsts.has(u.text)) {
-          return scope.numericConsts.get(u.text);
-        }
-        if (scope.bindings.has(u.text)) return undefined;
-      }
-    }
-    return undefined;
-  };
+  const evalStaticNumber = (expr, depth = 0) =>
+    evalStaticNumberFromScope(expr, scopeStack, depth);
 
   const recordNumericConst = (name, value) => {
     for (let i = scopeStack.length - 1; i >= 0; i--) {
@@ -2400,4 +2438,4 @@ if (violations > 0) {
   console.error(`\nFAIL: src/engine/ 에서 DOM 참조 ${violations}건 발견 — 엔진 우선 원칙 §3.0 위반.`);
   process.exit(1);
 }
-console.log('✓ 엔진 계층 DOM 참조 없음 (AST 정적 감시 통과)');
+console.log('✓ 엔진 계층 DOM 참조 없음 (0 violations, AST 정적 감시 통과)');

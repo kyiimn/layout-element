@@ -36,8 +36,8 @@ import {
 } from "../types";
 import {
   decomposeProcessSwatch,
-  mergeMixedComponents,
   remapDocumentColorNamesInPlace,
+  resolveMixedSpotPlateKey,
   visitDocumentColorSlots,
 } from "./color-references";
 import {
@@ -652,22 +652,15 @@ const planColors = (
         const mapped = nfcRemapMap.get(rec.parentName);
         if (mapped !== undefined) rec.parentName = mapped;
       } else if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
-        const seenSpotPlates = new Set<string>();
-        let hasDuplicatePlate = false;
         for (const comp of rec.components) {
           if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
             const mapped = nfcRemapMap.get(comp.name);
             if (mapped !== undefined) comp.name = mapped;
-            const plateKey = normalizeSpotPlateKey(comp.name);
-            if (seenSpotPlates.has(plateKey)) hasDuplicatePlate = true;
-            else seenSpotPlates.add(plateKey);
           }
         }
-        if (hasDuplicatePlate) {
-          rec.components = mergeMixedInkComponentsByPlate(
-            rec.components as import("../types").MixedInkComponent[],
-          );
-        }
+        rec.components = mergeMixedInkComponentsByPlate(
+          rec.components as import("../types").MixedInkComponent[],
+        );
       }
     }
   }
@@ -723,11 +716,11 @@ const planColors = (
           rewritten.push(...decomposeProcessSwatch(replacement, comp.tint));
         }
       }
-      const validComponents = mergeMixedComponents(
+      const validComponents = mergeMixedInkComponentsByPlate(
         rewritten.filter(
           (comp) => comp.type === "process" || isValidMixedInkSpotComponent(next, comp.name),
         ),
-        next,
+        (comp) => resolveMixedSpotPlateKey(next, comp.name),
       );
       const hasSpot = validComponents.some((comp) => comp.type === "spot");
       if (validComponents.length === 0 || !hasSpot || validComponents.length > MAX_DEVICEN_CHANNELS) {

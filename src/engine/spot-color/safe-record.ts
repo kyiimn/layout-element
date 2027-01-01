@@ -273,6 +273,7 @@ export const safeDeepClonePlainValue = (
       },
       seen,
       onThrow,
+      true,
     );
   }
   if (!isPlainObjectRecord(value)) return undefined;

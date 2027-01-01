@@ -680,13 +680,14 @@ const removeColorSetKeys = (
 };
 
 /**
- * Mixed Ink 성분 목록의 중복 채널을 병합한다 (Tint 감산 합성: `100 * (1 - (1 - a) * (1 - b))`).
+ * Mixed Ink 성분 이름의 물리 별색 판 키를 색상 맵의 `spotName` 기준으로 해석한다.
  *
- * @param components - 성분 목록
- * @returns 중복 병합된 성분 목록
+ * @param colors - 문서 색상 셋 (미지정 시 키 자체 사용)
+ * @param swatchKey - 성분 스와치 키
+ * @returns 정규화된 물리 별색 판 키
  * @throws 없음
  */
-const resolveMixedSpotPlateKey = (
+export const resolveMixedSpotPlateKey = (
   colors: CMYKColorSet | undefined,
   swatchKey: string,
 ): string => {
@@ -866,7 +867,7 @@ const cleanupMixedInkGroupsAfterReplacement = (
     }
     let groupChanged = false;
     const candidates: typeof group.inks = [];
-    const replacedSpotKeys = new Set<string>();
+    const replacedIndices = new Set<number>();
     for (const ink of group.inks) {
       if (!ink || typeof ink !== "object") {
         groupChanged = true;
@@ -879,10 +880,10 @@ const cleanupMixedInkGroupsAfterReplacement = (
       if (targetIsProcess && ink.name === targetName) {
         groupChanged = true;
         if (PDF_PROCESS_COLORANT_NAMES.has(ink.name)) {
-          replacedSpotKeys.add(ink.name);
+          replacedIndices.add(candidates.length);
           candidates.push({ ...ink, type: "process" as const });
         } else if (normalizeReservedLookupName(ink.name) === SYSTEM_SWATCH_BLACK) {
-          replacedSpotKeys.add("Black");
+          replacedIndices.add(candidates.length);
           candidates.push({ ...ink, name: "Black", type: "process" as const });
         }
         continue;
@@ -894,30 +895,17 @@ const cleanupMixedInkGroupsAfterReplacement = (
       candidates.push(ink);
     }
     const deduped = deduplicateMixedInkGroupInks(candidates, {
-      replacedSpotKeys,
+      replacedIndices,
+      resolvePlateKey: (ink) => resolveMixedSpotPlateKey(doc.colors, ink.name),
     });
     if (deduped.length !== group.inks.length) {
       groupChanged = true;
     }
-    // Check if any spot plate key conflicts via doc.colors spotName aliasing
-    const finalDeduped: typeof group.inks = [];
-    const seenSpotPlates = new Set<string>();
-    for (const ink of deduped) {
-      if (ink.type === "spot") {
-        const plateKey = resolveMixedSpotPlateKey(doc.colors, ink.name);
-        if (seenSpotPlates.has(plateKey)) {
-          groupChanged = true;
-          continue;
-        }
-        seenSpotPlates.add(plateKey);
-      }
-      finalDeduped.push(ink);
-    }
     if (groupChanged) {
       changed = true;
-      const hasSpot = finalDeduped.some((ink) => ink.type === "spot");
+      const hasSpot = deduped.some((ink) => ink.type === "spot");
       if (!hasSpot) continue;
-      group.inks = finalDeduped;
+      group.inks = deduped;
     }
     nextGroups.push(group);
   }

@@ -1197,9 +1197,17 @@ export class LayoutFrameElement extends HTMLElement {
       return;
     }
 
-    const resolved = resolveLineStyle(this._lineStyle);
-    const cssColor = resolveShapePaintCssColor(resolved.strokeColor, resolved.strokeTint) ?? 'transparent';
     const cy = hMm / 2;
+    const lineInfo = this._resolveLineOverprintInput(ppm);
+    const {
+      resolved,
+      startPrim,
+      endPrim,
+      seg,
+      strokeWidthMm,
+      hasLineGeometry,
+      cssColor,
+    } = lineInfo;
 
     if (this._lineOverlayEl) {
       this._lineOverlayEl.remove();
@@ -1235,18 +1243,7 @@ export class LayoutFrameElement extends HTMLElement {
     svg.appendChild(hitLine);
 
     // 2. 양 끝 화살표 기하 & 선 본체 트리밍 (호스트/자식 공용 헬퍼 — 규칙 R-2)
-    const {
-      startPrim,
-      endPrim,
-      seg,
-      hasLineGeometry,
-      strokeWidthMm,
-      cssColor: helperLineCss,
-    } = this._resolveLineOverprintInput(ppm);
-    const lineVisible =
-      isPositiveFiniteNumber(strokeWidthMm) &&
-      !isSkippableShapePaintColorName(resolved.strokeColor) &&
-      helperLineCss !== 'transparent';
+    const lineVisible = hasLineGeometry;
     const linePaint = resolveDomSurfacePaint(this, {
       kind: 'shape-stroke',
       colorName: resolved.strokeColor,
@@ -1254,7 +1251,7 @@ export class LayoutFrameElement extends HTMLElement {
       overprint: resolved.strokeOverprint,
       opacity: this._opacity,
       strokeWidthMm,
-      ppm,
+      ppm: lineInfo.ppm,
       geometryVisible: hasLineGeometry,
       preResolvedCssColor: cssColor,
     });

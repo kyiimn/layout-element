@@ -30,6 +30,9 @@ import {
 } from "./plate-identity";
 import { clampTintPercent } from "../tint";
 
+const isInvisibleCssColor = (css: string | undefined): boolean =>
+  css === undefined || css.trim() === "" || css === "transparent";
+
 /** 표면 페인트 종류. */
 export type SurfacePaintKind =
   | "shape-fill"
@@ -252,12 +255,9 @@ export const resolveSurfacePaint = (
     return invisible(strokeWidthPx);
   }
 
-const isInvisibleCssColor = (css: string | undefined): boolean =>
-  css === undefined || css.trim() === "" || css === "transparent";
-
   let lookup = "";
   let effectiveLookup = "";
-  let cssColor: string | undefined;
+  let allowSystemFallback = false;
 
   if (input.kind === "shape-fill" || input.kind === "shape-stroke") {
     if (
@@ -271,51 +271,30 @@ const isInvisibleCssColor = (css: string | undefined): boolean =>
       return invisible(strokeWidthPx);
     }
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    if (input.preResolvedCssColor !== undefined) {
-      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
-    } else {
-      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
-        tint: input.tint,
-        allowSystemFallback: false,
-      });
-    }
-    if (isInvisibleCssColor(cssColor)) {
-      return invisible(strokeWidthPx);
-    }
   } else if (input.kind === "text-outline") {
     if (isSkippableTextOutlineColorName(input.colorName)) {
       return invisible(strokeWidthPx);
     }
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    if (input.preResolvedCssColor !== undefined) {
-      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
-    } else {
-      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
-        tint: input.tint,
-        allowSystemFallback: false,
-      });
-    }
-    if (isInvisibleCssColor(cssColor)) {
-      return invisible(strokeWidthPx);
-    }
   } else {
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     if (lookup === SYSTEM_SWATCH_NONE) {
       return invisible(strokeWidthPx);
     }
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    if (input.preResolvedCssColor !== undefined) {
-      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
-    } else {
-      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
+    allowSystemFallback = true;
+  }
+
+  const hasPreResolved = input.preResolvedCssColor !== undefined;
+  const cssColor = hasPreResolved
+    ? (isInvisibleCssColor(input.preResolvedCssColor) ? undefined : input.preResolvedCssColor)
+    : resolveCssColorWithBackend(effectiveLookup, backend, {
         tint: input.tint,
-        allowSystemFallback: true,
+        allowSystemFallback,
       });
-    }
-    if (isInvisibleCssColor(cssColor)) {
-      return invisible(strokeWidthPx);
-    }
+  if (isInvisibleCssColor(cssColor)) {
+    return invisible(strokeWidthPx);
   }
 
   let overprintActive = false;

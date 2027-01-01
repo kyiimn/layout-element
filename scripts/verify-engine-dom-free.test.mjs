@@ -246,6 +246,9 @@ const mustFail = [
   // P72-M-I (WU-P72-12): String.fromCharCode folding & class extends Function
   "export const d = globalThis[String.fromCharCode(100, 111, 99, 117, 109, 101, 110, 116)];",
   "export class Evil extends Function {}",
+  // P72.1-M-I (WU-P72.1-07): +2 String.fromCharCode const-fold & apply bypass cases
+  "const c = 100; export const d = globalThis[String.fromCharCode(c, 111, 99, 117, 109, 101, 110, 116)];",
+  "export const d = globalThis[String.fromCharCode.apply(null, [100, 111, 99, 117, 109, 101, 110, 116])];",
   'declare function getArr(a: any): any[]; getArr(globalThis.document).forEach((x) => 1, globalThis);',
   '(globalThis.document, [1]).reduce((acc, x) => 1, globalThis);',
   // P72 (P2C-06): +5 blocked DOM helper & utils barrel imports
@@ -333,6 +336,8 @@ const mustPass = [
   // P72-M-I (WU-P72-12): +2 allowed counter-cases
   "export const s = String.fromCharCode(65);",
   "class Base {} export class Sub extends Base {}",
+  // P72.1-M-I (WU-P72.1-07): +1 allowed counter-case
+  "export const s = String.fromCharCode(65, 66);",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

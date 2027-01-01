@@ -51,6 +51,8 @@ const mustFail = [
   // S-1: P72 normalize.call / normalize.apply
   ["engine/norm-call.ts", 'export const c1 = (s: string) => s.normalize.call(s, "NFC");'],
   ["engine/norm-apply.ts", 'export const c2 = (s: string) => String.prototype.normalize.apply(s, ["NFC"]);'],
+  // S-1: P72.1 Reflect.apply(normalize)
+  ["engine/norm-reflect-apply.ts", 'export const c3 = (s: string) => Reflect.apply(s.normalize, s, ["NFC"]); export const c4 = (s: string) => Reflect.apply(String.prototype.normalize, s, ["NFC"]);'],
   // S-2: P72 case-insensitive DATA-OVERPRINT + setAttributeNode
   ["components/layout/probe-upper.ts", 'export const u = (el: Element) => el.setAttribute("DATA-OVERPRINT", "true");'],
   ["components/layout/probe-node.ts", 'export const n = (el: Element, attr: Attr) => el.setAttributeNode(attr);'],
@@ -78,6 +80,8 @@ const mustPass = [
   ["engine/plate-util.ts", 'export const b = (s: string) => s.normalize("NFD");'],
   // S-1 allowed: P72 normalize.call NFD
   ["engine/norm-call-nfd.ts", 'export const c1 = (s: string) => s.normalize.call(s, "NFD");'],
+  // S-1 allowed: P72.1 Reflect.apply generic function
+  ["engine/reflect-apply-safe.ts", 'export const c5 = (fn: (a: string) => string, obj: unknown, args: unknown[]) => Reflect.apply(fn, obj, args);'],
   // S-2 allowed: dom-paint-applier.ts 본체 + 다른 속성/dataset 키
   ["utils/dom-paint-applier.ts", 'export const f = (el: Element) => el.setAttribute("data-overprint", "true");'],
   ["components/layout/probe-upper-ok.ts", 'export const g = (el: Element) => el.setAttribute("DATA-OVERPRINT-COUNT", "0");'],

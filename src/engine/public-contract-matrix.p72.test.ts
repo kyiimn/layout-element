@@ -1,18 +1,22 @@
 /**
- * Patch 72 공개 함수 공통 계약 테스트 행렬 (`P72-M-A` ~ `P72-M-I`).
+ * Patch 72.1 공개 함수 공통 계약 테스트 행렬 (`P72.1-M-A` ~ `P72.1-M-I`).
  *
- * `packages/layout-element` 확정 결함 27건 근본 해소 및 `mixed-ink-rules.ts` SSOT 통합 승격을
- * 공개 진입점 × 경계 입력 교차 검증으로 고정한다.
+ * Patch 72 사후 재검증 확정 결함 20건(`VA-01`~`VC-08`) 해소와
+ * `mixed-ink-rules.ts` SSOT·DOM/Engine 런타임 계약을 공개 진입점 × 경계 입력
+ * 교차 검증으로 고정한다. 기존 `public-contract-matrix.test.ts`의 `P72-M-A..F`
+ * 행렬 ID와 충돌하지 않도록 `P72.1-` 접두사를 사용한다.
  *
  * @file src/engine/public-contract-matrix.p72.test.ts
  */
 
 import { describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { CMYKColorSet, DocumentData, MixedInkGroupDef } from "@/types";
+import type { CMYKColorSet, DocumentData, FrameData, MixedInkGroupDef, PageData } from "@/types";
 import {
   ColorResolver,
+  combineSubtractiveTintPercent,
   deduplicateMixedInkGroupInks,
   isAllowedInkAliasTarget,
   isSkippableShapePaintColorName,
@@ -31,6 +35,14 @@ import { replaceColorInDocumentData } from "./color-references";
 import { normalizeDocumentData } from "./document-normalize";
 import { synchronizeBookDocument } from "./book-sync";
 import { isValidCustomSpotAliasSwatch } from "./ink-alias";
+import { buildTextFrameDrawList } from "./paragraph-canvas";
+import { ColorRegistryEngineImpl } from "./color-registry-engine";
+import { FontLoaderEngineImpl } from "./font-loader-engine";
+import { PageEngine } from "./page-engine";
+import { TableCellEngine } from "./table-engine";
+import type { TextFrameEngine } from "./text-frame-engine";
+import { ColorRegistry } from "@/resource/color-registry";
+import { runP72DomRuntimeContracts } from "@/components/layout/p72-runtime-contract-probe";
 
 const createBackend = (resolver: ColorResolver) => ({
   ready: resolver.ready,
@@ -50,8 +62,26 @@ const baseDoc = (partial: Partial<DocumentData>): DocumentData => ({
   ...partial,
 });
 
-describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
-  describe("P72-M-A: plate-identity reserved/forbidden key defense symmetry", () => {
+const spot = (name: string, cmyk = { c: 0, m: 255, y: 0, k: 0 }) => ({
+  kind: "base" as const,
+  colorType: "spot" as const,
+  colorModel: "cmyk" as const,
+  spotName: name,
+  cmyk,
+});
+
+const runNodeScript = (
+  scriptPath: string,
+): Promise<{ status: number; stdout: string; stderr: string }> =>
+  new Promise((resolveRun) => {
+    execFile(process.execPath, [scriptPath], { encoding: "utf8" }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+      resolveRun({ status: code, stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+
+describe("Patch 72.1 public contract matrix (P72.1-M-A ~ P72.1-M-I)", () => {
+  describe("P72.1-M-A: plate-identity reserved/forbidden key defense symmetry", () => {
     it("normalizes bracketed system swatches case-insensitively while preserving custom keys", () => {
       expect(normalizeReservedLookupName("[none]")).toBe("[None]");
       expect(normalizeReservedLookupName("[BLACK]")).toBe("[Black]");
@@ -61,23 +91,29 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       expect(normalizeReservedLookupName(" SpotA ")).toBe(" SpotA ");
     });
 
-    it("blocks prototype pollution keys across shape and text print resolvers", () => {
+    it("blocks prototype pollution keys with convergent text paint contracts (VA-02)", () => {
       const resolver = new ColorResolver();
-      resolver.init({
-        SpotA: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotA",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
-      });
+      resolver.init({ SpotA: spot("SpotA") });
       for (const bad of ["__proto__", "constructor", "prototype", " __proto__ "]) {
         expect(isSkippableShapePaintColorName(bad)).toBe(true);
         expect(resolveOptionalPrintColorSpec(resolver, bad)).toBeUndefined();
         expect(resolveOptionalPrintCmyk(resolver, bad)).toBeUndefined();
-        expect(resolveTextPrintColorSpec(resolver, bad)).toBeUndefined();
-        expect(resolveTextPrintCmyk(resolver, bad)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+        const spec = resolveTextPrintColorSpec(resolver, bad);
+        const cmyk = resolveTextPrintCmyk(resolver, bad);
+        expect(spec).toBeUndefined();
+        expect(cmyk).toBeUndefined();
+        expect(spec).toBe(cmyk);
+        // non-Black fallback 도 금지 키에는 undefined 로 수렴한다.
+        expect(resolveTextPrintCmyk(resolver, bad, { c: 0, m: 255, y: 255, k: 0 })).toBeUndefined();
+      }
+      // P68-M-B ratify contract: default/empty still map to implicit [Black] K100.
+      for (const variant of ["", "   ", "default", " default ", "[Black]"]) {
+        const spec = resolveTextPrintColorSpec(resolver, variant);
+        expect(spec?.kind).toBe("process");
+        if (spec?.kind === "process") {
+          expect(spec.cmyk).toEqual({ c: 0, m: 0, y: 0, k: 255 });
+        }
+        expect(resolveTextPrintCmyk(resolver, variant)).toEqual({ c: 0, m: 0, y: 0, k: 255 });
       }
     });
 
@@ -98,18 +134,10 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
     });
   });
 
-  describe("P72-M-B: surface-paint empty CSS and labD50ToSrgb overflow guards", () => {
-    it("treats empty/whitespace/transparent/undefined preResolvedCssColor as invisible", () => {
+  describe("P72.1-M-B: surface-paint empty CSS and labD50ToSrgb overflow guards", () => {
+    it("treats empty/whitespace/transparent preResolvedCssColor as invisible and undefined as backend fallback", () => {
       const resolver = new ColorResolver();
-      resolver.init({
-        SpotA: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotA",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
-      });
+      resolver.init({ SpotA: spot("SpotA") });
       const backend = createBackend(resolver);
       for (const pre of ["", "   ", "transparent"]) {
         const res = resolveSurfacePaint(
@@ -124,6 +152,19 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
         expect(res.visible).toBe(false);
         expect(res.overprintActive).toBe(false);
       }
+      // VC-07: preResolvedCssColor: undefined 는 사전 해석이 없는 것으로 보고 백엔드 해석을 탄다.
+      const fallback = resolveSurfacePaint(
+        {
+          kind: "shape-fill",
+          colorName: "SpotA",
+          overprint: true,
+          preResolvedCssColor: undefined,
+        },
+        backend,
+      );
+      expect(fallback.visible).toBe(true);
+      expect(fallback.cssColor).toBeDefined();
+      expect(fallback.cssColor).not.toBe("transparent");
     });
 
     it("never produces NaN or false in-gamut black on extreme finite Lab inputs", () => {
@@ -142,52 +183,45 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
     });
   });
 
-  describe("P72-M-C: safe sparse and huge array cloning", () => {
-    it("densifies normal sparse arrays (P69.2-M-A) and handles huge sparse arrays safely in O(keys)", () => {
+  describe("P72.1-M-C: safe sparse and huge array cloning", () => {
+    it("preserves small sparse array indices (VA-04) and handles huge sparse arrays safely in O(keys)", () => {
       const sparse: unknown[] = [];
       sparse[2] = { a: 1 };
       const cloned = safeDeepClonePlainValue(sparse) as unknown[];
-      expect(cloned).toEqual([{ a: 1 }]);
-      expect(0 in cloned).toBe(true);
+      expect(cloned.length).toBe(3);
+      expect(2 in cloned).toBe(true);
+      expect(0 in cloned).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cloned, "2")).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(cloned, "0")).toBe(false);
+      expect(cloned[2]).toEqual({ a: 1 });
 
       const huge = new Array<unknown>(1e7);
       huge[123] = "marker";
       const clonedHuge = safeDeepClonePlainValue(huge) as unknown[];
       expect(clonedHuge).toEqual(["marker"]);
 
+      const hugeComponents = new Array<unknown>(1e7);
+      hugeComponents[123] = { name: "SpotA", type: "spot", tint: 50 };
       const resolver = new ColorResolver();
       expect(() =>
         resolver.init({
-          SpotA: {
-            kind: "base",
-            colorType: "spot",
-            colorModel: "cmyk",
-            spotName: "SpotA",
-            cmyk: { c: 0, m: 255, y: 0, k: 0 },
-            description: undefined,
-          },
+          SpotA: spot("SpotA"),
+          MixedHuge: {
+            kind: "mixed-ink",
+            components: hugeComponents as unknown as MixedInkGroupDef["inks"],
+          } as unknown as CMYKColorSet[string],
         }),
       ).not.toThrow();
+      expect(typeof resolver.isSpot("MixedHuge")).toBe("boolean");
+      expect(() => resolver.getPrintColorSpec("MixedHuge")).not.toThrow();
     });
   });
 
-  describe("P72-M-D: canonical alias alternate, DeviceN metadata, physical spotName duplicate", () => {
+  describe("P72.1-M-D: canonical alias alternate, DeviceN metadata, physical spotName duplicate", () => {
     it("uses canonical SpotB alternate when SpotA aliases to SpotB with convertToProcess:true", () => {
       const colors: CMYKColorSet = {
-        SpotA: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotA",
-          cmyk: { c: 255, m: 0, y: 0, k: 0 },
-        },
-        SpotB: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotB",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
+        SpotA: spot("SpotA", { c: 255, m: 0, y: 0, k: 0 }),
+        SpotB: spot("SpotB", { c: 0, m: 255, y: 0, k: 0 }),
         MixedAB: {
           kind: "mixed-ink",
           components: [{ name: "SpotA", type: "spot", tint: 100 }],
@@ -223,22 +257,11 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       }
     });
 
-    it("keeps canonical SpotB solidity/alternate even when SpotB tint is 0 in DeviceN merge", () => {
-      const colors: CMYKColorSet = {
-        SpotA: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotA",
-          cmyk: { c: 255, m: 0, y: 0, k: 0 },
-        },
-        SpotB: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SpotB",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
+    it("keeps canonical SpotB solidity/alternate when non-canonical alias merges into canonical tint 0 plate (VA-05)", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotA: spot("SpotA", { c: 255, m: 0, y: 0, k: 0 }),
+        SpotB: { ...spot("SpotB", { c: 0, m: 255, y: 0, k: 0 }), solidity: 0.9 },
         MixedAB: {
           kind: "mixed-ink",
           components: [
@@ -246,18 +269,26 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
             { name: "SpotB", type: "spot", tint: 0 },
           ],
         },
-      };
-      const resolver = new ColorResolver();
-      resolver.init(colors);
-      const spec = resolver.getPrintColorSpec("MixedAB", {
-        inkManager: {
-          inks: {
-            SpotA: { aliasTo: "SpotB", solidity: 0.2 },
-            SpotB: { solidity: 0.9 },
-          },
+        MixedBA: {
+          kind: "mixed-ink",
+          components: [
+            { name: "SpotB", type: "spot", tint: 0 },
+            { name: "SpotA", type: "spot", tint: 50 },
+          ],
         },
-        applyInkManagerOverrides: true,
       });
+      const resolveCanonical = (name: string) =>
+        resolver.getPrintColorSpec(name, {
+          inkManager: {
+            inks: {
+              SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+              SpotB: { solidity: 0.9 },
+            },
+          },
+          applyInkManagerOverrides: true,
+        });
+
+      const spec = resolveCanonical("MixedAB");
       expect(spec.kind).toBe("devicen");
       if (spec.kind === "devicen") {
         const b = spec.colorants.find((c) => c.name === "SpotB");
@@ -268,25 +299,34 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
           expect(b.alternate.cmyk).toEqual({ c: 0, m: 255, y: 0, k: 0 });
         }
       }
+
+      // Canonical SpotB(0%) first, non-canonical alias SpotA(50%, solidity 0.2) second:
+      // canonical alternate/solidity 0.9 must not be overwritten by the alias.
+      const specReverse = resolver.getPrintColorSpec("MixedBA", {
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: "SpotB", solidity: 0.2 },
+          },
+        },
+        applyInkManagerOverrides: true,
+      });
+      expect(specReverse.kind).toBe("devicen");
+      if (specReverse.kind === "devicen") {
+        const b = specReverse.colorants.find((c) => c.name === "SpotB");
+        expect(b).toBeDefined();
+        expect(b?.solidity).toBe(0.9);
+        expect(b?.alternate?.model).toBe("cmyk");
+        if (b?.alternate?.model === "cmyk") {
+          expect(b.alternate.cmyk).toEqual({ c: 0, m: 255, y: 0, k: 0 });
+        }
+      }
     });
 
-    it("rejects mixed-ink swatch whose different keys map to the same physical spotName", () => {
+    it("merges mixed-ink swatch whose different keys share the same physical spotName per P52-T05", () => {
       const resolver = new ColorResolver();
       resolver.init({
-        KeyA: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SharedSpot",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
-        KeyB: {
-          kind: "base",
-          colorType: "spot",
-          colorModel: "cmyk",
-          spotName: "SharedSpot",
-          cmyk: { c: 0, m: 255, y: 0, k: 0 },
-        },
+        KeyA: { ...spot("KeyA"), spotName: "SharedSpot" },
+        KeyB: { ...spot("KeyB"), spotName: "SharedSpot" },
         DupMixed: {
           kind: "mixed-ink",
           components: [
@@ -307,7 +347,7 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
     });
   });
 
-  describe("P72-M-E: mergeMixedInkComponentsByPlate & NFC book-sync & group identity", () => {
+  describe("P72.1-M-E: mergeMixedInkComponentsByPlate & NFC book-sync & group identity", () => {
     it("merges duplicate spot plates via subtractive formula", () => {
       const merged = mergeMixedInkComponentsByPlate([
         { name: "Spot\u00c9", type: "spot", tint: 40 },
@@ -315,6 +355,7 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       ]);
       expect(merged).toHaveLength(1);
       expect(merged[0]?.tint).toBeCloseTo(58, 3);
+      expect(combineSubtractiveTintPercent(40, 30)).toBeCloseTo(merged[0]!.tint, 10);
     });
 
     it("validates mixedInkGroups id/name consistently", () => {
@@ -333,13 +374,7 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       const nfdName = "SpotE\u0301";
       const source = baseDoc({
         colors: {
-          [nfcName]: {
-            kind: "base",
-            colorType: "spot",
-            colorModel: "cmyk",
-            spotName: nfcName,
-            cmyk: { c: 0, m: 255, y: 0, k: 0 },
-          },
+          [nfcName]: spot(nfcName),
         },
         mixedInkGroups: [
           { id: "", name: "Bad" },
@@ -348,13 +383,7 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       });
       const target = baseDoc({
         colors: {
-          [nfdName]: {
-            kind: "base",
-            colorType: "spot",
-            colorModel: "cmyk",
-            spotName: nfdName,
-            cmyk: { c: 0, m: 255, y: 0, k: 0 },
-          },
+          [nfdName]: spot(nfdName),
           Mix: {
             kind: "mixed-ink",
             components: [
@@ -371,43 +400,69 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
     });
   });
 
-  describe("P72-M-F: order-independent mixedInkGroup process ink merge & process alias priority", () => {
-    it("preserves existing Black ramp regardless of ink order", () => {
-      const existingBlack = { name: "Black", type: "process" as const, initialPct: 20, repeat: 3, incrementPct: 10 };
-      const replacedBlack = { name: "Black", type: "process" as const, initialPct: 50, repeat: 1, incrementPct: 5 };
+  describe("P72.1-M-F: order-independent mixedInkGroup process ink merge & process alias priority", () => {
+    it("preserves existing Black ramp regardless of ink order (VA-01)", () => {
+      const existingBlack = { name: "Black", type: "process" as const, initialPct: 10, repeat: 2, incrementPct: 5 };
+      const replacedBlack = { name: "Black", type: "process" as const, initialPct: 50, repeat: 1, incrementPct: 10 };
       const spotA = { name: "SpotA", type: "spot" as const, initialPct: 10, repeat: 2, incrementPct: 10 };
 
       const order1 = deduplicateMixedInkGroupInks([replacedBlack, existingBlack, spotA], {
-        replacedSpotKeys: new Set(["Black"]),
+        replacedIndices: new Set([0]),
       });
       const order2 = deduplicateMixedInkGroupInks([existingBlack, replacedBlack, spotA], {
-        replacedSpotKeys: new Set(["Black"]),
+        replacedIndices: new Set([1]),
       });
-      // Since both are now type: process with name "Black", pass via replaceColorInDocumentData checks real path
-      expect(order1.length).toBe(2);
-      expect(order2.length).toBe(2);
+      for (const deduped of [order1, order2]) {
+        expect(deduped).toHaveLength(2);
+        const black = deduped.find((ink) => ink.name === "Black");
+        expect(black).toBeDefined();
+        expect(black?.initialPct).toBe(10);
+        expect(black?.repeat).toBe(2);
+        expect(black?.incrementPct).toBe(5);
+      }
+
+      // Two replaced spots with no existing Black: only the first replaced item survives once.
+      const onlyReplaced = deduplicateMixedInkGroupInks(
+        [replacedBlack, { ...replacedBlack, initialPct: 60 }, spotA],
+        { replacedIndices: new Set([0, 1]) },
+      );
+      expect(onlyReplaced.filter((ink) => ink.name === "Black")).toHaveLength(1);
+      expect(onlyReplaced.find((ink) => ink.name === "Black")?.initialPct).toBe(50);
+
+      // Two replaced spots with existing Black: existing Black wins and replaced items drop.
+      const withExisting = deduplicateMixedInkGroupInks(
+        [replacedBlack, { ...replacedBlack, initialPct: 60 }, existingBlack, spotA],
+        { replacedIndices: new Set([0, 1]) },
+      );
+      expect(withExisting.filter((ink) => ink.name === "Black")).toHaveLength(1);
+      expect(withExisting.find((ink) => ink.name === "Black")?.initialPct).toBe(10);
 
       const makeDoc = (inks: MixedInkGroupDef["inks"]): DocumentData => baseDoc({
         colors: {
-          SpotK: { kind: "base", colorType: "spot", colorModel: "cmyk", spotName: "SpotK", cmyk: { c: 0, m: 0, y: 0, k: 255 } },
-          SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", spotName: "SpotA", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+          SpotK: spot("SpotK", { c: 0, m: 0, y: 0, k: 255 }),
+          SpotA: spot("SpotA", { c: 0, m: 255, y: 0, k: 0 }),
         },
         mixedInkGroups: [{ id: "g1", name: "G1", inks }],
       });
       const doc1 = makeDoc([
-        { name: "SpotK", type: "spot", initialPct: 50, repeat: 1, incrementPct: 5 },
+        { name: "SpotK", type: "spot", initialPct: 50, repeat: 1, incrementPct: 10 },
         existingBlack,
         spotA,
       ]);
       const doc2 = makeDoc([
         existingBlack,
-        { name: "SpotK", type: "spot", initialPct: 50, repeat: 1, incrementPct: 5 },
+        { name: "SpotK", type: "spot", initialPct: 50, repeat: 1, incrementPct: 10 },
         spotA,
       ]);
       replaceColorInDocumentData(doc1, "SpotK", "[Black]");
       replaceColorInDocumentData(doc2, "SpotK", "[Black]");
-      expect(doc1.mixedInkGroups?.[0]?.inks.find((i) => i.name === "Black")?.initialPct).toBe(20);
-      expect(doc2.mixedInkGroups?.[0]?.inks.find((i) => i.name === "Black")?.initialPct).toBe(20);
+      for (const doc of [doc1, doc2]) {
+        const black = doc.mixedInkGroups?.[0]?.inks.find((i) => i.name === "Black");
+        expect(black).toBeDefined();
+        expect(black?.initialPct).toBe(10);
+        expect(black?.repeat).toBe(2);
+        expect(black?.incrementPct).toBe(5);
+      }
     });
 
     it("always allows PDF process colorants as aliasTo even if a broken custom swatch shares the name", () => {
@@ -424,13 +479,7 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
       const doc = baseDoc({
         colors: {
           Cyan: { bad: true } as unknown as CMYKColorSet[string],
-          SpotA: {
-            kind: "base",
-            colorType: "spot",
-            colorModel: "cmyk",
-            spotName: "SpotA",
-            cmyk: { c: 0, m: 255, y: 0, k: 0 },
-          },
+          SpotA: spot("SpotA"),
         },
         inkManager: {
           inks: {
@@ -450,48 +499,180 @@ describe("Patch 72 public contract matrix (P72-M-A ~ P72-M-I)", () => {
     });
   });
 
-  describe("P72-M-G: ColorResolver.revision monotonicity", () => {
-    it("increments revision on each init()", () => {
+  describe("P72.1-M-G: ColorResolver/ColorRegistry revision & buildTextFrameDrawList runtime SSOT (VB-03, P2B-04)", () => {
+    it("increments ColorResolver.revision and ColorRegistry revision monotonically", async () => {
       const resolver = new ColorResolver();
       expect(resolver.revision).toBe(0);
       resolver.init({});
       expect(resolver.revision).toBe(1);
-      resolver.init({
-        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", spotName: "SpotA", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
-      });
+      resolver.init({ SpotA: spot("SpotA") });
       expect(resolver.revision).toBe(2);
+
+      const registry = ColorRegistry.getInstance();
+      await registry.init({});
+      const baseRevision = registry.revision;
+      expect(baseRevision).toBeGreaterThan(0);
+      registry.bumpStyleRevision();
+      expect(registry.revision).toBeGreaterThan(baseRevision);
+      const afterBump = registry.revision;
+      await registry.init({});
+      expect(registry.revision).toBeGreaterThan(afterBump);
+    });
+
+    it("rebuilds stale line commands when outline/font style changes via buildTextFrameDrawList", () => {
+      const fontLoader = FontLoaderEngineImpl.create();
+      const colorRegistry = ColorRegistryEngineImpl.create();
+      colorRegistry.init({});
+      const children: FrameData[] = [
+        {
+          type: "frame",
+          id: "p72-f1",
+          position: "absolute",
+          left: 10,
+          top: 10,
+          width: 80,
+          height: 40,
+          children: {
+            type: "text-frame",
+            id: "p72-tf1",
+            content: "가나다",
+            paragraphStyle: {},
+            textStyle: {},
+          },
+        },
+      ];
+      const pageData: PageData = {
+        id: "p72-p1",
+        pageNumber: 1,
+        width: 120,
+        height: 120,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+        children,
+      };
+      const page = PageEngine.create(pageData, fontLoader, colorRegistry);
+      page.layout(children);
+      const engine = page.findEngineById("p72-tf1") as TextFrameEngine;
+      const prevTextStyle = engine.declaredTextStyle;
+      const prevInheritStyle = engine.inheritStyle;
+      const prevList = buildTextFrameDrawList(engine);
+      expect(prevList.chars.length).toBeGreaterThan(0);
+      expect(prevList.chars[0]?.runStyle.textFrame.textStyle).toBe(prevTextStyle);
+      expect(prevList.chars[0]?.runStyle.textFrame.inheritStyle).toBe(prevInheritStyle);
+
+      // (a) outlineColor / tint / overprint change
+      const outlineTextStyle = {
+        ...prevTextStyle,
+        outlineColor: "SpotB",
+        outlineColorTint: 50,
+        outlineColorOverprint: true,
+      };
+      engine.data = { ...engine.data, textStyle: outlineTextStyle };
+      engine.layoutText();
+      const listA = buildTextFrameDrawList(engine, prevList);
+      expect(listA.chars[0]?.runStyle.textFrame.textStyle).toBe(outlineTextStyle);
+      expect(listA.chars[0]?.runStyle.textFrame.textStyle.outlineColor).toBe("SpotB");
+      expect(listA.chars[0]?.runStyle.textFrame.textStyle.outlineColorTint).toBe(50);
+      expect(listA.chars[0]?.runStyle.textFrame.textStyle.outlineColorOverprint).toBe(true);
+
+      // (b) textStyle.outlineColor = "" with inheritStyle outline fallback change:
+      // raw-key ?? would hide empty-string textStyle.outlineColor and keep a stale
+      // snapshot when inheritStyle.outlineColor changes (VB-03).
+      const blankOutlineTextStyle = { ...outlineTextStyle, outlineColor: "" };
+      const inheritFallbackA = { ...prevInheritStyle, outlineColor: "SpotA" };
+      engine.data = {
+        ...engine.data,
+        textStyle: blankOutlineTextStyle,
+        inheritStyle: inheritFallbackA,
+      };
+      engine.layoutText();
+      const listB1 = buildTextFrameDrawList(engine, listA);
+      const tfRefB1 = listB1.chars[0]?.runStyle.textFrame;
+      expect(tfRefB1?.textStyle).toBe(blankOutlineTextStyle);
+      expect(tfRefB1?.inheritStyle?.outlineColor).toBe("SpotA");
+      expect(tfRefB1).not.toBe(listA.chars[0]?.runStyle.textFrame);
+
+      const inheritFallbackB = { ...prevInheritStyle, outlineColor: "SpotC" };
+      engine.data = {
+        ...engine.data,
+        textStyle: blankOutlineTextStyle,
+        inheritStyle: inheritFallbackB,
+      };
+      engine.layoutText();
+      const listB = buildTextFrameDrawList(engine, listB1);
+      const tfRefB = listB.chars[0]?.runStyle.textFrame;
+      expect(tfRefB?.textStyle).toBe(blankOutlineTextStyle);
+      expect(tfRefB?.inheritStyle?.outlineColor).toBe("SpotC");
+      expect(tfRefB?.inheritStyle).not.toBe(inheritFallbackA);
+      expect(tfRefB).not.toBe(tfRefB1);
+
+      // (c) fontFamily / fontSize / widthRatio change
+      const fontTextStyle = {
+        ...blankOutlineTextStyle,
+        fontFamily: "serif",
+        fontSize: 6,
+        widthRatio: 0.9,
+      };
+      engine.data = { ...engine.data, textStyle: fontTextStyle };
+      engine.layoutText();
+      const listC = buildTextFrameDrawList(engine, listB);
+      const tfRefC = listC.chars[0]?.runStyle.textFrame;
+      expect(tfRefC?.textStyle).toBe(fontTextStyle);
+      expect(tfRefC?.textStyle.fontFamily).toBe("serif");
+      expect(tfRefC?.textStyle.fontSize).toBe(6);
+      expect(tfRefC?.textStyle.widthRatio).toBe(0.9);
     });
   });
 
-  describe("P72-M-H: DOM host/child SSOT & serialization contracts (static structural assertions)", () => {
-    const pkgRoot = resolve(__dirname, "..", "..");
-    it("verifies frame/td/column/canvas/text-edit/image contracts are wired", () => {
-      const frameSrc = readFileSync(resolve(pkgRoot, "src/components/layout/frame.element.ts"), "utf8");
-      expect(frameSrc).toContain("_resolveLineOverprintInput");
-      expect(frameSrc).toContain("_resolveRoundedBorderOverprintInput");
-      expect(frameSrc).toContain("_resolveEllipseBgGeometryVisible");
-      expect(frameSrc).toContain("this._borderTopWidth = data.borderTopWidth ?? 0;");
-      expect(frameSrc).toContain("...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),");
+  describe("P72.1-M-H: DOM host/child SSOT runtime contracts (VB-01, VB-02, VB-05, P1C-02..04, P2C-03, P2C-05)", () => {
+    it("verifies TableCellEngine updateCellPaintData deletes undefined keys (VB-05)", () => {
+      const cell = new TableCellEngine();
+      cell.setCellMetrics(0, 0, 10, 10, "A1", ["A1"], { type: "td", children: [] });
+      cell.updateCellPaintData({ backgroundColor: "SpotA", backgroundOverprint: true });
+      const filled = cell.extractData;
+      expect(filled.backgroundColor).toBe("SpotA");
+      expect(filled.backgroundOverprint).toBe(true);
 
-      const tdSrc = readFileSync(resolve(pkgRoot, "src/components/layout/td.element.ts"), "utf8");
-      expect(tdSrc).toContain("_syncEngineCellData()");
-      expect(tdSrc).toContain("if (this._backgroundColor !== undefined) result.backgroundColor = this._backgroundColor;");
+      cell.updateCellPaintData({ backgroundColor: undefined, backgroundOverprint: undefined });
+      const cleared = cell.extractData;
+      expect(Object.prototype.hasOwnProperty.call(cleared, "backgroundColor")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(cleared, "backgroundOverprint")).toBe(false);
+    });
 
-      const colSrc = readFileSync(resolve(pkgRoot, "src/components/layout/column.element.ts"), "utf8");
-      expect(colSrc).toContain("rect.colorName ?? ''");
-      expect(colSrc).toContain("rect.colorTint ?? ''");
-      expect(colSrc).toContain("const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);");
+    it("verifies DOM element runtime contracts with lightweight hosts and mocks", async () => {
+      await runP72DomRuntimeContracts();
+    });
 
-      const canvasSrc = readFileSync(resolve(pkgRoot, "src/components/layout/canvas.element.ts"), "utf8");
-      expect(canvasSrc).toContain("ColorRegistry.getInstance().revision");
-      expect(canvasSrc).toContain("public invalidatePaintCache()");
-
-      const editSrc = readFileSync(resolve(pkgRoot, "src/edit/text-edit-controller.ts"), "utf8");
-      expect(editSrc).toContain("overprint: rect.colorOverprint ?? tfStyle?.colorOverprint,");
-
+    it("retains only the image.type.ts JSDoc structural assertion (P1C-07)", () => {
+      const pkgRoot = resolve(__dirname, "..", "..");
       const imgTypeSrc = readFileSync(resolve(pkgRoot, "src/types/layout/image.type.ts"), "utf8");
       expect(imgTypeSrc).toContain("omit-when-undefined");
       expect(imgTypeSrc).not.toContain("기본 false, omit-when-default");
     });
+  });
+
+  describe("P72.1-M-I: static gate runtime execution (VC-04, VB-06)", () => {
+    const pkgRoot = resolve(__dirname, "..", "..");
+    const scripts = [
+      "verify-spot-color-ssot.mjs",
+      "verify-spot-color-ssot.test.mjs",
+      "verify-engine-dom-free.mjs",
+      "verify-engine-dom-free.test.mjs",
+    ] as const;
+    for (const script of scripts) {
+      it(`executes scripts/${script} with exit code 0`, async () => {
+        const result = await runNodeScript(resolve(pkgRoot, "scripts", script));
+        expect(result.status).toBe(0);
+        const output = `${result.stdout}${result.stderr}`;
+        expect(output).not.toContain("FAIL");
+        if (script.endsWith(".test.mjs")) {
+          expect(result.stdout).toContain("PASS");
+        } else {
+          expect(result.stdout).toContain("0 violations");
+        }
+      }, 180_000);
+    }
   });
 });

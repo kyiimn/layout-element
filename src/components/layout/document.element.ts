@@ -1982,6 +1982,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
       this._styleName = data.styleName && data.styleName.trim().length > 0 ? data.styleName.trim() : undefined;
       const prevColors = this._colors;
+      const prevInkManager = this._inkManager;
+      const prevMixedInkGroups = this._mixedInkGroups;
       this._styles = data.styles && data.styles.length > 0 ? data.styles : undefined;
       this._colors = data.colors && Object.keys(data.colors).length > 0 ? data.colors : undefined;
       this._mixedInkGroups = data.mixedInkGroups && data.mixedInkGroups.length > 0 ? data.mixedInkGroups : undefined;
@@ -1991,6 +1993,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         void ColorRegistry.getInstance().init(data.colors).catch(() => {});
       } else if (prevColors !== undefined) {
         void ColorRegistry.getInstance().init({}).catch(() => {});
+      } else if (
+        data.inkManager !== undefined ||
+        prevInkManager !== undefined ||
+        data.mixedInkGroups !== undefined ||
+        prevMixedInkGroups !== undefined
+      ) {
+        ColorRegistry.getInstance().bumpStyleRevision();
       }
       this._threads = data.stories;
       this._tableStories = data.tableStories && data.tableStories.length > 0 ? data.tableStories : undefined;

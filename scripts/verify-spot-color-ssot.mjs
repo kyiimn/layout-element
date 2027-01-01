@@ -287,6 +287,30 @@ function scanFile(file, rel) {
         }
       }
 
+      // S-1: Reflect.apply(s.normalize, ...) / Reflect.apply(String.prototype.normalize, ...)
+      if (
+        rel !== PLATE_IDENTITY_REL &&
+        memberName === 'apply' &&
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+      ) {
+        const recv = unwrapExpression(callee.expression);
+        if (ts.isIdentifier(recv) && recv.text === 'Reflect' && node.arguments.length >= 1) {
+          const target = unwrapExpression(node.arguments[0]);
+          if (extractMemberName(target, constStrings) === 'normalize') {
+            const argsArray = node.arguments.length >= 3
+              ? unwrapExpression(node.arguments[2])
+              : undefined;
+            const modeArg = argsArray && ts.isArrayLiteralExpression(argsArray)
+              ? argsArray.elements[0]
+              : undefined;
+            const modeStr = modeArg !== undefined ? extractStaticString(modeArg, constStrings) : undefined;
+            if (modeStr === 'NFC' || modeArg === undefined || isUndefinedExpr(modeArg)) {
+              violations.push(`S-1 ${rel}:${line} — plate-identity.ts 외부 Reflect.apply(normalize, ...) 호출`);
+            }
+          }
+        }
+      }
+
       // S-2: setAttribute/removeAttribute/toggleAttribute("data-overprint") or NS / Node variants (case-insensitive)
       if (isS2Scope(rel)) {
         if (S2_SINGLE_ATTR_METHODS.has(resolvedName) && typeof arg0 === 'string' && arg0.toLowerCase() === 'data-overprint') {
@@ -359,4 +383,4 @@ if (violations.length > 0) {
   }
   process.exit(1);
 }
-console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (S-1..S-4)');
+console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (0 violations, S-1..S-4)');

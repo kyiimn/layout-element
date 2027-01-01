@@ -568,13 +568,14 @@ export class LayoutTextFrameElement extends HTMLElement {
     this._layoutStructure();
     this._model?.refreshStyleResources();
     this._applyStyle();
-    const canvases = this.shadowRoot?.querySelectorAll('x-layout-canvas');
-    if (canvases) {
-      for (const el of canvases) {
-        const candidate = el as unknown as { invalidatePaintCache?: () => void };
-        if (typeof candidate.invalidatePaintCache === 'function') {
-          candidate.invalidatePaintCache();
-        }
+    const canvases = [
+      ...this.querySelectorAll('x-layout-canvas'),
+      ...(this.shadowRoot ? this.shadowRoot.querySelectorAll('x-layout-canvas') : []),
+    ];
+    for (const el of canvases) {
+      const candidate = el as unknown as { invalidatePaintCache?: () => void };
+      if (typeof candidate.invalidatePaintCache === 'function') {
+        candidate.invalidatePaintCache();
       }
     }
     this._perfStructureChanged = true;

@@ -442,13 +442,22 @@ export class TableCellEngine {
    * 엔진 부착 후 개별 세터/재할당 시 `td.data`와 `printPostData`의 분기를 방지한다.
    */
   public updateCellPaintData(patch: Partial<TableCellData>): void {
-    const base: TableCellData = this._cellData ?? { type: 'td', children: [] };
-    this._cellData = {
-      ...base,
-      ...patch,
+    const next: TableCellData = {
+      ...(this._cellData ?? { type: 'td' as const, children: [] }),
       type: 'td',
-      children: base.children ?? [],
+      children: this._cellData?.children ?? [],
     };
+    for (const [key, value] of Object.entries(patch) as Array<
+      [keyof TableCellData, TableCellData[keyof TableCellData]]
+    >) {
+      if (key === 'type' || key === 'children') continue;
+      if (value === undefined) {
+        delete (next as Record<string, unknown>)[key];
+      } else {
+        (next as Record<string, unknown>)[key] = value;
+      }
+    }
+    this._cellData = next;
   }
 
   get extractData(): TableCellData {

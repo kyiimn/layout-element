@@ -53,9 +53,11 @@ import {
   safeReadProp,
   safeShallowClonePlainRecord,
 } from "./spot-color/safe-record";
+import { combineSubtractiveTintPercent } from "./spot-color/mixed-ink-rules";
 
 export {
   MAX_RECURSION_DEPTH,
+  combineSubtractiveTintPercent,
   isPlainObjectRecord,
   isPositiveFiniteNumber,
   normalizeOptionalSolidity,
@@ -110,26 +112,6 @@ export {
 
 /** 정규화된 스와치 엔트리 유니온. */
 export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
-
-/**
- * 감산 잉크 커버리지 합성 (`100 * (1 - (1 - a) * (1 - b))`, 단위: %).
- *
- * `clampTintPercent` 계약을 공유하므로 비유한값(`NaN`/`Infinity`)은 `0`으로 처리되고
- * `[0, 100]` 범위로 클램프된다.
- *
- * @param existingTint - 기존 농도 (0–100)
- * @param addedTint - 추가 농도 (0–100)
- * @returns 합성된 농도 (0–100)
- * @throws 없음
- */
-export const combineSubtractiveTintPercent = (
-  existingTint: number,
-  addedTint: number,
-): number => {
-  const a = clampTintPercent(existingTint) / 100;
-  const b = clampTintPercent(addedTint) / 100;
-  return 100 * (1 - (1 - a) * (1 - b));
-};
 
 /** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
 export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
@@ -324,9 +306,14 @@ function mergeDeviceNColorantEntry(
         canonicalKeys?.add(key);
       }
     } else if (prevTint === 0 && incomingTint > 0 && existingIsCanonical && !incomingIsCanonical) {
-      // R55-05: 기존 정본이 tint 0이고 후속 비정본이 양수 tint이면 묵은 solidity를 제거한다.
-      if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
-      else delete existing.solidity;
+      // 정본 판의 alternate/solidity 를 비정본 별칭이 덮어쓰지 않는다 (VA-05).
+      // 비정본에 solidity 가 없으면 묵은 정본 solidity 를 제거하고(R55-05),
+      // 비정본에 값이 있으면 정본에 비어 있을 때만 보충한다.
+      if (incoming.solidity === undefined) {
+        delete existing.solidity;
+      } else if (existing.solidity === undefined) {
+        existing.solidity = incoming.solidity;
+      }
     }
     return;
   }
@@ -2424,44 +2411,69 @@ export function resolveOptionalPrintCmyk(
 }
 
 /**
+ * 텍스트 계열 페인트 조회 이름을 단일 규칙으로 해석한다 (`VA-02`).
+ *
+ * - 빈/공백 문자열·`"default"`(공백 패딩 포함)는 `normalizeTextPrintColorName`으로 `[Black]` 치환 후 검사한다.
+ * - 금지 키(`__proto__`/`constructor`/`prototype`, 공백 패딩 포함)는 `undefined`를 반환해
+ *   PrintColorSpec/CMYK 두 해석기가 동일하게 차단한다.
+ *
+ * @param colorName - 원본 색상명
+ * @returns 정규화된 조회 이름, 금지 키이면 `undefined`
+ * @throws 없음
+ */
+const resolveTextPrintLookupName = (colorName: string | undefined): string | undefined => {
+  const normalized = normalizeTextPrintColorName(colorName);
+  if (isForbiddenSwatchKey(normalized) || isForbiddenSwatchKey(normalized.trim())) {
+    return undefined;
+  }
+  return normalized;
+};
+
+/**
  * 텍스트 계열 페인트의 PrintColorSpec을 단일 SSOT로 해석한다.
  * - `colorRegistry` 미준비 시 `undefined`를 반환하며 예외를 던지지 않는다.
  * - 빈 문자열·`"default"`(공백 패딩 포함)는 `[Black]`으로 안전 치환한다.
+ * - 금지 키는 `resolveTextPrintCmyk`와 동일하게 `undefined`를 반환한다.
  */
 export function resolveTextPrintColorSpec(
   colorRegistry: { ready?: boolean; getPrintColorSpec?: ColorResolver["getPrintColorSpec"] } | null | undefined,
   colorName: string | undefined,
   options: PrintColorSpecOptions = {},
 ): PrintColorSpec | undefined {
+  const lookupName = resolveTextPrintLookupName(colorName);
   if (
+    lookupName === undefined ||
     !colorRegistry ||
     colorRegistry.ready === false ||
-    typeof colorRegistry.getPrintColorSpec !== "function" ||
-    (typeof colorName === "string" && isPrototypePollutionKey(colorName.trim()))
+    typeof colorRegistry.getPrintColorSpec !== "function"
   ) {
     return undefined;
   }
-  return colorRegistry.getPrintColorSpec(normalizeTextPrintColorName(colorName), options);
+  return colorRegistry.getPrintColorSpec(lookupName, options);
 }
 
 /**
  * 텍스트 계열 페인트의 레거시 CMYK 값을 단일 SSOT로 해석한다.
- * - `resolveTextPrintColorSpec`과 동일하게 `normalizeTextPrintColorName`을 공유하여
+ * - `resolveTextPrintColorSpec`과 동일하게 `resolveTextPrintLookupName`을 공유하여
  *   빈/공백 문자열 및 `"default"`(공백 패딩 포함)를 `[Black]`으로 일관 조회한다.
+ * - 금지 키는 `resolveTextPrintColorSpec`과 동일하게 `undefined`를 반환한다 (`VA-02`).
  * - `colorRegistry`가 없거나 미준비 상태일 때만 `{ ...fallback }` 폴백을 반환한다.
  */
 export function resolveTextPrintCmyk(
   colorRegistry: { ready?: boolean; get?: ColorResolver["get"] } | null | undefined,
   colorName: string | undefined,
   fallback: CMYKColor = DEFAULT_COLOR_CMYK,
-): CMYKColor {
+): CMYKColor | undefined {
+  const lookupName = resolveTextPrintLookupName(colorName);
+  if (lookupName === undefined) {
+    return undefined;
+  }
   if (
     !colorRegistry ||
     colorRegistry.ready === false ||
-    typeof colorRegistry.get !== "function" ||
-    (typeof colorName === "string" && isPrototypePollutionKey(colorName.trim()))
+    typeof colorRegistry.get !== "function"
   ) {
     return { ...fallback };
   }
-  return colorRegistry.get(normalizeTextPrintColorName(colorName));
+  return colorRegistry.get(lookupName);
 }

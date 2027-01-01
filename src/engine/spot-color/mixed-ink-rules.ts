@@ -25,11 +25,28 @@ import { isPlainObjectRecord } from "./safe-record";
 
 type MixedInkGroupInk = MixedInkGroupDef["inks"][number];
 
-const combineSubtractiveTint = (existingTint: number, addedTint: number): number => {
+/**
+ * 감산 잉크 커버리지 합성 (`100 * (1 - (1 - a) * (1 - b))`, 단위: %).
+ *
+ * `clampTintPercent` 계약을 공유하므로 비유한값(`NaN`/`Infinity`)은 `0`으로 처리되고
+ * `[0, 100]` 범위로 클램프된다. 부동소수 정밀도를 보존한다 (`WU-P58-07` A-08).
+ *
+ * @param existingTint - 기존 농도 (0–100)
+ * @param addedTint - 추가 농도 (0–100)
+ * @returns 합성된 농도 (0–100)
+ * @throws 없음
+ * @example
+ * ```ts
+ * combineSubtractiveTintPercent(40, 30); // 58
+ * ```
+ */
+export const combineSubtractiveTintPercent = (
+  existingTint: number,
+  addedTint: number,
+): number => {
   const a = clampTintPercent(existingTint) / 100;
   const b = clampTintPercent(addedTint) / 100;
-  const raw = 100 * (1 - (1 - a) * (1 - b));
-  return Math.round(raw * 1000) / 1000;
+  return 100 * (1 - (1 - a) * (1 - b));
 };
 
 /**
@@ -50,7 +67,10 @@ export const mergeMixedInkComponentsByPlate = (
   const indexByKey = new Map<string, number>();
 
   for (const comp of components) {
-    if (!comp || typeof comp !== "object") continue;
+    if (!comp || typeof comp !== "object") {
+      merged.push(comp);
+      continue;
+    }
     const key =
       comp.type === "process"
         ? `process:${comp.name}`
@@ -60,7 +80,7 @@ export const mergeMixedInkComponentsByPlate = (
       const existing = merged[existingIdx]!;
       merged[existingIdx] = {
         ...existing,
-        tint: combineSubtractiveTint(existing.tint, comp.tint),
+        tint: combineSubtractiveTintPercent(existing.tint, comp.tint),
       };
       continue;
     }
@@ -95,11 +115,14 @@ export const normalizeMixedInkGroupIdentity = (
 
 export type DeduplicateMixedInkGroupInksOptions = {
   /**
-   * 별색에서 프로세스 판으로 치환된 잉크 이름集合(원본 `ink.name`).
-   * 치환된 항목은 기존 프로세스 잉크(`!replaced`)보다 항상 후순위로 취급해,
-   * 배열 순서와 무관하게 기존 프로세스 잉크의 램프(`initialPct`/`repeat`/`incrementPct`)를 보존한다.
+   * 별색에서 프로세스 판으로 치환된 항목의 원본 배열 인덱스 집합.
+   * 치환 결과가 기존 프로세스 잉크와 같은 이름(예: `"Black"`)이 되어도 인덱스로
+   * 100% 구분해, 배열 순서와 무관하게 기존 프로세스 잉크의 램프
+   * (`initialPct`/`repeat`/`incrementPct`)를 보존한다 (`R-4`).
    */
-  replacedSpotKeys?: ReadonlySet<string>;
+  replacedIndices?: ReadonlySet<number>;
+  /** 선택적 별색 물리 판 키 해석기 (미지정 시 `normalizeSpotPlateKey(ink.name)`). */
+  resolvePlateKey?: (ink: MixedInkGroupInk) => string;
 };
 
 /**
@@ -107,26 +130,39 @@ export type DeduplicateMixedInkGroupInksOptions = {
  *
  * - Pass 1: 치환되지 않은 기존 프로세스 잉크의 `name` 집합을 수집한다.
  * - Pass 2: 기존 프로세스 잉크를 항상 우선 보존하고, 치환된 프로세스 잉크는
- *   동명 기존 프로세스 잉크가 없을 때만 1회 채택한다. 별색 잉크는 `normalizeSpotPlateKey` 기준으로 중복 제거한다.
+ *   동명 기존 프로세스 잉크가 없을 때만 1회 채택한다. 별색 잉크는 물리 판 키
+ *   (`resolvePlateKey` 또는 `normalizeSpotPlateKey`) 기준으로 중복 제거한다.
+ *
+ * `replacedIndices`는 이름이 아닌 인덱스 기반 계약이다 — 치환 결과 이름(`"Black"`)이
+ * 기존 프로세스 잉크와 겹칠 때 이름 집합으로 판정하면 기존 램프를 덮어쓰는 회귀(`VA-01`)가
+ * 발생하므로 반드시 원본 배열 인덱스로 구분한다.
  *
  * @param inks - 정규화할 잉크 항목 목록
- * @param options - 치환된 별색 키 집합 등 옵션
+ * @param options - 치환 인덱스 집합·물리 판 키 해석기 옵션
  * @returns 중복이 제거된 새 잉크 배열
  * @throws 없음
+ * @example
+ * ```ts
+ * const deduped = deduplicateMixedInkGroupInks(
+ *   [convertedBlack, existingBlack, spotA],
+ *   { replacedIndices: new Set([0]) },
+ * );
+ * // existingBlack 의 램프가 보존된다.
+ * ```
  */
 export const deduplicateMixedInkGroupInks = (
   inks: ReadonlyArray<MixedInkGroupInk>,
   options?: DeduplicateMixedInkGroupInksOptions,
 ): MixedInkGroupInk[] => {
-  const replacedSpotKeys = options?.replacedSpotKeys;
-  const isReplaced = (ink: MixedInkGroupInk): boolean =>
-    ink.type === "process" && replacedSpotKeys !== undefined && replacedSpotKeys.has(ink.name);
+  const replacedIndices = options?.replacedIndices;
+  const resolvePlateKey = options?.resolvePlateKey;
 
   // Pass 1: 기존(비치환) 프로세스 잉크 이름 수집
   const existingProcessNames = new Set<string>();
-  for (const ink of inks) {
+  for (let i = 0; i < inks.length; i++) {
+    const ink = inks[i];
     if (!ink || typeof ink !== "object") continue;
-    if (ink.type === "process" && !isReplaced(ink)) {
+    if (ink.type === "process" && replacedIndices?.has(i) !== true) {
       existingProcessNames.add(ink.name);
     }
   }
@@ -137,10 +173,12 @@ export const deduplicateMixedInkGroupInks = (
   const seenSpotPlates = new Set<string>();
   const seenSpotNames = new Set<string>();
 
-  for (const ink of inks) {
+  for (let i = 0; i < inks.length; i++) {
+    const ink = inks[i];
     if (!ink || typeof ink !== "object") continue;
+    const isReplaced = replacedIndices?.has(i) === true;
     if (ink.type === "process") {
-      if (isReplaced(ink) && existingProcessNames.has(ink.name)) {
+      if (isReplaced && existingProcessNames.has(ink.name)) {
         continue;
       }
       if (seenProcess.has(ink.name)) {
@@ -150,7 +188,7 @@ export const deduplicateMixedInkGroupInks = (
       deduped.push(ink);
       continue;
     }
-    const plateKey = normalizeSpotPlateKey(ink.name);
+    const plateKey = resolvePlateKey ? resolvePlateKey(ink) : normalizeSpotPlateKey(ink.name);
     if (seenSpotNames.has(ink.name) || seenSpotPlates.has(plateKey)) {
       continue;
     }
