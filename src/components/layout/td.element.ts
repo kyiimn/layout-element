@@ -685,15 +685,41 @@ export class LayoutTableCellElement extends HTMLElement {
     this._syncHostOverprintAttribute();
   }
 
+  /**
+   * 대각선 렌더링·호스트 오버프린트 동기화가 공유하는 픽셀 기하 SSOT를 계산한다.
+   *
+   * @param ppm - pixels-per-mm
+   * @returns 유효한 대각선 픽셀 기하 또는 기하가 무효/오버플로우 시 `undefined`
+   * @throws 없음
+   */
+  private _resolveDiagonalGeometry(
+    ppm: number,
+  ): { widthPxBorder: number; lengthPx: number; angleRad: number } | undefined {
+    const widthPxBorder = computePositivePxFromMm(this._diagonalWidth, ppm);
+    if (widthPxBorder === undefined) return undefined;
+    const width = this._cellEngine?.width ?? this._width;
+    const height = this._cellEngine?.height ?? this._height;
+    const widthPx = width * ppm;
+    const heightPx = height * ppm;
+    if (!isPositiveFiniteNumber(widthPx) || !isPositiveFiniteNumber(heightPx)) return undefined;
+    const lengthPx = Math.sqrt(widthPx * widthPx + heightPx * heightPx);
+    if (!isPositiveFiniteNumber(lengthPx)) return undefined;
+    return { widthPxBorder, lengthPx, angleRad: Math.atan2(heightPx, widthPx) };
+  }
+
   private _syncHostOverprintAttribute(): void {
     const overprintOpts = resolveDomOverprintOptions(this);
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const diagCss = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent';
-    const hasDiagWidth = computePositivePxFromMm(this._diagonalWidth, this._getPpm()) !== undefined;
+    const ppm = this._getPpm();
+    const hasLayoutBox = this.isConnected || this._cellEngine !== undefined;
+    const hasDiagGeometry = hasLayoutBox
+      ? this._resolveDiagonalGeometry(ppm) !== undefined
+      : computePositivePxFromMm(this._diagonalWidth, ppm) !== undefined;
     const bgActive = isEffectiveOpacityVisible(this._backgroundOpacity) && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint, overprintOpts);
     const diagActive =
       Boolean(this._diagonals?.length) &&
-      hasDiagWidth &&
+      hasDiagGeometry &&
       isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss, this._diagonalTint, overprintOpts);
     if (bgActive || diagActive) {
       this.setAttribute('data-overprint', 'true');
@@ -711,20 +737,13 @@ export class LayoutTableCellElement extends HTMLElement {
     if (!this._diagonalColor || isSkippableShapePaintColorName(this._diagonalColor)) return;
 
     const ppm = this._getPpm();
-    const widthPxBorder = computePositivePxFromMm(this._diagonalWidth, ppm);
-    if (widthPxBorder === undefined) return;
-    const width = this._cellEngine?.width ?? this._width;
-    const height = this._cellEngine?.height ?? this._height;
-    const widthPx = width * ppm;
-    const heightPx = height * ppm;
-    if (!isPositiveFiniteNumber(widthPx) || !isPositiveFiniteNumber(heightPx)) return;
+    const geom = this._resolveDiagonalGeometry(ppm);
+    if (!geom) return;
 
     const cssColor = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint);
     if (!cssColor || cssColor === 'transparent') return;
 
-    const lengthPx = Math.sqrt(widthPx * widthPx + heightPx * heightPx);
-    if (!isPositiveFiniteNumber(lengthPx)) return;
-    const angleRad = Math.atan2(heightPx, widthPx);
+    const { widthPxBorder, lengthPx, angleRad } = geom;
     const overprintOpts = resolveDomOverprintOptions(this);
 
     for (const dir of this._diagonals) {

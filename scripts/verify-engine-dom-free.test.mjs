@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3: Blocked cases (201 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3.1: Blocked cases (203 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -242,6 +242,9 @@ const mustFail = [
   'const p = ["doc", "ument"]; export const d = globalThis[p.join("")];',
   "const box = { g: globalThis }; for (const g of Object.values(box)) { void g.document; }",
   'const arr = [globalThis]; let g: any; [g] = arr; export const u = (() => import.meta)().resolve("../utils/css-color"); export const d = g.document;',
+  // P71.3.1-M-I (WU-P71.3.1-03): +2 blocked ARRAY_HOF receiver-expression bypass cases
+  'declare function getArr(a: any): any[]; getArr(globalThis.document).forEach((x) => 1, globalThis);',
+  '(globalThis.document, [1]).reduce((acc, x) => 1, globalThis);',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -250,7 +253,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3: Allowed cases (55 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3.1: Allowed cases (56 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -316,6 +319,8 @@ const mustPass = [
   "type MyEl = { Element: string };",
   "export const o = { offsetWidth: 10 };",
   'let k = "doc" + "ument"; k = "safe"; export const d = globalThis[k];',
+  // P71.3.1-M-I (WU-P71.3.1-03): +1 allowed callback-parameter shadowing counter-case
+  "const x = { navigator: 1 }; const arr = [globalThis]; arr.forEach((x) => 1, x.navigator);",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

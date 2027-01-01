@@ -2237,6 +2237,9 @@ for (const file of files) {
                 }
               }
             }
+            // [구간 1] 외부 스코프: 수신자(callee.expression) 먼저 방문 — getArr(globalThis.document).forEach(...) 우회 차단
+            visit(callee.expression);
+            // [구간 2] 콜백 내부 스코프: 파라미터 기본값 및 콜백 본문 방문
             scopeStack.push({
               bindings: cbBindings,
               globalAliases: cbAliases,
@@ -2265,10 +2268,11 @@ for (const file of files) {
               if (param.initializer) visit(param.initializer);
             }
             visit(cb.body);
+            scopeStack.pop();
+            // [구간 3] 외부 스코프: thisArg / reduce initialValue 등 후속 인자 방문 — 콜백 파라미터 섀도잉 오탐 방지
             for (let i = 1; i < node.arguments.length; i++) {
               visit(node.arguments[i]);
             }
-            scopeStack.pop();
             if (pushedScope) scopeStack.pop();
             return;
           }

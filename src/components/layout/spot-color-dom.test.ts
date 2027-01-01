@@ -3491,3 +3491,84 @@ describe("Patch 71.3 — DOM Overprint, Opacity & Overflow Matrix (P71.3-M-C..E)
     }
   });
 });
+
+describe("Patch 71.3.1 — Host/Child Overprint 2-Phase Parity (P71.3.1-M-A..B)", () => {
+  beforeEach(() => {
+    ensureDomShims(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("P71.3.1-M-A: frame host data-overprint matches 4-div border overflow absence", async () => {
+    const docEl = await mountDocument();
+    try {
+      const frame = docEl.querySelector("#f-dom") as LayoutFrameElement;
+      frame.backgroundColor = undefined;
+      frame.backgroundOverprint = undefined;
+      frame.borderColor = "SpotA";
+      frame.borderOverprint = true;
+      frame.borderStyle = "solid";
+      frame.borderRadius = 0;
+      frame.borderTopWidth = 1e308;
+      frame.borderBottomWidth = 0;
+      frame.borderLeftWidth = 0;
+      frame.borderRightWidth = 0;
+      frame.layout();
+      expect(frame.shadowRoot?.querySelectorAll('div[border]').length).toBe(0);
+      expect(frame.shadowRoot?.innerHTML ?? "").not.toContain("Infinitypx");
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+
+      frame.borderTopWidth = 1;
+      frame.layout();
+      expect(frame.shadowRoot?.querySelector('div[border="top"]')).not.toBeNull();
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+    } finally {
+      docEl.remove();
+    }
+  });
+
+  it("P71.3.1-M-B: td host data-overprint matches diagonal geometry for zero-size connected cells and preserves standalone 1C-18 contract", async () => {
+    const standalone = document.createElement("x-layout-td") as LayoutTableCellElement;
+    standalone.diagonals = ["tl-br"];
+    standalone.diagonalWidth = 0.5;
+    standalone.diagonalColor = "SpotA";
+    standalone.diagonalOverprint = true;
+    expect(standalone.getAttribute("data-overprint")).toBe("true");
+
+    const docEl = await mountDocument();
+    try {
+      const td = docEl.querySelector("#td-dom") as LayoutTableCellElement;
+      td.backgroundOverprint = undefined;
+      td.diagonals = ["tl-br"];
+      td.diagonalColor = "SpotA";
+      td.diagonalOverprint = true;
+      td.diagonalWidth = 0.5;
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(1);
+      expect(td.getAttribute("data-overprint")).toBe("true");
+
+      const engine = td.engine as unknown as { _width: number; _height: number } | undefined;
+      if (!engine) throw new Error("engine missing");
+      engine._width = 0;
+      td.layout();
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+      expect(td.hasAttribute("data-overprint")).toBe(false);
+
+      engine._width = 20;
+      engine._height = 0;
+      td.layout();
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+      expect(td.hasAttribute("data-overprint")).toBe(false);
+
+      engine._width = 20;
+      engine._height = 10;
+      td.layout();
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(1);
+      expect(td.getAttribute("data-overprint")).toBe("true");
+    } finally {
+      docEl.remove();
+    }
+  });
+});

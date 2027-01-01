@@ -2183,14 +2183,15 @@ export class LayoutFrameElement extends HTMLElement {
 
   private _syncHostOverprintAttribute(): void {
     const overprintOpts = resolveDomOverprintOptions(this);
+    const ppm = this._getPpm();
     const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const backgroundNone = resolvedBgCss === 'transparent';
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
-      (isPositiveFiniteNumber(this._borderTopWidth) ||
-        isPositiveFiniteNumber(this._borderBottomWidth) ||
-        isPositiveFiniteNumber(this._borderLeftWidth) ||
-        isPositiveFiniteNumber(this._borderRightWidth));
+      (computePositivePxFromMm(this._borderTopWidth, ppm) !== undefined ||
+        computePositivePxFromMm(this._borderBottomWidth, ppm) !== undefined ||
+        computePositivePxFromMm(this._borderLeftWidth, ppm) !== undefined ||
+        computePositivePxFromMm(this._borderRightWidth, ppm) !== undefined);
     const resolvedLineForOp = this._shape === 'line'
       ? resolveLineStyle(this._lineStyle)
       : undefined;
