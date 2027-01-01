@@ -2227,13 +2227,12 @@ export class LayoutFrameElement extends HTMLElement {
       const bgGeometryVisible = this._resolveEllipseBgGeometryVisible(cx, cy);
       const strokeMm = this._engine
         ? this._engine.effectiveEllipseStrokeWidthMm
-        : Math.max(
+        : maxPositiveFiniteMm([
             this.borderTopWidth,
             this.borderRightWidth,
             this.borderBottomWidth,
             this.borderLeftWidth,
-            0,
-          );
+          ]);
       const tpx = computePositivePxFromMm(strokeMm, ppm);
       const borderGeometryVisible =
         this._hasVisibleBorderColor() &&

@@ -86,7 +86,12 @@ export const mergeMixedInkComponentsByPlate = (
 
   const indexByKey = new Map<string, number>();
   for (const idx of validIndices) {
-    const comp = safeReadProp(components, String(idx));
+    let comp: unknown;
+    try {
+      comp = (components as Readonly<Record<number, unknown>>)[idx];
+    } catch {
+      continue;
+    }
     if (comp === undefined) {
       merged.push(undefined as unknown as MixedInkComponent);
       continue;

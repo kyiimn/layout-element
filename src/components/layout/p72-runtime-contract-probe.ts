@@ -487,6 +487,90 @@ export const runP73DomRuntimeContracts = async (): Promise<void> => {
       ),
       0,
     );
+
+    const registry = ColorRegistry.getInstance();
+    const registryInternal = registry as unknown as {
+      _resolver: {
+        ready: boolean;
+        keys(): string[];
+        rawEntry(name: string): unknown;
+      };
+    };
+    const previousColorSet: CMYKColorSet = {};
+    if (registryInternal._resolver.ready) {
+      for (const key of registryInternal._resolver.keys()) {
+        const raw = registryInternal._resolver.rawEntry(key);
+        if (raw !== undefined) {
+          previousColorSet[key] = raw as CMYKColorSet[string];
+        }
+      }
+    }
+    await registry.init({
+      ...previousColorSet,
+      SpotEllipse: {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "SpotEllipse",
+      },
+    });
+    try {
+      const host = Object.create(LayoutFrameElement.prototype) as Record<string, unknown>;
+      let dataOverprint: string | null = null;
+      Object.defineProperty(host, "absWidth", { configurable: true, value: 40 });
+      Object.defineProperty(host, "absHeight", { configurable: true, value: 40 });
+      Object.assign(host, {
+        _engine: null,
+        _shape: "ellipse",
+        _backgroundColor: "",
+        _backgroundTint: undefined,
+        _backgroundOverprint: undefined,
+        _backgroundOpacity: undefined,
+        _borderColor: "SpotEllipse",
+        _borderTint: undefined,
+        _borderOverprint: true,
+        _borderTopWidth: Number.POSITIVE_INFINITY,
+        _borderRightWidth: 2,
+        _borderBottomWidth: 0,
+        _borderLeftWidth: 0,
+        _borderStyle: "solid",
+        _opacity: 1,
+        _getPpm: () => ppm,
+        _resolveEllipseBgGeometryVisible: () => false,
+        _hasVisibleBorderColor: () => true,
+        closest: () => null,
+        setAttribute: (name: string, value: string) => {
+          if (name === "data-overprint") dataOverprint = value;
+        },
+        removeAttribute: (name: string) => {
+          if (name === "data-overprint") dataOverprint = null;
+        },
+        getAttribute: (name: string) => (name === "data-overprint" ? dataOverprint : null),
+      });
+      const syncHostOverprint = (
+        LayoutFrameElement.prototype as unknown as {
+          _syncHostOverprintAttribute(this: unknown): void;
+        }
+      )._syncHostOverprintAttribute;
+
+      syncHostOverprint.call(host);
+      assert.equal(dataOverprint, "true");
+
+      host._borderTopWidth = Number.NaN;
+      host._borderRightWidth = 2;
+      syncHostOverprint.call(host);
+      assert.equal(dataOverprint, "true");
+
+      host._borderTopWidth = Number.POSITIVE_INFINITY;
+      host._borderRightWidth = Number.NaN;
+      host._borderBottomWidth = 0;
+      host._borderLeftWidth = 0;
+      syncHostOverprint.call(host);
+      assert.equal(dataOverprint, null);
+    } finally {
+      await registry.init(previousColorSet);
+    }
   } finally {
     if (prevHTMLElement === undefined) delete g.HTMLElement;
     else g.HTMLElement = prevHTMLElement;

@@ -202,6 +202,46 @@ describe("Patch 73 public contract matrix (P73-M-A ~ P73-M-K)", () => {
         expect(mix.components[0]?.tint).toBeCloseTo(65, 6);
       }
     });
+
+    it("skips throwing array index getters without pushing undefined while preserving explicit densified undefined slots", () => {
+      const throwingIndexArr: unknown[] = [{ name: "SpotA", type: "spot", tint: 40 }];
+      Object.defineProperty(throwingIndexArr, 1, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("index getter boom");
+        },
+      });
+      throwingIndexArr[2] = { name: "SpotA", type: "spot", tint: 30 };
+
+      const fromThrowingGetter = mergeMixedInkComponentsByPlate(throwingIndexArr as never);
+      expect(fromThrowingGetter).toHaveLength(1);
+      expect(fromThrowingGetter[0]).toMatchObject({ name: "SpotA", type: "spot" });
+      expect(fromThrowingGetter[0]?.tint).toBeCloseTo(58, 6);
+
+      const throwingIndexProxy = new Proxy(
+        [
+          { name: "SpotA", type: "spot", tint: 40 },
+          { name: "SpotB", type: "spot", tint: 20 },
+        ],
+        {
+          get(target, prop, receiver) {
+            if (prop === "1") throw new Error("proxy index boom");
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      const fromProxy = mergeMixedInkComponentsByPlate(throwingIndexProxy as never);
+      expect(fromProxy).toEqual([{ name: "SpotA", type: "spot", tint: 40 }]);
+
+      // Ratified P69.2-M-A contract: explicit densified undefined own slot is preserved
+      const explicitUndefined = [undefined, { name: "SpotA", type: "spot", tint: 50 }];
+      const preserved = mergeMixedInkComponentsByPlate(explicitUndefined as never);
+      expect(preserved).toHaveLength(2);
+      expect(0 in preserved).toBe(true);
+      expect(preserved[0]).toBeUndefined();
+      expect(preserved[1]).toEqual({ name: "SpotA", type: "spot", tint: 50 });
+    });
   });
 
   describe("P73-M-C: implicit-black paint skip, VALID_INK_TYPES, effective plate index", () => {
