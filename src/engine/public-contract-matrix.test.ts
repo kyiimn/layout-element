@@ -105,11 +105,15 @@ import { normalizeBookData } from "./book-normalize";
 import {
   INVALID_SPOT_NAME_CHAR_RE,
   compareSpotPlateKeys as compareSpotPlateKeysFromEngine,
+  evaluateSwatchOverprintAllowed,
+  formatBlackFallbackTintHex,
   isEffectiveOpacityVisible,
   isNfcCanonical,
   isSameInkPlate as isSameInkPlateFromEngine,
   normalizeReservedLookupName,
+  resolveCssColorWithBackend,
   resolveHostOverprintActive,
+  resolveImplicitBlackColorName,
   resolveSurfacePaint,
   safeDeepClonePlainValue,
   safeReadProp,
@@ -6914,6 +6918,113 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         ppm: 10,
       }, backend);
       expect(resolveHostOverprintActive([bgOff, borderOn])).toBe(true);
+    });
+  });
+
+  describe("Common Spot Color Engine — Dedup Contract Matrix (CED-M-A..B)", () => {
+    it("CED-M-A: evaluateSwatchOverprintAllowed matches css-color wrappers and formatBlackFallbackTintHex boundaries", async () => {
+      const zeroSpot: ColorSwatchEntry = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        spotName: "ZeroSpot",
+      };
+      const swatches: CMYKColorSet = {
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        ZeroSpot: zeroSpot,
+      };
+      const resolver = new ColorResolver();
+      resolver.init(swatches);
+      const backend: SurfacePaintColorBackend = {
+        getCssColor: (name, tint) => resolver.getCSSColor(name, tint),
+        getPrintColorSpec: (name, options) => resolver.getPrintColorSpec(name, options),
+      };
+      await ColorRegistry.getInstance().init(swatches);
+
+      const visibleWithEvaluate = (
+        name: string,
+        tint?: number,
+        options?: { inkManager?: { allSpotsToProcess?: boolean }; applyInkManagerOverrides?: boolean },
+      ): boolean =>
+        evaluateSwatchOverprintAllowed(
+          normalizeLookupColorName(name),
+          {
+            tint,
+            inkManager: options?.inkManager,
+            applyInkManagerOverrides: options?.applyInkManagerOverrides,
+          },
+          backend,
+        );
+
+      expect(isVisibleColorOverprint("SpotA", true, "#FF0000", 100)).toBe(true);
+      expect(visibleWithEvaluate("SpotA", 100)).toBe(true);
+      expect(isVisibleColorOverprint(SYSTEM_SWATCH_NONE, true, "#000000", 100)).toBe(false);
+      expect(visibleWithEvaluate(SYSTEM_SWATCH_NONE, 100)).toBe(false);
+      expect(isVisibleColorOverprint(SYSTEM_SWATCH_PAPER, true, "#FFFFFF", 100)).toBe(false);
+      expect(visibleWithEvaluate(SYSTEM_SWATCH_PAPER, 100)).toBe(false);
+      expect(isVisibleColorOverprint(SYSTEM_SWATCH_BLACK, true, "#000000", 0)).toBe(false);
+      expect(visibleWithEvaluate(SYSTEM_SWATCH_BLACK, 0)).toBe(false);
+
+      const zeroInkOpts = {
+        inkManager: { allSpotsToProcess: true },
+        applyInkManagerOverrides: true,
+      };
+      expect(isVisibleColorOverprint("ZeroSpot", true, "#000000", 100, zeroInkOpts)).toBe(false);
+      expect(visibleWithEvaluate("ZeroSpot", 100, zeroInkOpts)).toBe(false);
+      expect(isTextFillOverprintActive("SpotA", true, "#FF0000", 100)).toBe(true);
+      expect(evaluateSwatchOverprintAllowed("SpotA", { tint: 100 }, backend)).toBe(true);
+      expect(isTextFillOverprintActive(SYSTEM_SWATCH_NONE, true, "#000000", 100)).toBe(false);
+      expect(isTextFillOverprintActive("", true, undefined, 0)).toBe(false);
+      expect(evaluateSwatchOverprintAllowed("", { tint: 0 }, backend)).toBe(false);
+      expect(isTextFillOverprintActive("", true, undefined, 100)).toBe(true);
+      expect(evaluateSwatchOverprintAllowed("", { tint: 100 }, backend)).toBe(true);
+
+      expect(isVisibleColorOverprint("SpotA", true)).toBe(true);
+      expect(isTextFillOverprintActive("SpotA", true)).toBe(true);
+      expect(evaluateSwatchOverprintAllowed("SpotA")).toBe(true);
+      expect(evaluateSwatchOverprintAllowed(SYSTEM_SWATCH_BLACK, { tint: 0 })).toBe(false);
+      expect(evaluateSwatchOverprintAllowed(SYSTEM_SWATCH_BLACK, { tint: 100 })).toBe(true);
+
+      expect(formatBlackFallbackTintHex(0)).toBe("#FFFFFF");
+      expect(formatBlackFallbackTintHex(50)).toBe("#808080");
+      expect(formatBlackFallbackTintHex(100)).toBe("#000000");
+      expect(formatBlackFallbackTintHex(Number.NaN)).toBe("#FFFFFF");
+      expect(formatBlackFallbackTintHex(undefined)).toBe("#000000");
+    });
+
+    it("CED-M-B: resolveImplicitBlackColorName and resolveCssColorWithBackend share implicit-[Black] and uninitialized fallback rules", () => {
+      expect(resolveImplicitBlackColorName("")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName("   ")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName("default")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName(" DEFAULT ")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName(undefined)).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName(null)).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName(" SpotA ")).toBe(" SpotA ");
+      expect(resolveImplicitBlackColorName("SpotA")).toBe("SpotA");
+
+      expect(resolveCssColorWithBackend(SYSTEM_SWATCH_BLACK, undefined, { allowSystemFallback: true })).toBe("#000000");
+      expect(resolveCssColorWithBackend("", undefined, { allowSystemFallback: true })).toBe("#000000");
+      expect(resolveCssColorWithBackend(" DEFAULT ", undefined, { allowSystemFallback: true })).toBe("#000000");
+      expect(resolveCssColorWithBackend(SYSTEM_SWATCH_BLACK, undefined, { tint: 50, allowSystemFallback: true })).toBe("#808080");
+      expect(resolveCssColorWithBackend(SYSTEM_SWATCH_REGISTRATION, undefined, { allowSystemFallback: true })).toBe("#000000");
+      expect(resolveCssColorWithBackend(SYSTEM_SWATCH_PAPER, undefined, { allowSystemFallback: true })).toBe("#FFFFFF");
+      expect(resolveCssColorWithBackend(SYSTEM_SWATCH_NONE, undefined, { allowSystemFallback: true })).toBe("transparent");
+      expect(resolveCssColorWithBackend("SpotA", undefined, { allowSystemFallback: true, returnUnknownAsIs: true })).toBe("SpotA");
+      expect(resolveCssColorWithBackend("SpotA", undefined, { allowSystemFallback: true })).toBeUndefined();
+      expect(resolveCssColorWithBackend("SpotA", undefined, { allowSystemFallback: false })).toBeUndefined();
+
+      const throwingBackend: SurfacePaintColorBackend = {
+        getCssColor: () => {
+          throw new Error("not ready");
+        },
+        getPrintColorSpec: () => {
+          throw new Error("not ready");
+        },
+      };
+      expect(resolveCssColorWithBackend("[Paper]", throwingBackend, { allowSystemFallback: true })).toBe("#FFFFFF");
+      expect(resolveCssColorWithBackend("SpotA", throwingBackend, { allowSystemFallback: false })).toBeUndefined();
     });
   });
 });

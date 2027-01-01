@@ -1,11 +1,12 @@
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
-import { SYSTEM_SWATCH_BLACK, type InheritStyle, type TextStyle } from "@/types/style";
+import { type InheritStyle, type TextStyle } from "@/types/style";
 import {
   computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
+  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { FontLoader } from "@/resource";
 import { resolveCssColorName, resolveOptionalCssColor } from "@/utils/css-color";
@@ -105,7 +106,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       const trimmedRuleColor = rulePaint.name.trim();
       const skipRule = trimmedRuleColor !== "" && isSkippableShapePaintColorName(rulePaint.name);
       if (isPositiveFiniteNumber(gArea.rule.weightMm) && !skipRule) {
-        const ruleColorKey = trimmedRuleColor === "" ? SYSTEM_SWATCH_BLACK : rulePaint.name;
+        const ruleColorKey = resolveImplicitBlackColorName(rulePaint.name);
         const ruleCssColor = resolveCssColorName(rulePaint.name, rulePaint.tint);
         // WU-P58-09 (C-05): decoEl(line 145) 및 columnRule과 대칭 — transparent 해석 시 빈 DOM 노드 생략
         if (ruleCssColor !== "transparent") {
@@ -230,7 +231,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             fallbackInheritStyle,
           );
           if (!isSkippableTextOutlineColorName(outlinePaint.name)) {
-            const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+            const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
             const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
             if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {
               span.style.webkitTextStroke = `${outlineStrokeMm}mm ${outlineCssColor}`;

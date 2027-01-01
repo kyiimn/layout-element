@@ -27,12 +27,13 @@ import {
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
   normalizeReservedLookupName,
+  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
-import { normalizeLookupColorName, resolveCssColorName } from "@/utils";
+import { SYSTEM_SWATCH_NONE } from "@/types";
+import { resolveCssColorName } from "@/utils";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import {
@@ -73,9 +74,7 @@ const resolveCanvasColorSafe = (
   name: string,
   tint: number | undefined,
 ): string => {
-  const lookup = normalizeLookupColorName(name);
-  const effective = lookup !== "" ? lookup : SYSTEM_SWATCH_BLACK;
-  const resolvedName = effective === "default" ? SYSTEM_SWATCH_BLACK : effective;
+  const resolvedName = resolveImplicitBlackColorName(name);
   try {
     return colorRegistry.getCSSColor(resolvedName, tint);
   } catch {

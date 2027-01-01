@@ -22,9 +22,11 @@ import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
-import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  isSkippableShapePaintColorName,
+  resolveImplicitBlackColorName,
+} from "@/engine/color-resolver";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
-import { SYSTEM_SWATCH_BLACK } from "@/types";
 import type { TextFrameEngineData } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -497,7 +499,6 @@ export class LayoutTextFrameElement extends HTMLElement {
 
     const effText = this._model?.effectiveTextStyle;
     const rawEffColor = typeof effText?.color === 'string' ? effText.color : '';
-    const effColorTrimmed = rawEffColor.trim();
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
       const trimmedSegColor = seg.color.trim();
@@ -508,7 +509,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       if (trimmedSegColor !== '') {
         resolvedRuleColor = seg.color;
       } else {
-        resolvedRuleColor = effColorTrimmed !== '' ? rawEffColor : SYSTEM_SWATCH_BLACK;
+        resolvedRuleColor = resolveImplicitBlackColorName(rawEffColor);
         resolvedTint = seg.tint ?? effText?.colorTint;
         resolvedOverprint = seg.overprint ?? effText?.colorOverprint;
       }

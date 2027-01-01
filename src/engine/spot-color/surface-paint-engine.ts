@@ -26,6 +26,7 @@ import {
   isSkippableTextOutlineColorName,
   isZeroInkPrintColorSpec,
   normalizeLookupColorName,
+  resolveImplicitBlackColorName,
 } from "./plate-identity";
 import { clampTintPercent } from "../tint";
 
@@ -75,52 +76,69 @@ export interface SurfacePaintColorBackend {
   getPrintColorSpec(colorName: string, options?: PrintColorSpecOptions): PrintColorSpec;
 }
 
-const formatBlackFallbackTintHex = (tint?: number): string => {
+/** `resolveCssColorWithBackend` 옵션. */
+export interface CssColorResolveOptions {
+  tint?: number;
+  /** true면 미초기화 백엔드에서 [Black]/[Registration]/[Paper]/[None] 폴백 수행 */
+  allowSystemFallback?: boolean;
+  /** true면 미초기화 백엔드에서 알 수 없는 커스텀 스와치명을 그대로 반환 (`resolveCssColorName` 호환) */
+  returnUnknownAsIs?: boolean;
+}
+
+/** `evaluateSwatchOverprintAllowed` 옵션. */
+export interface SwatchOverprintEvalOptions {
+  tint?: number;
+  inkManager?: InkManagerConfig;
+  applyInkManagerOverrides?: boolean;
+}
+
+/**
+ * tint 퍼센트를 `[Black]` tint 폴백 `#RRGGBB` hex로 변환한다.
+ *
+ * @param tint - 로컬 Tint 농도 (0–100, 미지정 시 100)
+ * @returns `#RRGGBB` 대문자 hex 문자열
+ * @throws 없음
+ */
+export const formatBlackFallbackTintHex = (tint?: number): string => {
   const clamped = tint !== undefined ? clampTintPercent(tint) : 100;
   const channel = Math.round(255 * (1 - clamped / 100));
   const hex = channel.toString(16).padStart(2, "0").toUpperCase();
   return `#${hex}${hex}${hex}`;
 };
 
-const safeGetCssColor = (
-  backend: SurfacePaintColorBackend | undefined,
+/**
+ * 백엔드로 CSS 색상을 해석하고 미초기화 시 시스템 스와치 폴백을 수행한다.
+ *
+ * @param lookup - 정규화된 색상 조회명
+ * @param backend - 색 해석 백엔드 (미지정 시 미초기화 폴백만 적용)
+ * @param options - tint 및 미초기화 폴백 정책
+ * @returns CSS 색상 문자열, 해석 불가 시 `undefined`
+ * @throws 없음
+ */
+export const resolveCssColorWithBackend = (
   lookup: string,
-  tint: number | undefined,
-  allowBlackFallback: boolean,
+  backend: SurfacePaintColorBackend | undefined,
+  options?: CssColorResolveOptions,
 ): string | undefined => {
+  const effectiveLookup = resolveImplicitBlackColorName(lookup);
+  const tint = options?.tint;
   if (backend) {
     try {
-      return backend.getCssColor(lookup, tint);
+      return backend.getCssColor(effectiveLookup, tint);
     } catch {
-      // fall through to uninitialized-registry fallback
+      // fall through to uninitialized-backend fallback
     }
   }
-  if (!allowBlackFallback) return undefined;
-  if (lookup === SYSTEM_SWATCH_BLACK || lookup === SYSTEM_SWATCH_REGISTRATION) {
+  if (!options?.allowSystemFallback) return undefined;
+  if (
+    effectiveLookup === SYSTEM_SWATCH_BLACK ||
+    effectiveLookup === SYSTEM_SWATCH_REGISTRATION
+  ) {
     return formatBlackFallbackTintHex(tint);
   }
-  if (lookup === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
-  if (lookup === SYSTEM_SWATCH_NONE) return "transparent";
-  return undefined;
-};
-
-const buildPrintSpecOptions = (input: SurfacePaintInput): PrintColorSpecOptions | undefined => {
-  if (
-    input.tint === undefined &&
-    input.inkManager === undefined &&
-    input.applyInkManagerOverrides === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    ...(input.tint !== undefined ? { tint: input.tint } : {}),
-    ...(input.inkManager !== undefined ? { inkManager: input.inkManager } : {}),
-    ...(input.applyInkManagerOverrides !== undefined
-      ? { applyInkManagerOverrides: input.applyInkManagerOverrides }
-      : input.inkManager !== undefined
-        ? { applyInkManagerOverrides: true }
-        : {}),
-  };
+  if (effectiveLookup === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
+  if (effectiveLookup === SYSTEM_SWATCH_NONE) return "transparent";
+  return options?.returnUnknownAsIs ? effectiveLookup : undefined;
 };
 
 const resolveOverprintAllowed = (
@@ -144,6 +162,42 @@ const resolveOverprintAllowed = (
   } catch {
     return uninitializedFallback();
   }
+};
+
+/**
+ * 스와치가 오버프린트 가능한지 단일 SSOT 규칙으로 판정한다.
+ * `[None]`/`[Paper]`·미초기화 폴백·`0-ink` 프로세스/DeviceN 변환을 공용 처리한다.
+ *
+ * @param lookupName - 정규화된 색상 조회명
+ * @param options - tint/inkManager/override 옵션
+ * @param backend - 색 해석 백엔드 (미지정 시 미초기화 폴백 규칙 적용)
+ * @returns 오버프린트 허용이면 `true`
+ * @throws 없음
+ */
+export const evaluateSwatchOverprintAllowed = (
+  lookupName: string,
+  options?: SwatchOverprintEvalOptions,
+  backend?: SurfacePaintColorBackend,
+): boolean => {
+  if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
+    return false;
+  }
+  const effectiveLookup = resolveImplicitBlackColorName(lookupName);
+  const specOptions: PrintColorSpecOptions | undefined =
+    options?.tint !== undefined ||
+    options?.inkManager !== undefined ||
+    options?.applyInkManagerOverrides !== undefined
+      ? {
+          ...(options.tint !== undefined ? { tint: options.tint } : {}),
+          ...(options.inkManager !== undefined ? { inkManager: options.inkManager } : {}),
+          ...(options.applyInkManagerOverrides !== undefined
+            ? { applyInkManagerOverrides: options.applyInkManagerOverrides }
+            : options.inkManager !== undefined
+              ? { applyInkManagerOverrides: true }
+              : {}),
+        }
+      : undefined;
+  return resolveOverprintAllowed(backend, effectiveLookup, options?.tint, specOptions);
 };
 
 /**
@@ -213,10 +267,13 @@ export const resolveSurfacePaint = (
     if (lookup === "") {
       return invisible(strokeWidthPx);
     }
-    effectiveLookup = lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
+    effectiveLookup = resolveImplicitBlackColorName(lookup);
     cssColor =
       input.preResolvedCssColor ??
-      safeGetCssColor(backend, lookup, input.tint, false);
+      resolveCssColorWithBackend(effectiveLookup, backend, {
+        tint: input.tint,
+        allowSystemFallback: false,
+      });
     if (cssColor === "transparent") {
       return invisible(strokeWidthPx);
     }
@@ -225,10 +282,13 @@ export const resolveSurfacePaint = (
       return invisible(strokeWidthPx);
     }
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
-    effectiveLookup = lookup === "" || lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
+    effectiveLookup = resolveImplicitBlackColorName(lookup);
     cssColor =
       input.preResolvedCssColor ??
-      safeGetCssColor(backend, effectiveLookup, input.tint, false);
+      resolveCssColorWithBackend(effectiveLookup, backend, {
+        tint: input.tint,
+        allowSystemFallback: false,
+      });
     if (cssColor === "transparent") {
       return invisible(strokeWidthPx);
     }
@@ -237,10 +297,13 @@ export const resolveSurfacePaint = (
     if (lookup === SYSTEM_SWATCH_NONE) {
       return invisible(strokeWidthPx);
     }
-    effectiveLookup = lookup === "" || lookup === "default" ? SYSTEM_SWATCH_BLACK : lookup;
+    effectiveLookup = resolveImplicitBlackColorName(lookup);
     cssColor =
       input.preResolvedCssColor ??
-      safeGetCssColor(backend, effectiveLookup, input.tint, true);
+      resolveCssColorWithBackend(effectiveLookup, backend, {
+        tint: input.tint,
+        allowSystemFallback: true,
+      });
     if (cssColor === "transparent") {
       return invisible(strokeWidthPx);
     }
@@ -251,15 +314,16 @@ export const resolveSurfacePaint = (
     opacityVisible &&
     input.overprint === true &&
     cssColor !== undefined &&
-    cssColor !== "transparent" &&
-    lookup !== SYSTEM_SWATCH_NONE &&
-    lookup !== SYSTEM_SWATCH_PAPER
+    cssColor !== "transparent"
   ) {
-    overprintActive = resolveOverprintAllowed(
+    overprintActive = evaluateSwatchOverprintAllowed(
+      lookup,
+      {
+        tint: input.tint,
+        inkManager: input.inkManager,
+        applyInkManagerOverrides: input.applyInkManagerOverrides,
+      },
       backend,
-      effectiveLookup,
-      input.tint,
-      buildPrintSpecOptions(input),
     );
   }
 

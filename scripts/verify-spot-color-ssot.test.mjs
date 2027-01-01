@@ -31,7 +31,7 @@ function runProbe(relPath, code) {
   }
 }
 
-// 규칙 S-1/S-2/S-3 각각 2건 — 총 6 blocked
+// 규칙 S-1/S-2/S-3/S-4 각각 2건 — 총 8 blocked
 const mustFail = [
   // S-1
   ["engine/color-resolver-copy.ts", 'export const a = "e\\u0301".normalize("NFC");'],
@@ -42,6 +42,9 @@ const mustFail = [
   // S-3
   ["components/layout/probe2.ts", 'export const f = (a: unknown, b: unknown) => isVisibleColorOverprint(a as string, b as boolean);'],
   ["utils/note-band-dom.ts", 'export const g = (a: unknown, b: unknown) => isTextFillOverprintActive(a as string, b as boolean);'],
+  // S-4
+  ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
+  ["utils/color-probe.ts", 'export const g = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -51,7 +54,7 @@ for (const [relPath, code] of mustFail) {
   assert.match(res.stderr, /FAIL: 공통 별색 엔진 SSOT 우회/, `Expected violation stderr for: ${relPath}`);
 }
 
-// 규칙 S-1/S-2/S-3 각각 2건 — 총 6 allowed
+// 규칙 S-1/S-2/S-3/S-4 각각 2건 — 총 8 allowed
 const mustPass = [
   // S-1 allowed: plate-identity.ts 본체 + NFD 정규화
   ["engine/spot-color/plate-identity.ts", 'export const a = "e\\u0301".normalize("NFC");'],
@@ -62,6 +65,9 @@ const mustPass = [
   // S-3 allowed: css-color.ts 정의 + note-band-dom.ts 외부 유틸 소비
   ["utils/css-color.ts", "export const isVisibleColorOverprint = (_a: string, _b: boolean) => true;"],
   ["utils/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],
+  // S-4 allowed: surface-paint-engine.ts 본체(스코프 밖) + 유사 이름 함수
+  ["engine/spot-color/surface-paint-engine.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
+  ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpecValue(spec as never);'],
 ];
 
 for (const [relPath, code] of mustPass) {

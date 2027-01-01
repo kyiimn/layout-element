@@ -82,6 +82,7 @@ import {
   normalizeSpotPlateKey,
   normalizeTextPrintColorName,
   resolveEffectiveSpotName,
+  resolveImplicitBlackColorName,
 } from "./spot-color/plate-identity";
 
 export {
@@ -100,6 +101,7 @@ export {
   normalizeSpotPlateKey,
   normalizeTextPrintColorName,
   resolveEffectiveSpotName,
+  resolveImplicitBlackColorName,
 };
 
 /** 정규화된 스와치 엔트리 유니온. */

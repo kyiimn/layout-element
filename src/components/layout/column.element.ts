@@ -12,12 +12,13 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
-import { SYSTEM_SWATCH_BLACK, type InheritStyle } from "@/types";
+import { type InheritStyle } from "@/types";
 import {
   computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
+  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { firstNonEmptyColorName } from "@/engine/paragraph-text-utils";
 
@@ -783,7 +784,7 @@ export class LayoutColumnElement extends HTMLElement {
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fs = inlineStyle?.fontSize ?? this.model?.fontSize ?? 0;
     const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
-    const outlineKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+    const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
     const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
     const hasValidOutlineSize = outlineStrokeMm !== undefined;
     const outlineCss = hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)

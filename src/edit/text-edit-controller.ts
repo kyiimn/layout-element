@@ -1,12 +1,12 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import { resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
 import { resolveDomSurfacePaint, syncDomOverprintAttr } from "../utils/dom-paint-applier";
-import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
   computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
+  resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -3414,7 +3414,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
     const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
-    const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
+    const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
     const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
     const hasValidOutlineSize = outlineStrokeMm !== undefined;
     const outlineCss =

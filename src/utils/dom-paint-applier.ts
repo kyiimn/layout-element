@@ -8,27 +8,16 @@
  * @file src/utils/dom-paint-applier.ts
  */
 
-import { ColorRegistry } from "@/resource";
 import {
   resolveHostOverprintActive,
   resolveSurfacePaint,
   type ResolvedSurfacePaint,
-  type SurfacePaintColorBackend,
   type SurfacePaintInput,
 } from "@/engine/spot-color/surface-paint-engine";
-import { resolveDomOverprintOptions } from "@/utils/css-color";
+import { DOM_COLOR_BACKEND, resolveDomOverprintOptions } from "@/utils/css-color";
 
 export { resolveHostOverprintActive };
 export type { ResolvedSurfacePaint, SurfacePaintInput };
-
-const DOM_COLOR_BACKEND: SurfacePaintColorBackend = {
-  getCssColor(colorName, tint) {
-    return ColorRegistry.getInstance().getCSSColor(colorName, tint);
-  },
-  getPrintColorSpec(colorName, options) {
-    return ColorRegistry.getInstance().getPrintColorSpec(colorName, options);
-  },
-};
 
 /**
  * DOM 호스트/섀도 루트에서 `data-overprint` 판정 기준이 되는 Element를 해석한다.

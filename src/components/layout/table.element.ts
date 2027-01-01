@@ -5,9 +5,11 @@ import {
   TableRowSizingMode,
   BorderFace,
   InheritStyle,
-  SYSTEM_SWATCH_BLACK,
 } from "@/types";
-import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  isSkippableShapePaintColorName,
+  resolveImplicitBlackColorName,
+} from "@/engine/color-resolver";
 import {
   GridResolution,
   TableEngine,
@@ -624,7 +626,7 @@ export class LayoutTableElement extends HTMLElement {
       const widthPx = computePositivePxFromMm(seg.width, ppm);
       if (widthPx === undefined) continue;
       // 빈 문자열만 암묵 [Black] 기본값, 커스텀 스와치는 미트림 원본을 유지(WU-P58-04 exact-match)
-      const effectiveSegColor = trimmedSegColor !== "" ? rawSegColor : SYSTEM_SWATCH_BLACK;
+      const effectiveSegColor = resolveImplicitBlackColorName(rawSegColor);
       const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);
       if (!cssColor || cssColor === "transparent") continue;
       const segPaint = resolveDomSurfacePaint(this, {

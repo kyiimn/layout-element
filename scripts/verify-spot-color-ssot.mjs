@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-3).
+ * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-4).
  *
  * 비테스트 `src/**\/*.ts`를 TypeScript AST로 스캔하여:
  * - S-1: plate-identity.ts 외부의 `.normalize("NFC")` 호출 차단
  * - S-2: dom-paint-applier.ts 외부의 `data-overprint` set/removeAttribute 직접 호출 차단
  * - S-3: components/edit/noteband-dom의 저수준 오버프린트 판정 직접 호출 차단
+ * - S-4: components/edit/utils의 `isZeroInkPrintColorSpec()` 직접 호출 차단
  *
  * 실행:
  *   node scripts/verify-spot-color-ssot.mjs          # 기본: src/ 스캔
@@ -77,6 +78,10 @@ function isS3Scope(rel) {
   );
 }
 
+function isS4Scope(rel) {
+  return rel.startsWith('components/') || rel.startsWith('edit/') || rel.startsWith('utils/');
+}
+
 const ts = await loadTypeScriptParser();
 const violations = [];
 
@@ -126,6 +131,13 @@ function scanFile(file, rel) {
           violations.push(`S-3 ${rel}:${line} — 저수준 오버프린트 판정 ${calledName}() 직접 호출`);
         }
       }
+
+      if (isS4Scope(rel)) {
+        const calledName = calleeName(callee);
+        if (calledName === 'isZeroInkPrintColorSpec') {
+          violations.push(`S-4 ${rel}:${line} — 저수준 0-ink 판정 isZeroInkPrintColorSpec() 직접 호출`);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -146,4 +158,4 @@ if (violations.length > 0) {
   }
   process.exit(1);
 }
-console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (S-1..S-3)');
+console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (S-1..S-4)');

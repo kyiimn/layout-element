@@ -297,6 +297,21 @@ export const isSkippableTextOutlineColorName = (name: string | undefined | null)
 };
 
 /**
+ * 빈 문자열·공백·예약어 `"default"`(대소문자/공백 무시)를 암묵 `[Black]`으로 정규화하고,
+ * 그 외 커스텀 스와치는 exact-match 계약을 보존하기 위해 정규화된 조회명을 반환한다.
+ *
+ * @param raw - 원본 색상명 (미지정 가능)
+ * @returns 유효 색상 조회명 (최소 `SYSTEM_SWATCH_BLACK`)
+ * @throws 없음
+ */
+export const resolveImplicitBlackColorName = (raw: string | undefined | null): string => {
+  if (typeof raw !== "string") return SYSTEM_SWATCH_BLACK;
+  const lookup = normalizeLookupColorName(raw);
+  if (lookup === "" || lookup.trim().toLowerCase() === "default") return SYSTEM_SWATCH_BLACK;
+  return lookup;
+};
+
+/**
  * 텍스트·목록 마커·텍스트 장식선용 스와치 조회 이름을 단일 SSOT로 정규화한다.
  * - 빈/공백 문자열 또는 `"default"`(공백 패딩 포함)는 암묵 기본색 `[Black]`으로 치환한다.
  * - 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)은 `normalizeReservedLookupName`으로 트림하고,
