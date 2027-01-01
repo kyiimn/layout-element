@@ -192,7 +192,7 @@ export type ImageData = {
   /** 별색 착색 Tint 농도 (0–100, 기본 100, omit-when-default). */
   colorizeTint?: number;
 
-  /** 별색 착색 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 별색 착색 오버프린트 지정 (명시적 boolean 보존, omit-when-undefined). */
   colorizeOverprint?: boolean;
 
   /** DTP 배치 PDF/EPS/AI/PSD/TIFF에서 감지된 내장 별색 목록 (omit-when-empty). */

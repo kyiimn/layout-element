@@ -88,6 +88,8 @@ const violations = [];
 
 const S2_SINGLE_ATTR_METHODS = new Set(['setAttribute', 'removeAttribute', 'toggleAttribute']);
 const S2_NS_ATTR_METHODS = new Set(['setAttributeNS', 'removeAttributeNS']);
+const S2_NODE_ATTR_METHODS = new Set(['setAttributeNode', 'setAttributeNodeNS', 'setNamedItem']);
+const FN_INVOKE_METHODS = new Set(['call', 'apply', 'bind']);
 const S3_LOW_LEVEL_FUNCS = new Set(['isVisibleColorOverprint', 'isTextFillOverprintActive']);
 const S4_LOW_LEVEL_FUNCS = new Set(['isZeroInkPrintColorSpec']);
 
@@ -257,7 +259,7 @@ function scanFile(file, rel) {
       const arg0 = node.arguments.length >= 1 ? extractStaticString(node.arguments[0], constStrings) : undefined;
       const arg1 = node.arguments.length >= 2 ? extractStaticString(node.arguments[1], constStrings) : undefined;
 
-      // S-1: .normalize("NFC") or .normalize() (default NFC) or ['normalize'](...) outside plate-identity.ts
+      // S-1: .normalize("NFC") or .normalize() (default NFC) or ['normalize'](...) or .normalize.call/apply/bind(...)
       if (
         memberName === 'normalize' &&
         rel !== PLATE_IDENTITY_REL &&
@@ -265,14 +267,36 @@ function scanFile(file, rel) {
       ) {
         violations.push(`S-1 ${rel}:${line} — plate-identity.ts 외부 .normalize("NFC"/기본값) 호출`);
       }
+      if (
+        FN_INVOKE_METHODS.has(memberName) &&
+        rel !== PLATE_IDENTITY_REL &&
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+      ) {
+        const recv = unwrapExpression(callee.expression);
+        if (extractMemberName(recv, constStrings) === 'normalize') {
+          const isApply = memberName === 'apply';
+          const modeArg = isApply
+            ? (node.arguments.length >= 2 && ts.isArrayLiteralExpression(unwrapExpression(node.arguments[1]))
+              ? unwrapExpression(node.arguments[1]).elements[0]
+              : undefined)
+            : node.arguments[1];
+          const modeStr = modeArg !== undefined ? extractStaticString(modeArg, constStrings) : undefined;
+          if (modeStr === 'NFC' || modeArg === undefined || isUndefinedExpr(modeArg)) {
+            violations.push(`S-1 ${rel}:${line} — plate-identity.ts 외부 normalize.${memberName}("NFC"/기본값) 호출`);
+          }
+        }
+      }
 
-      // S-2: setAttribute/removeAttribute/toggleAttribute("data-overprint") or NS variants
+      // S-2: setAttribute/removeAttribute/toggleAttribute("data-overprint") or NS / Node variants (case-insensitive)
       if (isS2Scope(rel)) {
-        if (S2_SINGLE_ATTR_METHODS.has(resolvedName) && arg0 === 'data-overprint') {
+        if (S2_SINGLE_ATTR_METHODS.has(resolvedName) && typeof arg0 === 'string' && arg0.toLowerCase() === 'data-overprint') {
           violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}("data-overprint") 직접 호출`);
         }
-        if (S2_NS_ATTR_METHODS.has(resolvedName) && arg1 === 'data-overprint') {
+        if (S2_NS_ATTR_METHODS.has(resolvedName) && typeof arg1 === 'string' && arg1.toLowerCase() === 'data-overprint') {
           violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}(..., "data-overprint") 직접 호출`);
+        }
+        if (S2_NODE_ATTR_METHODS.has(resolvedName)) {
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}() 직접 호출`);
         }
       }
 

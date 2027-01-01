@@ -126,7 +126,7 @@ export class LayoutTableCellElement extends HTMLElement {
       children: this.items.map(e => e._rawData()),
     };
     if (this.id) result.id = this.id;
-    if (this._backgroundColor) result.backgroundColor = this._backgroundColor;
+    if (this._backgroundColor !== undefined) result.backgroundColor = this._backgroundColor;
     if (this._backgroundTint !== undefined && this._backgroundTint !== 100) result.backgroundTint = this._backgroundTint;
     if (typeof this._backgroundOverprint === 'boolean') result.backgroundOverprint = this._backgroundOverprint;
     if (this._backgroundOpacity !== undefined) result.backgroundOpacity = this._backgroundOpacity;
@@ -207,11 +207,33 @@ export class LayoutTableCellElement extends HTMLElement {
         (this as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = wasRebuilding;
       }
 
+      this._syncEngineCellData();
       this._syncHostOverprintAttribute();
       if (!wasRebuilding) {
         this.layout();
         void this.render();
       }
+  }
+
+  private _syncEngineCellData(): void {
+    if (!this._cellEngine) return;
+    this._cellEngine.updateCellPaintData({
+      colspan: this._colspan,
+      rowspan: this._rowspan,
+      backgroundColor: this._backgroundColor,
+      backgroundTint: this._backgroundTint,
+      backgroundOverprint: this._backgroundOverprint,
+      backgroundOpacity: this._backgroundOpacity,
+      diagonals: this._diagonals,
+      diagonalWidth: this._diagonalWidth,
+      diagonalColor: this._diagonalColor,
+      diagonalTint: this._diagonalTint,
+      diagonalOverprint: this._diagonalOverprint,
+      paddingTop: this._paddingTop,
+      paddingRight: this._paddingRight,
+      paddingBottom: this._paddingBottom,
+      paddingLeft: this._paddingLeft,
+    });
   }
 
   /**
@@ -249,6 +271,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get backgroundColor(): string | undefined { return this._backgroundColor; }
   set backgroundColor(value: string | undefined) {
     this._backgroundColor = value;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
@@ -258,6 +281,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._backgroundTint === next) return;
     this._backgroundTint = next;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
@@ -267,6 +291,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._backgroundOverprint === next) return;
     this._backgroundOverprint = next;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
@@ -274,6 +299,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get backgroundOpacity(): number | undefined { return this._backgroundOpacity; }
   set backgroundOpacity(value: number | undefined) {
     this._backgroundOpacity = value;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
@@ -281,6 +307,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonals(): Array<'tl-br' | 'tr-bl'> | undefined { return this._diagonals; }
   set diagonals(value: Array<'tl-br' | 'tr-bl'> | undefined) {
     this._diagonals = value;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) {
       this._renderDiagonals();
@@ -291,6 +318,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonalWidth(): number { return this._diagonalWidth; }
   set diagonalWidth(value: number) {
     this._diagonalWidth = value;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
@@ -300,6 +328,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = normalizeTint(value);
     if (this._diagonalTint === next) return;
     this._diagonalTint = next;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
@@ -309,6 +338,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const next = typeof value === 'boolean' ? value : undefined;
     if (this._diagonalOverprint === next) return;
     this._diagonalOverprint = next;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }
@@ -316,6 +346,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get diagonalColor(): string | undefined { return this._diagonalColor; }
   set diagonalColor(value: string | undefined) {
     this._diagonalColor = value;
+    this._syncEngineCellData();
     this._syncHostOverprintAttribute();
     if (this.isConnected) this._renderDiagonals();
   }

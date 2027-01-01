@@ -40,6 +40,11 @@ import {
   remapDocumentColorNamesInPlace,
   visitDocumentColorSlots,
 } from "./color-references";
+import {
+  isAllowedInkAliasTarget,
+  mergeMixedInkComponentsByPlate,
+  normalizeMixedInkGroupIdentity,
+} from "./spot-color/mixed-ink-rules";
 import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
 import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
@@ -647,11 +652,21 @@ const planColors = (
         const mapped = nfcRemapMap.get(rec.parentName);
         if (mapped !== undefined) rec.parentName = mapped;
       } else if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
+        const seenSpotPlates = new Set<string>();
+        let hasDuplicatePlate = false;
         for (const comp of rec.components) {
           if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
             const mapped = nfcRemapMap.get(comp.name);
             if (mapped !== undefined) comp.name = mapped;
+            const plateKey = normalizeSpotPlateKey(comp.name);
+            if (seenSpotPlates.has(plateKey)) hasDuplicatePlate = true;
+            else seenSpotPlates.add(plateKey);
           }
+        }
+        if (hasDuplicatePlate) {
+          rec.components = mergeMixedInkComponentsByPlate(
+            rec.components as import("../types").MixedInkComponent[],
+          );
         }
       }
     }
@@ -773,8 +788,9 @@ const planMixedInkGroups = (
   let mutated = false;
   const next: MixedInkGroupDef[] = [];
   for (const g of targetGroups) {
-    if (isPlainObjectRecord(g) && typeof g.id === "string") {
-      next.push(clone(g));
+    const identity = normalizeMixedInkGroupIdentity(g);
+    if (identity !== undefined) {
+      next.push(clone(g as MixedInkGroupDef));
     } else {
       mutated = true;
     }
@@ -782,10 +798,11 @@ const planMixedInkGroups = (
   const targetGroupIds = new Set(next.map((g) => g.id));
 
   for (const sourceGroup of sourceGroups) {
-    if (!isPlainObjectRecord(sourceGroup) || typeof sourceGroup.id !== "string") continue;
-    const key = `mixedInkGroup:${sourceGroup.id}`;
-    const idx = next.findIndex((g) => g.id === sourceGroup.id);
-    const incoming = clone(sourceGroup);
+    const identity = normalizeMixedInkGroupIdentity(sourceGroup);
+    if (identity === undefined) continue;
+    const key = `mixedInkGroup:${identity.id}`;
+    const idx = next.findIndex((g) => g.id === identity.id);
+    const incoming = clone(sourceGroup as MixedInkGroupDef);
     if (idx < 0) {
       next.push(incoming);
       recordEvent("added", key);
@@ -964,16 +981,13 @@ const planInkManager = (
             changed = true;
             continue;
           }
-          const aliasPlate = normalizeSpotPlateKey(aliasTo);
-          const isExplicitlyDefinedInColors = Boolean(definedPlateKeys?.has(aliasPlate));
-          const isAllowedAlias =
-            !deletedMixedPlateKeys?.has(aliasPlate)
-            && !demotedSpotPlateKeys?.has(aliasPlate)
-            && (
-              PDF_PROCESS_COLORANT_NAMES.has(aliasTo)
-              || !isExplicitlyDefinedInColors
-              || validPlateKeys.has(aliasPlate)
-            );
+          const isAllowedAlias = isAllowedInkAliasTarget(aliasTo, {
+            deletedMixedPlateKeys,
+            demotedSpotPlateKeys,
+            definedPlateKeys,
+            validPlateKeys,
+            isValidCustomSpot: () => false,
+          });
           if (!isAllowedAlias) {
             delete entry.aliasTo;
             changed = true;

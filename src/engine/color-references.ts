@@ -41,7 +41,10 @@ import {
 import { mapDense } from "./dense-array";
 import { collectPlacedSpotPlateKeys } from "./document-normalize";
 import {
-  combineSubtractiveTintPercent,
+  deduplicateMixedInkGroupInks,
+  mergeMixedInkComponentsByPlate,
+} from "./spot-color/mixed-ink-rules";
+import {
   isForbiddenSwatchKey,
   isLegacyCmykColor,
   isPlainObjectRecord,
@@ -707,24 +710,11 @@ const resolveMixedSpotPlateKey = (
 export const mergeMixedComponents = (
   components: MixedInkComponent[],
   colors?: CMYKColorSet,
-): MixedInkComponent[] => {
-  const byKey = new Map<string, MixedInkComponent>();
-  const order: string[] = [];
-  for (const comp of components) {
-    const key =
-      comp.type === "process"
-        ? `process:${comp.name}`
-        : `spot:${resolveMixedSpotPlateKey(colors, comp.name)}`;
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.tint = combineSubtractiveTintPercent(existing.tint, comp.tint);
-    } else {
-      byKey.set(key, { ...comp });
-      order.push(key);
-    }
-  }
-  return order.map((key) => byKey.get(key) as MixedInkComponent);
-};
+): MixedInkComponent[] =>
+  mergeMixedInkComponentsByPlate(
+    components,
+    (comp) => resolveMixedSpotPlateKey(colors, comp.name),
+  );
 
 /**
  * 프로세스 Base 스와치를 DeviceN 프로세스 채널 성분으로 분해한다.
@@ -875,35 +865,25 @@ const cleanupMixedInkGroupsAfterReplacement = (
       continue;
     }
     let groupChanged = false;
-    const deduped: typeof group.inks = [];
-    const seenProcess = new Set<string>();
-    const seenSpotKeys = new Set<string>();
-    const seenSpotPlates = new Set<string>();
+    const candidates: typeof group.inks = [];
+    const replacedSpotKeys = new Set<string>();
     for (const ink of group.inks) {
       if (!ink || typeof ink !== "object") {
         groupChanged = true;
         continue;
       }
       if (ink.type === "process") {
-        if (seenProcess.has(ink.name)) {
-          groupChanged = true;
-          continue;
-        }
-        seenProcess.add(ink.name);
-        deduped.push(ink);
+        candidates.push(ink);
         continue;
       }
       if (targetIsProcess && ink.name === targetName) {
         groupChanged = true;
-        if (PDF_PROCESS_COLORANT_NAMES.has(ink.name) && !seenProcess.has(ink.name)) {
-          seenProcess.add(ink.name);
-          deduped.push({ ...ink, type: "process" as const });
-        } else if (
-          normalizeReservedLookupName(ink.name) === SYSTEM_SWATCH_BLACK &&
-          !seenProcess.has("Black")
-        ) {
-          seenProcess.add("Black");
-          deduped.push({ ...ink, name: "Black", type: "process" as const });
+        if (PDF_PROCESS_COLORANT_NAMES.has(ink.name)) {
+          replacedSpotKeys.add(ink.name);
+          candidates.push({ ...ink, type: "process" as const });
+        } else if (normalizeReservedLookupName(ink.name) === SYSTEM_SWATCH_BLACK) {
+          replacedSpotKeys.add("Black");
+          candidates.push({ ...ink, name: "Black", type: "process" as const });
         }
         continue;
       }
@@ -911,20 +891,33 @@ const cleanupMixedInkGroupsAfterReplacement = (
         groupChanged = true;
         continue;
       }
-      const plateKey = resolveMixedSpotPlateKey(doc.colors, ink.name);
-      if (seenSpotKeys.has(ink.name) || seenSpotPlates.has(plateKey)) {
-        groupChanged = true;
-        continue;
+      candidates.push(ink);
+    }
+    const deduped = deduplicateMixedInkGroupInks(candidates, {
+      replacedSpotKeys,
+    });
+    if (deduped.length !== group.inks.length) {
+      groupChanged = true;
+    }
+    // Check if any spot plate key conflicts via doc.colors spotName aliasing
+    const finalDeduped: typeof group.inks = [];
+    const seenSpotPlates = new Set<string>();
+    for (const ink of deduped) {
+      if (ink.type === "spot") {
+        const plateKey = resolveMixedSpotPlateKey(doc.colors, ink.name);
+        if (seenSpotPlates.has(plateKey)) {
+          groupChanged = true;
+          continue;
+        }
+        seenSpotPlates.add(plateKey);
       }
-      seenSpotKeys.add(ink.name);
-      seenSpotPlates.add(plateKey);
-      deduped.push(ink);
+      finalDeduped.push(ink);
     }
     if (groupChanged) {
       changed = true;
-      const hasSpot = deduped.some((ink) => ink.type === "spot");
+      const hasSpot = finalDeduped.some((ink) => ink.type === "spot");
       if (!hasSpot) continue;
-      group.inks = deduped;
+      group.inks = finalDeduped;
     }
     nextGroups.push(group);
   }

@@ -243,6 +243,9 @@ const mustFail = [
   "const box = { g: globalThis }; for (const g of Object.values(box)) { void g.document; }",
   'const arr = [globalThis]; let g: any; [g] = arr; export const u = (() => import.meta)().resolve("../utils/css-color"); export const d = g.document;',
   // P71.3.1-M-I (WU-P71.3.1-03): +2 blocked ARRAY_HOF receiver-expression bypass cases
+  // P72-M-I (WU-P72-12): String.fromCharCode folding & class extends Function
+  "export const d = globalThis[String.fromCharCode(100, 111, 99, 117, 109, 101, 110, 116)];",
+  "export class Evil extends Function {}",
   'declare function getArr(a: any): any[]; getArr(globalThis.document).forEach((x) => 1, globalThis);',
   '(globalThis.document, [1]).reduce((acc, x) => 1, globalThis);',
   // P72 (P2C-06): +5 blocked DOM helper & utils barrel imports
@@ -327,6 +330,9 @@ const mustPass = [
   'let k = "doc" + "ument"; k = "safe"; export const d = globalThis[k];',
   // P71.3.1-M-I (WU-P71.3.1-03): +1 allowed callback-parameter shadowing counter-case
   "const x = { navigator: 1 }; const arr = [globalThis]; arr.forEach((x) => 1, x.navigator);",
+  // P72-M-I (WU-P72-12): +2 allowed counter-cases
+  "export const s = String.fromCharCode(65);",
+  "class Base {} export class Sub extends Base {}",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

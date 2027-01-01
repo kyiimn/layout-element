@@ -446,7 +446,21 @@ export function buildTextFrameDrawList(
         paragraphStyleRef.inheritStyle,
         'color',
       );
-      const defaultMainPaintKey = `${defaultMainPaint.name}\0${defaultMainPaint.tint ?? ''}\0${defaultMainPaint.overprint ?? ''}`;
+      const tf = paragraphStyleRef.textStyle;
+      const inh = paragraphStyleRef.inheritStyle;
+      const defaultMainPaintKey = [
+        defaultMainPaint.name,
+        defaultMainPaint.tint ?? '',
+        defaultMainPaint.overprint ?? '',
+        tf?.outline ?? inh?.outline ?? '',
+        tf?.outlineColor ?? inh?.outlineColor ?? '',
+        tf?.outlineColorTint ?? inh?.outlineColorTint ?? '',
+        tf?.outlineColorOverprint ?? inh?.outlineColorOverprint ?? '',
+        tf?.fontFamily ?? inh?.fontFamily ?? '',
+        tf?.fontWeight ?? inh?.fontWeight ?? '',
+        tf?.fontStyle ?? inh?.fontStyle ?? '',
+        tf?.letterSpacing ?? inh?.letterSpacing ?? '',
+      ].join('\0');
       const prevSpan = prevSpans.get(colIdx * 10000 + li);
       const prev = previous;
       if (

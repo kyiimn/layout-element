@@ -200,6 +200,52 @@ export function safeReadAliasTo(entry: unknown): unknown {
  * @returns 깊게 복제된 값, `onThrow === "abort"`에서 계약 위반 시 `undefined`
  * @throws 없음
  */
+export const MAX_SAFE_CLONE_ARRAY_LENGTH = 10_000;
+
+/**
+ * 희소 배열·대용량 배열을 `Object.keys` 기반으로 안전하게 복제하는 SSOT 헬퍼.
+ * - `new Array(1e8)` 같은 비정상 희소 배열에서 O(length) 정지/OOM을 방지한다.
+ * - `length <= MAX_SAFE_CLONE_ARRAY_LENGTH`인 정상 희소 배열은 길이와 인덱스를 보존한다.
+ *
+ * @param source - 복제할 원본 배열
+ * @param cloneElement - 각 존재하는 요소(원본 값, 인덱스)를 복제하는 콜백
+ * @param onAbort - 콜백이 중단을 요청할 때의 반환 값
+ * @param seen - 순환 참조 방지용 WeakMap
+ * @returns 복제된 배열 또는 중단 시 `undefined`
+ */
+export const safeCloneArray = (
+  source: readonly unknown[],
+  cloneElement: (elem: unknown, index: number, target: unknown[]) => { ok: boolean; value?: unknown },
+  seen?: WeakMap<object, unknown>,
+  onThrow: "abort" | "skip" = "skip",
+  preserveSparseIndices = false,
+): unknown[] | undefined => {
+  const keys = Object.keys(source);
+  const preserveLength = preserveSparseIndices && source.length <= MAX_SAFE_CLONE_ARRAY_LENGTH;
+  const out: unknown[] = preserveLength ? new Array<unknown>(source.length) : [];
+  if (seen) seen.set(source, out);
+  for (const key of keys) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
+    let elem: unknown;
+    try {
+      elem = source[idx];
+    } catch {
+      if (onThrow === "abort") return undefined;
+      continue;
+    }
+    const targetIdx = preserveLength ? idx : out.length;
+    const res = cloneElement(elem, targetIdx, out);
+    if (!res.ok) return undefined;
+    if (preserveLength) {
+      out[idx] = res.value;
+    } else {
+      out.push(res.value);
+    }
+  }
+  return out;
+};
+
 export const safeDeepClonePlainValue = (
   value: unknown,
   onThrow: "abort" | "skip" = "skip",
@@ -216,24 +262,18 @@ export const safeDeepClonePlainValue = (
     return seen.get(value);
   }
   if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    seen.set(value, out);
-    for (let i = 0; i < value.length; i += 1) {
-      if (!(i in value)) continue;
-      let elem: unknown;
-      try {
-        elem = value[i];
-      } catch {
-        if (onThrow === "abort") return undefined;
-        continue;
-      }
-      const cloned = safeDeepClonePlainValue(elem, onThrow, seen, depth + 1);
-      if (cloned === undefined && elem !== undefined && onThrow === "abort") {
-        return undefined;
-      }
-      out.push(cloned);
-    }
-    return out;
+    return safeCloneArray(
+      value,
+      (elem) => {
+        const cloned = safeDeepClonePlainValue(elem, onThrow, seen, depth + 1);
+        if (cloned === undefined && elem !== undefined && onThrow === "abort") {
+          return { ok: false };
+        }
+        return { ok: true, value: cloned };
+      },
+      seen,
+      onThrow,
+    );
   }
   if (!isPlainObjectRecord(value)) return undefined;
   const out: Record<string, unknown> = {};

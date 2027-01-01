@@ -329,6 +329,11 @@ export class LayoutCanvasElement extends HTMLElement {
     return this._drawMode;
   }
 
+  /** 외부에서 페인트 캐시를 즉시 무효화해 다음 `paint()`에서 재렌더링을 강제한다. */
+  public invalidatePaintCache(): void {
+    this._lastPaintKey = null;
+  }
+
   private _applyHostStyle(): void {
     const key = `${this.parentElement?.clientWidth ?? 0}|${this._pointerEvents}`;
     if (this._styleEl.dataset.key === key && this._styleEl.sheet && this._styleEl.sheet.cssRules.length > 0) {
@@ -444,7 +449,8 @@ export class LayoutCanvasElement extends HTMLElement {
     // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
     // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
     // 동일 결과가 보장된다.
-    const dprKey = `${backingW}x${backingH}@${dpr}:${visibleGuide ? 1 : 0}`;
+    const colorRev = ColorRegistry.getInstance().revision;
+    const dprKey = `${backingW}x${backingH}@${dpr}:${visibleGuide ? 1 : 0}:r${colorRev}`;
     const drawList = engine.drawList;
 
     // 뷰포트 교차 게이트 (⑦ 레버 3 — 제품 결정): 화면에 표시되지 않는 캔버스의

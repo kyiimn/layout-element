@@ -584,6 +584,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     if (options !== undefined && 'inkManager' in options) {
       this._inkManager = options.inkManager;
+      ColorRegistry.getInstance().bumpStyleRevision();
+    } else if (options !== undefined && 'mixedInkGroups' in options) {
+      ColorRegistry.getInstance().bumpStyleRevision();
     }
 
     if (this._engine) {
@@ -1985,9 +1988,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._inkManager = data.inkManager;
       this._lists = data.lists && data.lists.length > 0 ? data.lists : undefined;
       if (data.colors !== undefined) {
-        void ColorRegistry.getInstance().init(data.colors);
+        void ColorRegistry.getInstance().init(data.colors).catch(() => {});
       } else if (prevColors !== undefined) {
-        void ColorRegistry.getInstance().init({});
+        void ColorRegistry.getInstance().init({}).catch(() => {});
       }
       this._threads = data.stories;
       this._tableStories = data.tableStories && data.tableStories.length > 0 ? data.tableStories : undefined;

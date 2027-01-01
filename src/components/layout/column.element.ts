@@ -474,7 +474,7 @@ export class LayoutColumnElement extends HTMLElement {
 
     const usedKeys = new Set<string>();
     for (const rect of rects) {
-      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}|${rect.color}|${rect.colorOverprint === true ? 1 : 0}`;
+      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}|${rect.color}|${rect.colorName ?? ''}|${rect.colorTint ?? ''}|${rect.colorOverprint === true ? 1 : 0}`;
       usedKeys.add(key);
       let decoEl = partEl.querySelector<HTMLDivElement>(`& > div[data-deco-key="${CSS.escape(key)}"]`);
       if (!decoEl) {
@@ -783,7 +783,7 @@ export class LayoutColumnElement extends HTMLElement {
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
     const fs = inlineStyle?.fontSize ?? this.model?.fontSize ?? 0;
-    const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
+    const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = resolveImplicitBlackColorName(outlinePaint.name);
     const outlineStrokeMm = computePositiveOutlineStrokeMm(outlineEm, fs);
     const hasValidOutlineSize = outlineStrokeMm !== undefined;

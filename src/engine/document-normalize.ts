@@ -16,7 +16,6 @@
 
 import {
   MAX_DEVICEN_CHANNELS,
-  PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
   type CMYKColorSet,
   type DocumentData,
@@ -44,6 +43,10 @@ import {
   type TextStyle,
 } from "@/types";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
+import {
+  isAllowedInkAliasTarget,
+  normalizeMixedInkGroupIdentity,
+} from "./spot-color/mixed-ink-rules";
 import { normalizeOptionalSolidity } from "./spot-color/safe-record";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
@@ -1512,12 +1515,11 @@ const normalizeMixedInkGroups = (
   const result: MixedInkGroupDef[] = [];
   const seenIds = new Set<string>();
   for (const entry of raw) {
-    if (!isPlainObjectRecord(entry)) continue;
+    const identity = normalizeMixedInkGroupIdentity(entry);
+    if (identity === undefined) continue;
     const candidate = entry as Partial<MixedInkGroupDef>;
     if (
-      !isValidIdentifierString(candidate.id) ||
-      seenIds.has(candidate.id) ||
-      !isValidIdentifierString(candidate.name) ||
+      seenIds.has(identity.id) ||
       !Array.isArray(candidate.inks) ||
       candidate.inks.length > MAX_DEVICEN_CHANNELS
     ) {
@@ -1525,10 +1527,10 @@ const normalizeMixedInkGroups = (
     }
     const inks = sanitizeMixedInkGroupInks(candidate.inks, colors);
     if (inks === undefined) continue;
-    seenIds.add(candidate.id);
+    seenIds.add(identity.id);
     result.push({
-      id: candidate.id,
-      name: candidate.name,
+      id: identity.id,
+      name: identity.name,
       inks,
     });
   }
@@ -1694,14 +1696,12 @@ const normalizeInkManager = (
       const matchedColor = rawAliasPlateKey !== undefined ? colorEntriesByPlate.get(rawAliasPlateKey) : undefined;
       const aliasTo =
         rawAliasTo !== undefined
-        && rawAliasPlateKey !== undefined
-        && (!droppedPlateKeys?.has(rawAliasPlateKey) || matchedColor !== undefined)
-        && (
-          PDF_PROCESS_COLORANT_NAMES.has(rawAliasTo)
-          || colors === undefined
-          || matchedColor === undefined
-          || isValidCustomSpotAliasSwatch(matchedColor.key, matchedColor.entry)
-        )
+        && isAllowedInkAliasTarget(rawAliasTo, {
+          colors,
+          droppedPlateKeys,
+          matchedColor,
+          isValidCustomSpot: isValidCustomSpotAliasSwatch,
+        })
           ? rawAliasTo
           : undefined;
       const { aliasTo: _ignoredAlias, ...rest } = sanitized;

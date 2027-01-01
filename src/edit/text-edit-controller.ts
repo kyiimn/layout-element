@@ -2978,7 +2978,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deco.style.width = `${rect.width * ppm}px`;
       deco.style.height = `${rect.height * ppm}px`;
       if (rect.color === '') {
-        const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number } } } | null)
+        const tfStyle = (this._textFrame as unknown as { model?: { effectiveTextStyle?: { color?: string; colorTint?: number; colorOverprint?: boolean } } } | null)
           ?.model?.effectiveTextStyle;
         const rawParentColorName = typeof tfStyle?.color === 'string' ? tfStyle.color : '';
         const effectiveTint = rect.colorTint ?? tfStyle?.colorTint;
@@ -2988,7 +2988,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           kind: 'text-decoration',
           colorName: rawParentColorName,
           tint: effectiveTint,
-          overprint: rect.colorOverprint,
+          overprint: rect.colorOverprint ?? tfStyle?.colorOverprint,
           preResolvedCssColor: parentColorCss,
         });
         syncDomOverprintAttr(deco, parentPaintResult.overprintActive);

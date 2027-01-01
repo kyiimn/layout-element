@@ -9,5 +9,6 @@
 
 export * from "./safe-record";
 export * from "./plate-identity";
+export * from "./mixed-ink-rules";
 export * from "./swatch-ink-engine";
 export * from "./surface-paint-engine";

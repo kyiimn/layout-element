@@ -34,6 +34,9 @@ const RESERVED_SPOT_NAMES_LOWER: ReadonlySet<string> = new Set(
 const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
   [...PDF_PROCESS_COLORANT_NAMES].map((name) => name.toLowerCase()),
 );
+const SYSTEM_SWATCH_CANONICAL_BY_LOWER: ReadonlyMap<string, string> = new Map(
+  [...SYSTEM_SWATCH_NAMES].map((name) => [name.toLowerCase(), name]),
+);
 
 // Note (W2-L2): Remaining ISO 32000-1 Table 2 delimiters `( ) < > [ ] { } %` and
 // internal spaces are intentionally allowed here and escaped as `#XX` by
@@ -239,11 +242,13 @@ export const isValidInkManagerKey = (key: string): boolean => {
 export function normalizeReservedLookupName(name: string): ReservedSwatchName {
   if (typeof name !== "string") return name;
   const trimmed = name.trim();
-  if (trimmed.toLowerCase() === "default") {
+  const lower = trimmed.toLowerCase();
+  if (lower === "default") {
     return "default";
   }
-  if (trimmed !== name && SYSTEM_SWATCH_NAMES.has(trimmed)) {
-    return trimmed;
+  const canonicalSystem = SYSTEM_SWATCH_CANONICAL_BY_LOWER.get(lower);
+  if (canonicalSystem !== undefined) {
+    return canonicalSystem;
   }
   return name;
 }
@@ -307,6 +312,7 @@ export function isForbiddenSwatchKey(key: unknown): boolean {
  */
 export function isSkippableShapePaintColorName(colorName: unknown): boolean {
   if (typeof colorName !== "string") return true;
+  if (isForbiddenSwatchKey(colorName) || isForbiddenSwatchKey(colorName.trim())) return true;
   const normalized = normalizeReservedLookupName(colorName);
   return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || isDefaultSwatchAlias(normalized);
 }

@@ -8,6 +8,14 @@
  */
 
 export {
+  deduplicateMixedInkGroupInks,
+  isAllowedInkAliasTarget,
+  mergeMixedInkComponentsByPlate,
+  normalizeMixedInkGroupIdentity,
+  type DeduplicateMixedInkGroupInksOptions,
+  type InkAliasTargetContext,
+} from "./mixed-ink-rules";
+export {
   ColorResolver,
   breakPlateAliasCycles,
   cloneInkManagerConfig,

@@ -48,6 +48,12 @@ const mustFail = [
   ["components/layout/probe-dataset-del.ts", 'export const f = (el: HTMLElement) => { delete el.dataset["overprint"]; };'],
   ["components/layout/probe-bracket.ts", 'export const f = (el: Element) => el["setAttribute"]("data-" + "overprint", "true");'],
   ["edit/probe-destruct.ts", 'export const f = (el: Element) => { const { setAttribute } = el; setAttribute("data-overprint", "true"); };'],
+  // S-1: P72 normalize.call / normalize.apply
+  ["engine/norm-call.ts", 'export const c1 = (s: string) => s.normalize.call(s, "NFC");'],
+  ["engine/norm-apply.ts", 'export const c2 = (s: string) => String.prototype.normalize.apply(s, ["NFC"]);'],
+  // S-2: P72 case-insensitive DATA-OVERPRINT + setAttributeNode
+  ["components/layout/probe-upper.ts", 'export const u = (el: Element) => el.setAttribute("DATA-OVERPRINT", "true");'],
+  ["components/layout/probe-node.ts", 'export const n = (el: Element, attr: Attr) => el.setAttributeNode(attr);'],
   // S-3: direct & import alias
   ["components/layout/probe2.ts", 'export const f = (a: unknown, b: unknown) => isVisibleColorOverprint(a as string, b as boolean);'],
   ["utils/note-band-dom.ts", 'export const g = (a: unknown, b: unknown) => isTextFillOverprintActive(a as string, b as boolean);'],
@@ -70,8 +76,11 @@ const mustPass = [
   // S-1 allowed: plate-identity.ts 본체 + NFD 정규화
   ["engine/spot-color/plate-identity.ts", 'export const a = "e\\u0301".normalize("NFC");'],
   ["engine/plate-util.ts", 'export const b = (s: string) => s.normalize("NFD");'],
+  // S-1 allowed: P72 normalize.call NFD
+  ["engine/norm-call-nfd.ts", 'export const c1 = (s: string) => s.normalize.call(s, "NFD");'],
   // S-2 allowed: dom-paint-applier.ts 본체 + 다른 속성/dataset 키
   ["utils/dom-paint-applier.ts", 'export const f = (el: Element) => el.setAttribute("data-overprint", "true");'],
+  ["components/layout/probe-upper-ok.ts", 'export const g = (el: Element) => el.setAttribute("DATA-OVERPRINT-COUNT", "0");'],
   ["components/layout/probe.ts", 'export const g = (el: Element) => el.setAttribute("data-overprint-count", "0");'],
   ["components/layout/probe-ds-ok.ts", 'export const g = (el: HTMLElement) => { el.dataset.overprintCount = "0"; };'],
   // S-3 allowed: css-color.ts 정의 + note-band-dom.ts 외부 유틸 소비

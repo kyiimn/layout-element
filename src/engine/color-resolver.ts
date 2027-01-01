@@ -44,6 +44,7 @@ import {
   isPlainObjectRecord,
   isPositiveFiniteNumber,
   normalizeOptionalSolidity,
+  safeCloneArray,
   safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
@@ -58,6 +59,7 @@ export {
   isPlainObjectRecord,
   isPositiveFiniteNumber,
   normalizeOptionalSolidity,
+  safeCloneArray,
   safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
@@ -310,22 +312,26 @@ function mergeDeviceNColorantEntry(
     existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
     const existingIsCanonical = canonicalKeys?.has(key) === true;
     const shouldReplaceMetadata =
-      (prevTint === 0 && incomingTint > 0) ||
-      (!existingIsCanonical && incomingIsCanonical && incomingTint > 0);
+      (!existingIsCanonical && incomingIsCanonical) ||
+      (prevTint === 0 && incomingTint > 0 && existingIsCanonical === incomingIsCanonical);
     if (shouldReplaceMetadata) {
       existing.name = normalizedName;
       if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
       else delete existing.alternate;
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
       else delete existing.solidity;
-      if (incomingIsCanonical && incomingTint > 0) {
+      if (incomingIsCanonical) {
         canonicalKeys?.add(key);
       }
+    } else if (prevTint === 0 && incomingTint > 0 && existingIsCanonical && !incomingIsCanonical) {
+      // R55-05: 기존 정본이 tint 0이고 후속 비정본이 양수 tint이면 묵은 solidity를 제거한다.
+      if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
+      else delete existing.solidity;
     }
     return;
   }
   indexByKey.set(key, list.length);
-  if (incomingIsCanonical && clampTintPercent(incoming.tint) > 0) {
+  if (incomingIsCanonical) {
     canonicalKeys?.add(key);
   }
   list.push({ ...incoming, name: normalizedName });
@@ -478,7 +484,7 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
     );
   }
   if (kindVal === "base" || kindVal === "tint" || kindVal === "mixed-ink") {
-    return cloneSwatchSnapshot(entry) as NormalizedColorSwatch;
+    return cloneSwatchSnapshot(entry, new WeakMap(), 0, kindVal) as NormalizedColorSwatch;
   }
   throw new RangeError(
     "Swatch entry must be a valid legacy CMYK color or discriminated swatch with kind",
@@ -1025,18 +1031,21 @@ const cloneSwatchSnapshot = (
   value: unknown,
   seen: WeakMap<object, unknown> = new WeakMap(),
   depth = 0,
+  materializedKind?: unknown,
 ): unknown => {
   if (value === null || typeof value !== "object" || depth > MAX_RECURSION_DEPTH) return value;
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
-    const arr = new Array<unknown>(value.length);
-    seen.set(value, arr);
-    for (let i = 0; i < value.length; i += 1) {
-      if (i in value) {
-        arr[i] = cloneSwatchSnapshot(value[i], seen, depth + 1);
-      }
-    }
-    return arr;
+    return safeCloneArray(
+      value,
+      (elem) => ({
+        ok: true,
+        value: cloneSwatchSnapshot(elem, seen, depth + 1),
+      }),
+      seen,
+      "skip",
+      true,
+    );
   }
   if (isPlainObjectRecord(value)) {
     const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(value));
@@ -1056,7 +1065,14 @@ const cloneSwatchSnapshot = (
         continue;
       }
       if (!desc) continue;
-      if ("value" in desc) {
+      if (depth === 0 && pk === "kind" && materializedKind !== undefined && !("value" in desc)) {
+        Object.defineProperty(out, pk, {
+          enumerable: desc.enumerable ?? true,
+          configurable: true,
+          writable: true,
+          value: materializedKind,
+        });
+      } else if ("value" in desc) {
         Object.defineProperty(out, pk, {
           ...desc,
           value: cloneSwatchSnapshot(desc.value, seen, depth + 1),
@@ -1097,6 +1113,7 @@ export class ColorResolver {
   private _normalizedCache: Map<string, NormalizedColorSwatch> = new Map();
   private _defaultColor: CMYKColor = { ...DEFAULT_COLOR_CMYK };
   private _ready = false;
+  private _revision = 0;
 
   /**
    * 색상 셋으로 초기화한다.
@@ -1119,11 +1136,17 @@ export class ColorResolver {
     this._normalizedCache = new Map();
     this._defaultColor = { ...DEFAULT_COLOR_CMYK };
     this._ready = true;
+    this._revision += 1;
   }
 
   /** 초기화 여부. */
   get ready(): boolean {
     return this._ready;
+  }
+
+  /** `init()` 호출마다 단조 증가하는 색상 셋 리비전. */
+  get revision(): number {
+    return this._revision;
   }
 
   /**
@@ -1690,6 +1713,28 @@ export class ColorResolver {
       k: plate === "Black" ? 255 : 0,
     });
 
+    const resolveCanonicalSpotAlternate = (
+      canonicalSpotName: string,
+      sourceSpotName: string,
+      fallbackAlternate: SpotAlternateSpec | undefined,
+    ): SpotAlternateSpec | undefined => {
+      const targetPlate = normalizeSpotPlateKey(canonicalSpotName);
+      if (targetPlate === normalizeSpotPlateKey(sourceSpotName)) {
+        return fallbackAlternate;
+      }
+      const candidates = safeObjectKeys(this._colorSet).sort(compareSpotPlateKeys);
+      for (const key of candidates) {
+        if (isForbiddenSwatchKey(key)) continue;
+        const entry = this._resolveEntry(key);
+        if (!entry || entry.kind !== "base" || entry.colorType !== "spot") continue;
+        const effectiveName = resolveEffectiveSpotName(entry.spotName, key);
+        if (effectiveName !== undefined && normalizeSpotPlateKey(effectiveName) === targetPlate) {
+          return buildAlternateSpec(entry);
+        }
+      }
+      return fallbackAlternate;
+    };
+
     if (spec.kind === "spot") {
       const action = resolveSpotAction(spec.spotName);
       if (action.targetProcessPlate !== undefined) {
@@ -1709,7 +1754,12 @@ export class ColorResolver {
         );
       }
       if (action.convertToProcess) {
-        const convertedCmyk = alternateToCmykBytes(spec.alternate, spec.tint);
+        const resolvedAlt = resolveCanonicalSpotAlternate(
+          action.canonicalSpotName,
+          spec.spotName,
+          spec.alternate,
+        );
+        const convertedCmyk = alternateToCmykBytes(resolvedAlt, spec.tint);
         // WU-P59-01 (T1-02): 무잉크(CMYK 0,0,0,0 / tint 0 / alternate undefined) 프로세스 변환 시
         // vanishing white overprint를 차단하기 위해 _resolveProcessSpec SSOT에 위임한다.
         // convertedCmyk는 이미 spec.tint가 반영되었으므로 effectiveTint=100, suppressAutoOverprint=true로 호출한다.
@@ -1757,7 +1807,12 @@ export class ColorResolver {
       if (action.targetProcessPlate !== undefined) {
         pushColorant({ name: action.targetProcessPlate, type: "process", tint: col.tint });
       } else if (action.convertToProcess) {
-        pushAlternateAsProcess(col.alternate, col.tint);
+        const resolvedAlt = resolveCanonicalSpotAlternate(
+          action.canonicalSpotName,
+          col.name,
+          col.alternate,
+        );
+        pushAlternateAsProcess(resolvedAlt, col.tint);
       } else {
         const isCanonical =
           normalizeSpotPlateKey(col.name) === normalizeSpotPlateKey(action.canonicalSpotName);
@@ -2206,6 +2261,7 @@ export class ColorResolver {
         continue;
       }
       if (compType === "spot") {
+        // P52-T05 (C-01) ratified contract: dedup by swatch key; distinct keys sharing spotName subtractively merge.
         const keyPlate = normalizeSpotPlateKey(compName);
         if (seenSpotKeys.has(keyPlate)) return false;
         seenSpotKeys.add(keyPlate);
@@ -2380,7 +2436,8 @@ export function resolveTextPrintColorSpec(
   if (
     !colorRegistry ||
     colorRegistry.ready === false ||
-    typeof colorRegistry.getPrintColorSpec !== "function"
+    typeof colorRegistry.getPrintColorSpec !== "function" ||
+    (typeof colorName === "string" && isPrototypePollutionKey(colorName.trim()))
   ) {
     return undefined;
   }
@@ -2401,7 +2458,8 @@ export function resolveTextPrintCmyk(
   if (
     !colorRegistry ||
     colorRegistry.ready === false ||
-    typeof colorRegistry.get !== "function"
+    typeof colorRegistry.get !== "function" ||
+    (typeof colorName === "string" && isPrototypePollutionKey(colorName.trim()))
   ) {
     return { ...fallback };
   }

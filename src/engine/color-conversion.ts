@@ -247,6 +247,26 @@ export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } 
   const xyzD50 = labD50ToXyzD50({ l: labL, a: labA, b: labB });
   const xyzD65 = applyMatrix3(BRADFORD_D50_TO_D65, xyzD50);
   const linear = applyMatrix3(XYZ_D65_TO_LINEAR_SRGB, xyzD65);
+  const hasNonFinite =
+    !Number.isFinite(xyzD50[0]) ||
+    !Number.isFinite(xyzD50[1]) ||
+    !Number.isFinite(xyzD50[2]) ||
+    !Number.isFinite(xyzD65[0]) ||
+    !Number.isFinite(xyzD65[1]) ||
+    !Number.isFinite(xyzD65[2]) ||
+    !Number.isFinite(linear[0]) ||
+    !Number.isFinite(linear[1]) ||
+    !Number.isFinite(linear[2]);
+  if (hasNonFinite) {
+    if (labL > 100) return { r: 255, g: 255, b: 255, outOfGamut: true };
+    if (labL < 0) return { r: 0, g: 0, b: 0, outOfGamut: true };
+    const sat = labD50ToSrgb({
+      l: Math.max(0, Math.min(100, labL)),
+      a: Math.max(-128, Math.min(127, labA)),
+      b: Math.max(-128, Math.min(127, labB)),
+    });
+    return { r: sat.r, g: sat.g, b: sat.b, outOfGamut: true };
+  }
   const outOfGamut =
     linear[0] < -GAMUT_EPSILON ||
     linear[0] > 1 + GAMUT_EPSILON ||

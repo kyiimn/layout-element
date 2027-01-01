@@ -210,6 +210,33 @@ function extractStaticString(expr, scopeStack) {
   }
   if (ts.isCallExpression(unwrapped) && Array.isArray(scopeStack)) {
     const callee = unwrapExpression(unwrapped.expression);
+    if (
+      ts.isPropertyAccessExpression(callee) &&
+      (callee.name.text === 'fromCharCode' || callee.name.text === 'fromCodePoint') &&
+      ts.isIdentifier(unwrapExpression(callee.expression)) &&
+      unwrapExpression(callee.expression).text === 'String'
+    ) {
+      const codes = [];
+      let allNumeric = unwrapped.arguments.length > 0;
+      for (const arg of unwrapped.arguments) {
+        const a = unwrapExpression(arg);
+        if (ts.isNumericLiteral(a)) {
+          codes.push(Number(a.text));
+        } else {
+          allNumeric = false;
+          break;
+        }
+      }
+      if (allNumeric) {
+        try {
+          return callee.name.text === 'fromCharCode'
+            ? String.fromCharCode(...codes)
+            : String.fromCodePoint(...codes);
+        } catch {
+          return undefined;
+        }
+      }
+    }
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'join') {
       const arrayExpr = unwrapExpression(callee.expression);
       let parts;
@@ -2333,6 +2360,21 @@ for (const file of files) {
           const target = unwrapExpression(node.arguments[0]);
           if (ts.isIdentifier(target) && isPropertyDescriptorMapTaintingGlobal(node.arguments[1])) {
             recordGlobalAlias(target.text);
+          }
+        }
+      }
+    } else if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      if (node.heritageClauses) {
+        for (const clause of node.heritageClauses) {
+          if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+          for (const exprWithTypeArgs of clause.types) {
+            const base = unwrapExpression(exprWithTypeArgs.expression);
+            if (
+              (ts.isIdentifier(base) && base.text === 'Function') ||
+              isTaintedDynamicExecExpr(base)
+            ) {
+              report(exprWithTypeArgs, 'class extends Function');
+            }
           }
         }
       }

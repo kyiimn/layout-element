@@ -437,6 +437,20 @@ export class TableCellEngine {
     return this._frameEngine?.findEngineById(id);
   }
 
+  /**
+   * DOM 셀(`td.element.ts`)의 페인트·대각선·여백 속성을 엔진 `_cellData`에 동기화한다.
+   * 엔진 부착 후 개별 세터/재할당 시 `td.data`와 `printPostData`의 분기를 방지한다.
+   */
+  public updateCellPaintData(patch: Partial<TableCellData>): void {
+    const base: TableCellData = this._cellData ?? { type: 'td', children: [] };
+    this._cellData = {
+      ...base,
+      ...patch,
+      type: 'td',
+      children: base.children ?? [],
+    };
+  }
+
   get extractData(): TableCellData {
     if (this._dirty) throw createDirtyError('TableCellEngine');
     const children: FrameData[] = this._frameEngine ? [this._frameEngine.extractData] : [];

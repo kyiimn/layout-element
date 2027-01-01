@@ -252,6 +252,9 @@ export const resolveSurfacePaint = (
     return invisible(strokeWidthPx);
   }
 
+const isInvisibleCssColor = (css: string | undefined): boolean =>
+  css === undefined || css.trim() === "" || css === "transparent";
+
   let lookup = "";
   let effectiveLookup = "";
   let cssColor: string | undefined;
@@ -268,13 +271,15 @@ export const resolveSurfacePaint = (
       return invisible(strokeWidthPx);
     }
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    cssColor =
-      input.preResolvedCssColor ??
-      resolveCssColorWithBackend(effectiveLookup, backend, {
+    if (input.preResolvedCssColor !== undefined) {
+      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
+    } else {
+      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
         tint: input.tint,
         allowSystemFallback: false,
       });
-    if (cssColor === "transparent") {
+    }
+    if (isInvisibleCssColor(cssColor)) {
       return invisible(strokeWidthPx);
     }
   } else if (input.kind === "text-outline") {
@@ -283,13 +288,15 @@ export const resolveSurfacePaint = (
     }
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    cssColor =
-      input.preResolvedCssColor ??
-      resolveCssColorWithBackend(effectiveLookup, backend, {
+    if (input.preResolvedCssColor !== undefined) {
+      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
+    } else {
+      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
         tint: input.tint,
         allowSystemFallback: false,
       });
-    if (cssColor === "transparent") {
+    }
+    if (isInvisibleCssColor(cssColor)) {
       return invisible(strokeWidthPx);
     }
   } else {
@@ -298,13 +305,15 @@ export const resolveSurfacePaint = (
       return invisible(strokeWidthPx);
     }
     effectiveLookup = resolveImplicitBlackColorName(lookup);
-    cssColor =
-      input.preResolvedCssColor ??
-      resolveCssColorWithBackend(effectiveLookup, backend, {
+    if (input.preResolvedCssColor !== undefined) {
+      cssColor = isInvisibleCssColor(input.preResolvedCssColor) ? "transparent" : input.preResolvedCssColor;
+    } else {
+      cssColor = resolveCssColorWithBackend(effectiveLookup, backend, {
         tint: input.tint,
         allowSystemFallback: true,
       });
-    if (cssColor === "transparent") {
+    }
+    if (isInvisibleCssColor(cssColor)) {
       return invisible(strokeWidthPx);
     }
   }

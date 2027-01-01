@@ -41,8 +41,20 @@ export class ColorRegistry {
   private static _customLoader?: ColorLoaderFn;
 
   private _resolver = new ColorResolver();
+  private _styleRevision = 0;
 
   private constructor() {
+  }
+
+  /** 색상 셋 또는 스타일 리소스(`inkManager`/`mixedInkGroups`) 변경 시 단조 증가하는 리비전. */
+  public get revision(): number {
+    return this._resolver.revision + this._styleRevision;
+  }
+
+  /** `inkManager`나 `mixedInkGroups`만 변경된 경우에도 하위 렌더 캐시를 무효화한다. */
+  public bumpStyleRevision(): number {
+    this._styleRevision += 1;
+    return this.revision;
   }
 
   /**
