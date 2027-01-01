@@ -4,7 +4,7 @@ import { resolveDomSurfacePaint, syncDomOverprintAttr } from "../utils/dom-paint
 import {
   computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
-  isSkippableShapePaintColorName,
+  isSkippableImplicitBlackPaintColorName,
   isSkippableTextOutlineColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
@@ -3577,7 +3577,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         ? (effectiveDecoCss ?? 'currentColor')
         : (resolvedCss ?? '');
       const isHiddenDeco =
-        isSkippableShapePaintColorName(effectiveDecoColorName) || effectiveDecoCss === 'transparent';
+        isSkippableImplicitBlackPaintColorName(effectiveDecoColorName) || effectiveDecoCss === 'transparent';
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');

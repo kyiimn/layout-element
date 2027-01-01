@@ -40,3 +40,10 @@ export {
   isValidInkAliasTargetName,
   remapInkOverridesMap,
 } from "../ink-alias";
+export {
+  VALID_INK_TYPES,
+  indexColorsByEffectivePlate,
+  isSkippableImplicitBlackPaintColorName,
+  isValidInkType,
+  type IndexedPlateColorEntry,
+} from "./plate-identity";

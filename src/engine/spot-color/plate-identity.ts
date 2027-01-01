@@ -9,6 +9,7 @@
  */
 
 import {
+  FORBIDDEN_ALIAS_TARGETS,
   FORBIDDEN_SWATCH_KEYS,
   MAX_PDF_NAME_BYTES,
   PDF_PROCESS_COLORANT_NAMES,
@@ -16,8 +17,10 @@ import {
   SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
   SYSTEM_SWATCH_NONE,
+  type InkType,
   type PrintColorSpec,
 } from "@/types";
+import { isPlainObjectRecord, safeObjectEntries } from "./safe-record";
 
 /** 문서 스와치 맵 원본 키 (미트림·원본 대소문자 보존). */
 export type ExactSwatchKey = string;
@@ -37,6 +40,24 @@ const PROCESS_COLORANT_NAMES_LOWER: ReadonlySet<string> = new Set(
 const SYSTEM_SWATCH_CANONICAL_BY_LOWER: ReadonlyMap<string, string> = new Map(
   [...SYSTEM_SWATCH_NAMES].map((name) => [name.toLowerCase(), name]),
 );
+
+/** PDF ink type(`/MixingHints` `/InkType`) 허용 값 단일 SSOT. */
+export const VALID_INK_TYPES: ReadonlySet<InkType> = new Set<InkType>([
+  "normal",
+  "opaque",
+  "opaque-ignore",
+  "transparent",
+]);
+
+/**
+ * 값이 허용된 PDF ink type인지 판별한다.
+ *
+ * @param value - 검사할 값
+ * @returns 유효한 `InkType`이면 `true`
+ * @throws 없음
+ */
+export const isValidInkType = (value: unknown): value is InkType =>
+  typeof value === "string" && VALID_INK_TYPES.has(value as InkType);
 
 // Note (W2-L2): Remaining ISO 32000-1 Table 2 delimiters `( ) < > [ ] { } %` and
 // internal spaces are intentionally allowed here and escaped as `#XX` by
@@ -231,6 +252,26 @@ export const isValidInkManagerKey = (key: string): boolean => {
 };
 
 /**
+ * `inkManager.inks[k].aliasTo` 대상 이름이 허용되는지 판정하는 단일 SSOT.
+ * 정확한 PDF 프로세스 원판명 또는 유효한 PDF 별색 원판명만 허용한다.
+ *
+ * @param name - 검증할 별칭 대상 이름
+ * @returns 유효한 별칭 대상이면 `true`
+ * @throws 없음
+ * @example
+ * ```ts
+ * isValidInkAliasTargetName("Cyan"); // true
+ * isValidInkAliasTargetName("[None]"); // false
+ * ```
+ */
+export const isValidInkAliasTargetName = (name: string): boolean => {
+  if (isForbiddenSwatchKey(name)) return false;
+  if (!isValidIdentifierString(name)) return false;
+  if (FORBIDDEN_ALIAS_TARGETS.has(name)) return false;
+  return PDF_PROCESS_COLORANT_NAMES.has(name) || normalizeSpotColorantName(name) !== null;
+};
+
+/**
  * 시스템 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)과 예약 리터럴 `"default"`에 한해
  * 앞뒤 공백을 제거해 정규 이름으로 통일한다(`WU-P58-04` exact-match 계약 보존).
  * 커스텀 스와치 키(예: `" SpotA "`)는 원본 문자열을 그대로 반환한다.
@@ -331,6 +372,30 @@ export const isSkippableTextOutlineColorName = (name: string | undefined | null)
 };
 
 /**
+ * 암시적 `[Black]` 폴백을 갖는 텍스트 계열 페인트(본문·외곽선·밑줄·취소선·각주/단구분선)에서
+ * 명시적 스킵 대상(`[None]`, 금지 키 등)인지 판정한다.
+ * 빈 문자열·공백·`"default"`·null/undefined는 암시적 `[Black]`(가시)이므로 `false`를 반환한다.
+ *
+ * @param name - 텍스트 계열 페인트 색상명
+ * @returns 명시적 스킵 대상이면 `true`, 암시적 `[Black]` 폴백 대상이면 `false`
+ * @throws 없음
+ * @example
+ * ```ts
+ * isSkippableImplicitBlackPaintColorName(""); // false
+ * isSkippableImplicitBlackPaintColorName("default"); // false
+ * isSkippableImplicitBlackPaintColorName("[None]"); // true
+ * ```
+ */
+export const isSkippableImplicitBlackPaintColorName = (
+  name: string | undefined | null,
+): boolean => {
+  if (typeof name !== "string") return false;
+  const trimmed = name.trim();
+  if (trimmed === "" || isDefaultSwatchAlias(trimmed)) return false;
+  return isSkippableShapePaintColorName(name);
+};
+
+/**
  * 빈 문자열·공백·예약어 `"default"`(대소문자/공백 무시)를 암묵 `[Black]`으로 정규화하고,
  * 그 외 커스텀 스와치는 exact-match 계약을 보존하기 위해 정규화된 조회명을 반환한다.
  *
@@ -379,6 +444,90 @@ export const compareSpotPlateKeys = (a: string, b: string): number => {
   if (aNfc !== bNfc) return aNfc - bNfc;
   return a < b ? -1 : a > b ? 1 : 0;
 };
+
+/**
+ * `[key, entry]` 목록을 NFC 우선 + UTF-16 코드포인트 오름차순으로 정렬한다.
+ *
+ * @param entries - 정렬할 `[key, entry]` 튜플 목록
+ * @returns 정렬된 `{ name, entry }` 목록
+ * @throws 없음
+ */
+export const orderEntriesNfcFirst = <T>(
+  entries: readonly [string, T][],
+): Array<{ name: string; entry: T }> =>
+  entries
+    .map(([name, entry]) => ({ name, entry }))
+    .sort((a, b) => compareSpotPlateKeys(a.name, b.name));
+
+/** `indexColorsByEffectivePlate`가 반환하는 색판 인덱스 엔트리. */
+export interface IndexedPlateColorEntry<TEntry = unknown> {
+  readonly key: string;
+  readonly entry: TEntry;
+  readonly effectivePlateName: string;
+  readonly isCustomSpot: boolean;
+}
+
+/**
+ * `doc.colors`를 정규화된 판 키(`normalizeSpotPlateKey`)로 인덱싱한다.
+ * - NFC 키 우선 정렬(`orderEntriesNfcFirst`)을 적용한다.
+ * - 커스텀 별색(`isCustomSpot`)은 스와치 키와 유효 별색명(`effectiveSpotName`) 판 키 모두에 등록하되,
+ *   동일 판 키에서 커스텀 별색이 비별색(프로세스 등)보다 우선한다.
+ *
+ * @param colors - 문서 색상 셋(`doc.colors`)
+ * @param inspectEntry - 각 스와치의 커스텀 별색 여부와 유효 별색명을 판정하는 콜백
+ * @returns 정규화 판 키 → 색판 인덱스 엔트리 맵
+ * @throws 없음
+ * @example
+ * ```ts
+ * const index = indexColorsByEffectivePlate(colors, (key, entry) => ({
+ *   isCustomSpot: entry.kind === "base" && entry.colorType === "spot",
+ *   effectiveSpotName: entry.spotName ?? key,
+ * }));
+ * ```
+ */
+export function indexColorsByEffectivePlate<TEntry>(
+  colors: Readonly<Record<string, TEntry>> | undefined,
+  inspectEntry: (key: string, entry: TEntry) => { isCustomSpot: boolean; effectiveSpotName?: string },
+): Map<string, IndexedPlateColorEntry<TEntry>> {
+  const index = new Map<string, IndexedPlateColorEntry<TEntry>>();
+  if (!isPlainObjectRecord(colors)) return index;
+  const entries = safeObjectEntries(colors) as Array<[string, TEntry]>;
+  for (const { name: key, entry } of orderEntriesNfcFirst(entries)) {
+    let info: { isCustomSpot: boolean; effectiveSpotName?: string };
+    try {
+      info = inspectEntry(key, entry);
+    } catch {
+      continue;
+    }
+    if (!info || typeof info !== "object") continue;
+    if (info.isCustomSpot) {
+      const effectivePlateName = info.effectiveSpotName ?? key;
+      const spotPlateKey = normalizeSpotPlateKey(effectivePlateName);
+      const existingSpot = index.get(spotPlateKey);
+      if (existingSpot === undefined || !existingSpot.isCustomSpot) {
+        index.set(spotPlateKey, { key, entry, effectivePlateName, isCustomSpot: true });
+      }
+      const keyPlateKey = normalizeSpotPlateKey(key);
+      if (keyPlateKey !== spotPlateKey) {
+        const existingKey = index.get(keyPlateKey);
+        if (existingKey === undefined || !existingKey.isCustomSpot) {
+          index.set(keyPlateKey, { key, entry, effectivePlateName, isCustomSpot: true });
+        }
+      }
+    } else {
+      const keyPlateKey = normalizeSpotPlateKey(key);
+      if (!index.has(keyPlateKey)) {
+        index.set(keyPlateKey, {
+          key,
+          entry,
+          effectivePlateName: key,
+          isCustomSpot: false,
+        });
+      }
+    }
+  }
+  return index;
+}
 
 const isZeroOrNonFiniteInkAmount = (value: number): boolean =>
   !Number.isFinite(value) || value <= 0;

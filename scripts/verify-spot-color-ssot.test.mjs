@@ -56,6 +56,17 @@ const mustFail = [
   // S-2: P72 case-insensitive DATA-OVERPRINT + setAttributeNode
   ["components/layout/probe-upper.ts", 'export const u = (el: Element) => el.setAttribute("DATA-OVERPRINT", "true");'],
   ["components/layout/probe-node.ts", 'export const n = (el: Element, attr: Attr) => el.setAttributeNode(attr);'],
+  // S-1: P73 String.prototype destructuring/alias + let mode variable
+  ["engine/norm-destruct.ts", 'const { normalize } = String.prototype; export const d1 = (s: string) => normalize.call(s, "NFC");'],
+  ["engine/norm-var-alias.ts", 'const norm = String.prototype.normalize; export const d2 = (s: string) => norm.call(s, "NFC");'],
+  ["engine/norm-let-mode.ts", 'let mode = "NFC"; export const d3 = (s: string) => s.normalize(mode);'],
+  // S-2: P73 Object.assign dataset + alias + destructured dataset + logical assignment
+  ["components/layout/probe-object-assign.ts", 'export const f = (el: HTMLElement) => { Object.assign(el.dataset, { overprint: "true" }); };'],
+  ["components/layout/probe-object-assign-alias.ts", 'export const f = (el: HTMLElement) => { const ds = el.dataset; Object.assign(ds, { overprint: "true" }); };'],
+  ["components/layout/probe-dataset-destruct.ts", 'export const f = (el: HTMLElement) => { const { dataset } = el; dataset.overprint = "true"; };'],
+  ["components/layout/probe-dataset-nullish.ts", 'export const f = (el: HTMLElement) => { el.dataset.overprint ??= "true"; };'],
+  ["components/layout/probe-dataset-or.ts", 'export const f = (el: HTMLElement) => { el.dataset.overprint ||= "true"; };'],
+  ["components/layout/probe-dataset-and.ts", 'export const f = (el: HTMLElement) => { el.dataset.overprint &&= "true"; };'],
   // S-3: direct & import alias
   ["components/layout/probe2.ts", 'export const f = (a: unknown, b: unknown) => isVisibleColorOverprint(a as string, b as boolean);'],
   ["utils/note-band-dom.ts", 'export const g = (a: unknown, b: unknown) => isTextFillOverprintActive(a as string, b as boolean);'],
@@ -87,6 +98,12 @@ const mustPass = [
   ["components/layout/probe-upper-ok.ts", 'export const g = (el: Element) => el.setAttribute("DATA-OVERPRINT-COUNT", "0");'],
   ["components/layout/probe.ts", 'export const g = (el: Element) => el.setAttribute("data-overprint-count", "0");'],
   ["components/layout/probe-ds-ok.ts", 'export const g = (el: HTMLElement) => { el.dataset.overprintCount = "0"; };'],
+  // S-1 allowed: let NFD mode + destructured normalize NFD
+  ["engine/norm-let-nfd.ts", 'let mode = "NFD"; export const d4 = (s: string) => s.normalize(mode);'],
+  ["engine/norm-destruct-nfd.ts", 'const { normalize } = String.prototype; export const d5 = (s: string) => normalize.call(s, "NFD");'],
+  // S-2 allowed: unrelated Object.assign / non-overprint dataset keys
+  ["components/layout/probe-object-assign-ok.ts", 'export const g = (obj: Record<string, unknown>) => { Object.assign(obj, { overprint: true }); };'],
+  ["components/layout/probe-ds-alias-ok.ts", 'export const g = (el: HTMLElement) => { const ds = el.dataset; ds.overprintCount = "0"; };'],
   // S-3 allowed: css-color.ts 정의 + note-band-dom.ts 외부 유틸 소비
   ["utils/css-color.ts", "export const isVisibleColorOverprint = (_a: string, _b: boolean) => true;"],
   ["utils/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],

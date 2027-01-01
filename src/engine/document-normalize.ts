@@ -18,6 +18,7 @@ import {
   MAX_DEVICEN_CHANNELS,
   SYSTEM_SWATCH_NAMES,
   type CMYKColorSet,
+  type ColorSwatchEntry,
   type DocumentData,
   type FrameData,
   type ImageData,
@@ -47,25 +48,28 @@ import {
   isAllowedInkAliasTarget,
   normalizeMixedInkGroupIdentity,
 } from "./spot-color/mixed-ink-rules";
-import { normalizeOptionalSolidity } from "./spot-color/safe-record";
+import { normalizeOptionalSolidity, safeIsArray } from "./spot-color/safe-record";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
-  compareSpotPlateKeys,
+  indexColorsByEffectivePlate,
   isForbiddenSwatchKey,
   isPlainObjectRecord,
   isPrototypePollutionKey,
   isValidIdentifierString,
+  isValidInkType,
   isValidMixedInkSpotComponent,
   MAX_RECURSION_DEPTH,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
+  orderEntriesNfcFirst,
   resolveEffectiveSpotName,
   safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
   sanitizeSwatchForSerialization,
+  tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import { visitDocumentColorSlots } from "./color-references";
 import { mapDense, mapDenseWithChange } from "./dense-array";
@@ -188,10 +192,10 @@ const clonePlainFallback = (
     return typeof value === "function" || typeof value === "symbol" ? undefined : value;
   }
   if (depth > MAX_RECURSION_DEPTH) {
-    return Array.isArray(value) ? [] : {};
+    return safeIsArray(value) ? [] : {};
   }
   if (seen.has(value)) return seen.get(value);
-  if (Array.isArray(value)) {
+  if (safeIsArray(value)) {
     const out: unknown[] = [];
     seen.set(value, out);
     for (let i = 0; i < value.length; i += 1) {
@@ -232,12 +236,6 @@ const safeReadOwnProp = (obj: unknown, key: string): unknown => {
     return undefined;
   }
 };
-
-const orderEntriesNfcFirst = <T>(
-  entries: readonly [string, T][],
-): Array<{ name: string; entry: T }> =>
-  mapDense(entries, ([name, entry]) => ({ name, entry }))
-    .sort((a, b) => compareSpotPlateKeys(a.name, b.name));
 
 const normalizeColorSetWithRemap = (
   raw: unknown,
@@ -1594,8 +1592,6 @@ export const sanitizeMixedInkGroupInks = (
   return inks.map((ink) => ({ ...ink }));
 };
 
-const VALID_INK_TYPES = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
-
 /**
  * `inkManager.inks[key]` 단일 오버라이드 엔트리를 SSOT 규칙으로 정규화한다.
  */
@@ -1615,10 +1611,7 @@ export const sanitizeSpotInkOverride = (
     && value.printingOrder >= 1
       ? value.printingOrder
       : undefined;
-  const inkType =
-    typeof value.inkType === "string" && VALID_INK_TYPES.has(value.inkType)
-      ? value.inkType as import("@/types").InkType
-      : undefined;
+  const inkType = isValidInkType(value.inkType) ? value.inkType : undefined;
   const solidity = normalizeOptionalSolidity(value.solidity);
   const override: import("@/types").SpotInkOverride = {
     ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
@@ -1671,15 +1664,22 @@ const normalizeInkManager = (
     const droppedPlateKeys = droppedColorKeys
       ? new Set(Array.from(droppedColorKeys, (k) => normalizeSpotPlateKey(k)))
       : undefined;
-    const colorEntriesByPlate = new Map<string, { key: string; entry: CMYKColorSet[string] }>();
-    if (colors !== undefined) {
-      for (const { name: cKey, entry: cEntry } of orderEntriesNfcFirst(safeObjectEntries(colors) as Array<[string, CMYKColorSet[string]]>)) {
-        const pKey = normalizeSpotPlateKey(cKey);
-        if (!colorEntriesByPlate.has(pKey)) {
-          colorEntriesByPlate.set(pKey, { key: cKey, entry: cEntry });
+    const colorEntriesByPlate = indexColorsByEffectivePlate(
+      colors,
+      (colorKey, colorEntry) => {
+        const normalized = tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry);
+        if (
+          normalized === undefined ||
+          normalized.kind !== "base" ||
+          normalized.colorType !== "spot" ||
+          normalized.systemRole !== undefined
+        ) {
+          return { isCustomSpot: false };
         }
-      }
-    }
+        const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, colorKey);
+        return { isCustomSpot: true, effectiveSpotName };
+      },
+    );
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     const seenInkPlates = new Set<string>();
     for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(safeObjectEntries(rawInks))) {
@@ -1764,7 +1764,7 @@ const normalizeInkManager = (
  * ```
  */
 export const normalizeDocumentData = (raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData => {
-  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || safeIsArray(raw)) {
     return { pages: [], pageStart: "right", spreadPages: 1 } as unknown as Required<Pick<DocumentData, "pages">> & DocumentData;
   }
   // slotMode는 omit-when-default — 'positional'만 보존하고 'page-number'는 방출하지 않는다.
@@ -1848,9 +1848,30 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       });
     }
     if (isPlainObjectRecord(rawWithoutSlotMode.inkManager) && isPlainObjectRecord(rawWithoutSlotMode.inkManager.inks)) {
+      const inkRemapMap = new Map<string, string>(dedupedSpotRemap);
+      for (const [oldKey, newKey] of dedupedSpotRemap) {
+        const oldRaw = rawColorsRecord !== undefined ? safeReadOwnProp(rawColorsRecord, oldKey) : undefined;
+        const oldNorm = oldRaw !== undefined ? tryNormalizeSwatchEntry(oldRaw as ColorSwatchEntry) : undefined;
+        if (!oldNorm || oldNorm.kind !== "base" || oldNorm.colorType !== "spot" || oldNorm.systemRole !== undefined) {
+          continue;
+        }
+        const oldEffective = resolveEffectiveSpotName(oldNorm.spotName, oldKey);
+        if (oldEffective === undefined || oldEffective === "") continue;
+        const newRaw = rawColorsRecord !== undefined ? safeReadOwnProp(rawColorsRecord, newKey) : undefined;
+        const newNorm = newRaw !== undefined ? tryNormalizeSwatchEntry(newRaw as ColorSwatchEntry) : undefined;
+        const newEffective =
+          newNorm && newNorm.kind === "base" && newNorm.colorType === "spot" && newNorm.systemRole === undefined
+            ? resolveEffectiveSpotName(newNorm.spotName, newKey)
+            : undefined;
+        const mappedTarget =
+          newEffective !== undefined && newEffective !== "" ? newEffective : newKey;
+        if (oldEffective !== oldKey || mappedTarget !== newKey) {
+          inkRemapMap.set(oldEffective, mappedTarget);
+        }
+      }
       const remappedInks = remapInkOverridesMap(
         rawWithoutSlotMode.inkManager.inks,
-        remapName,
+        (name) => inkRemapMap.get(name) ?? name,
         {
           isEntryValid: (_mappedKey, entry) => sanitizeSpotInkOverride(entry) !== undefined,
         },
@@ -2087,7 +2108,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
  * @returns 레거시 형태이면 true
  */
 export const isLegacyDocumentData = (raw: DocumentData): boolean => {
-  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || safeIsArray(raw)) {
     return false;
   }
   try {

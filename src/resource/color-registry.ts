@@ -42,6 +42,7 @@ export class ColorRegistry {
 
   private _resolver = new ColorResolver();
   private _styleRevision = 0;
+  private _initGeneration = 0;
 
   private constructor() {
   }
@@ -122,8 +123,10 @@ export class ColorRegistry {
    * @throws {Error} 로드 실패 시
    */
   public async init(colorSet?: CMYKColorSet) {
+    const gen = ++this._initGeneration;
     try {
       colorSet ??= await this._loadServer();
+      if (gen !== this._initGeneration) return this.colorMap;
       this._resolver.init(colorSet);
 
       return this.colorMap;

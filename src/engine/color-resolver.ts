@@ -14,6 +14,7 @@ import type {
   CMYKColor,
   CMYKColorSet,
   ColorSwatchEntry,
+  InkType,
   LabColor,
   MixedInkColorSwatch,
   PrintColorSpec,
@@ -49,6 +50,8 @@ import {
   safeHasOwn,
   safeObjectEntries,
   safeObjectKeys,
+  maxPositiveFiniteMm,
+  safeIsArray,
   safeReadAliasTo,
   safeReadProp,
   safeShallowClonePlainRecord,
@@ -60,10 +63,12 @@ export {
   combineSubtractiveTintPercent,
   isPlainObjectRecord,
   isPositiveFiniteNumber,
+  maxPositiveFiniteMm,
   normalizeOptionalSolidity,
   safeCloneArray,
   safeDeepClonePlainValue,
   safeHasOwn,
+  safeIsArray,
   safeObjectEntries,
   safeObjectKeys,
   safeReadAliasTo,
@@ -72,14 +77,19 @@ export {
 };
 import {
   INVALID_SPOT_NAME_CHAR_RE,
+  VALID_INK_TYPES,
   compareSpotPlateKeys,
   hasControlChar,
   hasLoneUtf16Surrogate,
+  indexColorsByEffectivePlate,
   isForbiddenSwatchKey,
   isPrototypePollutionKey,
   isReservedSpotColorantName,
+  isSkippableImplicitBlackPaintColorName,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
+  isValidInkAliasTargetName,
+  isValidInkType,
   isZeroInkPrintColorSpec,
   isValidIdentifierString,
   isValidInkManagerKey,
@@ -87,18 +97,24 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   normalizeTextPrintColorName,
+  orderEntriesNfcFirst,
   resolveEffectiveSpotName,
   resolveImplicitBlackColorName,
 } from "./spot-color/plate-identity";
 
 export {
   INVALID_SPOT_NAME_CHAR_RE,
+  VALID_INK_TYPES,
   compareSpotPlateKeys,
+  indexColorsByEffectivePlate,
   isForbiddenSwatchKey,
   isPrototypePollutionKey,
   isReservedSpotColorantName,
+  isSkippableImplicitBlackPaintColorName,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
+  isValidInkAliasTargetName,
+  isValidInkType,
   isZeroInkPrintColorSpec,
   isValidIdentifierString,
   isValidInkManagerKey,
@@ -106,6 +122,7 @@ export {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   normalizeTextPrintColorName,
+  orderEntriesNfcFirst,
   resolveEffectiveSpotName,
   resolveImplicitBlackColorName,
 };
@@ -143,6 +160,26 @@ const hasValidLab = (lab: unknown): lab is LabColor =>
   isFiniteInRange((lab as LabColor).l, 0, 100) &&
   isFiniteInRange((lab as LabColor).a, -128, 127) &&
   isFiniteInRange((lab as LabColor).b, -128, 127);
+
+/**
+ * Base 별색 스와치가 `colorModel`에 부합하는 유효한 색상 페이로드
+ * (`cmyk` 또는 `lab`)를 보유하는지 판정한다.
+ *
+ * @param swatch - 검사할 Base 스와치
+ * @returns 유효한 페이로드가 있으면 `true`
+ * @throws 없음
+ * @example
+ * ```ts
+ * hasValidBaseSwatchPayload({ kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: NaN, m: 0, y: 0, k: 0 } }); // false
+ * ```
+ */
+export const hasValidBaseSwatchPayload = (swatch: BaseColorSwatch): boolean => {
+  if (!isPlainObjectRecord(swatch)) return false;
+  const colorModel = safeReadProp(swatch, "colorModel");
+  if (colorModel === "cmyk") return hasValidCmyk(safeReadProp(swatch, "cmyk"));
+  if (colorModel === "lab") return hasValidLab(safeReadProp(swatch, "lab"));
+  return false;
+};
 
 const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
 const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
@@ -273,7 +310,27 @@ type MutableDeviceNColorant = {
   tint: number;
   alternate?: SpotAlternateSpec;
   solidity?: number;
+  inkType?: InkType;
 };
+
+/**
+ * 혼합 잉크/DeviceN 판 병합 시 메타데이터 교체 여부를 판정하는 단일 SSOT.
+ *
+ * @param prevTint - 기존 컴포넌트 농도 (0–100)
+ * @param incomingTint - 유입 컴포넌트 농도 (0–100)
+ * @param existingIsCanonical - 기존 항목이 정본 판인지 여부
+ * @param incomingIsCanonical - 유입 항목이 정본 판인지 여부
+ * @returns 유입 항목 메타데이터로 교체해야 하면 `true`
+ * @throws 없음
+ */
+const shouldReplaceMixedPlateMetadata = (
+  prevTint: number,
+  incomingTint: number,
+  existingIsCanonical: boolean,
+  incomingIsCanonical: boolean,
+): boolean =>
+  (!existingIsCanonical && incomingIsCanonical) ||
+  (prevTint === 0 && incomingTint > 0 && existingIsCanonical === incomingIsCanonical);
 
 function mergeDeviceNColorantEntry(
   list: MutableDeviceNColorant[],
@@ -293,15 +350,20 @@ function mergeDeviceNColorantEntry(
     const incomingTint = clampTintPercent(incoming.tint);
     existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
     const existingIsCanonical = canonicalKeys?.has(key) === true;
-    const shouldReplaceMetadata =
-      (!existingIsCanonical && incomingIsCanonical) ||
-      (prevTint === 0 && incomingTint > 0 && existingIsCanonical === incomingIsCanonical);
+    const shouldReplaceMetadata = shouldReplaceMixedPlateMetadata(
+      prevTint,
+      incomingTint,
+      existingIsCanonical,
+      incomingIsCanonical,
+    );
     if (shouldReplaceMetadata) {
       existing.name = normalizedName;
       if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
       else delete existing.alternate;
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
       else delete existing.solidity;
+      if (incoming.inkType !== undefined) existing.inkType = incoming.inkType;
+      else delete existing.inkType;
       if (incomingIsCanonical) {
         canonicalKeys?.add(key);
       }
@@ -313,6 +375,11 @@ function mergeDeviceNColorantEntry(
         delete existing.solidity;
       } else if (existing.solidity === undefined) {
         existing.solidity = incoming.solidity;
+      }
+      if (incoming.inkType === undefined) {
+        delete existing.inkType;
+      } else if (existing.inkType === undefined) {
+        existing.inkType = incoming.inkType;
       }
     }
     return;
@@ -394,7 +461,6 @@ const hasOnlyAllowedLegacyKeys = (
 
 const VALID_COLOR_TYPES: ReadonlySet<string> = new Set(["process", "spot"]);
 const VALID_COLOR_MODELS: ReadonlySet<string> = new Set(["cmyk", "lab"]);
-const VALID_INK_TYPES: ReadonlySet<string> = new Set(["normal", "opaque", "opaque-ignore", "transparent"]);
 const VALID_SYSTEM_ROLES: ReadonlySet<string> = new Set(["none", "paper", "black", "registration"]);
 const VALID_MIXED_COMPONENT_TYPES: ReadonlySet<string> = new Set(["process", "spot"]);
 
@@ -705,7 +771,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   if (typeof colorModel !== "string" || !VALID_COLOR_MODELS.has(colorModel)) {
     throw new RangeError(`Base swatch colorModel must be "cmyk" or "lab", got "${String(colorModel)}"`);
   }
-  if (inkType !== undefined && (typeof inkType !== "string" || !VALID_INK_TYPES.has(inkType))) {
+  if (inkType !== undefined && !isValidInkType(inkType)) {
     throw new RangeError(`Base swatch inkType is invalid: "${String(inkType)}"`);
   }
   if (systemRole !== undefined && (typeof systemRole !== "string" || !VALID_SYSTEM_ROLES.has(systemRole))) {
@@ -1370,7 +1436,15 @@ export class ColorResolver {
         const prevTint = clampTintPercent(existing.tint);
         const incomingTint = clampTintPercent(addedTint);
         existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
-        if (existing.type === "spot" && prevTint === 0 && incomingTint > 0) {
+        if (
+          existing.type === "spot" &&
+          shouldReplaceMixedPlateMetadata(
+            prevTint,
+            incomingTint,
+            normalizeSpotPlateKey(existing.baseName) === normalizeSpotPlateKey(normalizedSpotName),
+            normalizeSpotPlateKey(resolved.baseName) === normalizeSpotPlateKey(normalizedSpotName),
+          )
+        ) {
           existing.base = resolved.base;
           existing.baseName = resolved.baseName;
         }
@@ -1535,7 +1609,11 @@ export class ColorResolver {
     this._assertReadyName(name, "getPrintColorSpec");
     const spec = this._resolvePrintSpec(name, options, new Set());
     if (options.applyInkManagerOverrides === true && options.inkManager) {
-      return this._applyInkManagerOverridesToSpec(spec, options);
+      return this._applyInkManagerOverridesToSpec(
+        spec,
+        options,
+        this._canonicalizeLookupName(name),
+      );
     }
     return spec;
   }
@@ -1543,6 +1621,7 @@ export class ColorResolver {
   private _applyInkManagerOverridesToSpec(
     spec: PrintColorSpec,
     options: PrintColorSpecOptions,
+    sourceSwatchKey?: string,
   ): PrintColorSpec {
     const inkManager = options.inkManager;
     if (!inkManager || (spec.kind !== "spot" && spec.kind !== "devicen")) return spec;
@@ -1573,13 +1652,19 @@ export class ColorResolver {
           key: string;
         } = { key };
         if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
-        if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
+        if (
+          typeof rawVal.aliasTo === "string" &&
+          rawVal.aliasTo.length > 0 &&
+          isValidInkAliasTargetName(rawVal.aliasTo)
+        ) {
+          entry.aliasTo = rawVal.aliasTo;
+        }
         const normalizedSolidity = normalizeOptionalSolidity(rawVal.solidity);
         if (normalizedSolidity !== undefined) {
           entry.solidity = normalizedSolidity;
         }
-        if (typeof rawVal.inkType === "string" && VALID_INK_TYPES.has(rawVal.inkType)) {
-          entry.inkType = rawVal.inkType as NonNullable<BaseColorSwatch["inkType"]>;
+        if (isValidInkType(rawVal.inkType)) {
+          entry.inkType = rawVal.inkType;
         }
         overrideByPlate.set(plateKey, entry);
       }
@@ -1587,15 +1672,17 @@ export class ColorResolver {
     breakPlateAliasCycles(overrideByPlate);
 
     const forceAllSpotsToProcess = inkManager.allSpotsToProcess === true;
-    const resolveSpotAction = (spotName: string): {
+    const resolveSpotAction = (spotName: string, swatchKey?: string): {
       canonicalSpotName: string;
       convertToProcess: boolean;
+      aliased: boolean;
       targetProcessPlate?: "Cyan" | "Magenta" | "Yellow" | "Black";
       solidityOverride?: number;
       inkTypeOverride?: NonNullable<BaseColorSwatch["inkType"]>;
     } => {
       let current = spotName;
       let convertToProcess = forceAllSpotsToProcess;
+      let aliased = false;
       let solidityOverride: number | undefined;
       let inkTypeOverride: NonNullable<BaseColorSwatch["inkType"]> | undefined;
       // WU-P58-07 (A-07): 순환은 visited Set으로 O(N) 확정 차단하고,
@@ -1603,7 +1690,14 @@ export class ColorResolver {
       const visited = new Set<string>([normalizeSpotPlateKey(current)]);
       const maxHops = overrideByPlate.size + 1;
       for (let hop = 0; hop < maxHops; hop += 1) {
-        const ov = overrideByPlate.get(normalizeSpotPlateKey(current));
+        const currentPlateKey = normalizeSpotPlateKey(current);
+        let ov = overrideByPlate.get(currentPlateKey);
+        if (ov === undefined && hop === 0 && swatchKey !== undefined) {
+          const swatchPlateKey = normalizeSpotPlateKey(swatchKey);
+          if (swatchPlateKey !== currentPlateKey) {
+            ov = overrideByPlate.get(swatchPlateKey);
+          }
+        }
         if (!ov) break;
         if (!forceAllSpotsToProcess && typeof ov.convertToProcess === "boolean") {
           convertToProcess = ov.convertToProcess;
@@ -1622,6 +1716,7 @@ export class ColorResolver {
           return {
             canonicalSpotName: aliasTo,
             convertToProcess: true,
+            aliased: true,
             targetProcessPlate: aliasTo as "Cyan" | "Magenta" | "Yellow" | "Black",
             ...(solidityOverride !== undefined ? { solidityOverride } : {}),
             ...(inkTypeOverride !== undefined ? { inkTypeOverride } : {}),
@@ -1631,12 +1726,14 @@ export class ColorResolver {
         const nextPlate = normalizeSpotPlateKey(aliasTo);
         if (visited.has(nextPlate)) break;
         visited.add(nextPlate);
+        aliased = true;
         const nextOv = overrideByPlate.get(nextPlate);
         current = nextOv !== undefined ? nextOv.key : aliasTo;
       }
       return {
         canonicalSpotName: current,
         convertToProcess,
+        aliased,
         ...(solidityOverride !== undefined ? { solidityOverride } : {}),
         ...(inkTypeOverride !== undefined ? { inkTypeOverride } : {}),
       };
@@ -1700,6 +1797,39 @@ export class ColorResolver {
       k: plate === "Black" ? 255 : 0,
     });
 
+    const findCanonicalSpotSwatchEntry = (
+      canonicalSpotName: string,
+    ): { key: string; entry: BaseColorSwatch } | undefined => {
+      const targetPlate = normalizeSpotPlateKey(canonicalSpotName);
+      const candidates = safeObjectKeys(this._colorSet).sort(compareSpotPlateKeys);
+      for (const key of candidates) {
+        if (isForbiddenSwatchKey(key)) continue;
+        const entry = this._resolveEntry(key);
+        if (!entry || entry.kind !== "base" || entry.colorType !== "spot") continue;
+        const effectiveName = resolveEffectiveSpotName(entry.spotName, key);
+        if (effectiveName !== undefined && normalizeSpotPlateKey(effectiveName) === targetPlate) {
+          return { key, entry };
+        }
+      }
+      return undefined;
+    };
+
+    const findCanonicalSpotSwatch = (canonicalSpotName: string): BaseColorSwatch | undefined =>
+      findCanonicalSpotSwatchEntry(canonicalSpotName)?.entry;
+
+    const resolveSpotSwatchKey = (
+      spotName: string,
+      sourceSwatchKey?: string,
+    ): string | undefined => {
+      if (sourceSwatchKey !== undefined) {
+        const sourceEntry = this._resolveEntry(sourceSwatchKey);
+        if (sourceEntry?.kind === "base" && sourceEntry.colorType === "spot") {
+          return sourceSwatchKey;
+        }
+      }
+      return findCanonicalSpotSwatchEntry(spotName)?.key;
+    };
+
     const resolveCanonicalSpotAlternate = (
       canonicalSpotName: string,
       sourceSpotName: string,
@@ -1709,21 +1839,15 @@ export class ColorResolver {
       if (targetPlate === normalizeSpotPlateKey(sourceSpotName)) {
         return fallbackAlternate;
       }
-      const candidates = safeObjectKeys(this._colorSet).sort(compareSpotPlateKeys);
-      for (const key of candidates) {
-        if (isForbiddenSwatchKey(key)) continue;
-        const entry = this._resolveEntry(key);
-        if (!entry || entry.kind !== "base" || entry.colorType !== "spot") continue;
-        const effectiveName = resolveEffectiveSpotName(entry.spotName, key);
-        if (effectiveName !== undefined && normalizeSpotPlateKey(effectiveName) === targetPlate) {
-          return buildAlternateSpec(entry);
-        }
-      }
-      return fallbackAlternate;
+      const canonicalSwatch = findCanonicalSpotSwatch(canonicalSpotName);
+      return canonicalSwatch !== undefined ? buildAlternateSpec(canonicalSwatch) : fallbackAlternate;
     };
 
     if (spec.kind === "spot") {
-      const action = resolveSpotAction(spec.spotName);
+      const action = resolveSpotAction(
+        spec.spotName,
+        resolveSpotSwatchKey(spec.spotName, sourceSwatchKey),
+      );
       if (action.targetProcessPlate !== undefined) {
         const effectiveTint = clampTintPercent(spec.tint);
         const plateCmyk = fullPlateCmyk(action.targetProcessPlate);
@@ -1756,10 +1880,30 @@ export class ColorResolver {
             : { ...options, overprint: spec.overprint };
         return this._resolveProcessSpec(convertedCmyk, 100, effectiveOptions, true);
       }
-      const nextSolidity = action.solidityOverride ?? spec.solidity;
+      let nextAlternate: SpotAlternateSpec | undefined;
+      let nextSolidity: number | undefined;
+      if (action.aliased) {
+        const canonicalSwatch = findCanonicalSpotSwatch(action.canonicalSpotName);
+        if (canonicalSwatch !== undefined) {
+          nextAlternate = buildAlternateSpec(canonicalSwatch);
+          nextSolidity =
+            action.solidityOverride ?? normalizeOptionalSolidity(canonicalSwatch.solidity);
+        } else {
+          nextAlternate = resolveCanonicalSpotAlternate(
+            action.canonicalSpotName,
+            spec.spotName,
+            spec.alternate,
+          );
+          nextSolidity = action.solidityOverride ?? spec.solidity;
+        }
+      } else {
+        nextSolidity = action.solidityOverride ?? spec.solidity;
+      }
       const nextInkType = action.inkTypeOverride ?? spec.inkType;
+      const { solidity: _previousSolidity, ...specWithoutSolidity } = spec;
       return {
-        ...spec,
+        ...specWithoutSolidity,
+        ...(action.aliased && nextAlternate !== undefined ? { alternate: nextAlternate } : {}),
         spotName: action.canonicalSpotName,
         ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
         ...(nextInkType !== undefined ? { inkType: nextInkType } : {}),
@@ -1785,15 +1929,26 @@ export class ColorResolver {
         if (pct > 0) pushColorant({ name, type: "process", tint: pct });
       }
     };
+    const hasCanonicalColorantInMix = (plateKey: string): boolean =>
+      spec.colorants.some(
+        (candidate) =>
+          candidate.type === "spot" &&
+          normalizeSpotPlateKey(candidate.name) === plateKey,
+      );
+    let convertedAnySpot = false;
     for (const col of spec.colorants) {
       if (col.type === "process") {
         pushColorant(col);
         continue;
       }
-      const action = resolveSpotAction(col.name);
+      const action = resolveSpotAction(
+        col.name,
+        findCanonicalSpotSwatchEntry(col.name)?.key,
+      );
       if (action.targetProcessPlate !== undefined) {
         pushColorant({ name: action.targetProcessPlate, type: "process", tint: col.tint });
       } else if (action.convertToProcess) {
+        convertedAnySpot = true;
         const resolvedAlt = resolveCanonicalSpotAlternate(
           action.canonicalSpotName,
           col.name,
@@ -1801,14 +1956,34 @@ export class ColorResolver {
         );
         pushAlternateAsProcess(resolvedAlt, col.tint);
       } else {
-        const isCanonical =
-          normalizeSpotPlateKey(col.name) === normalizeSpotPlateKey(action.canonicalSpotName);
-        const nextSolidity = action.solidityOverride ?? normalizeOptionalSolidity(col.solidity);
-        const { solidity: _staleSolidity, ...colWithoutSolidity } = col;
+        const canonicalPlateKey = normalizeSpotPlateKey(action.canonicalSpotName);
+        const isCanonical = normalizeSpotPlateKey(col.name) === canonicalPlateKey;
+        let nextAlternate: SpotAlternateSpec | undefined = col.alternate;
+        let nextSolidity = action.solidityOverride ?? normalizeOptionalSolidity(col.solidity);
+        if (action.aliased) {
+          const canonicalSwatch = findCanonicalSpotSwatch(action.canonicalSpotName);
+          if (canonicalSwatch !== undefined) {
+            nextAlternate = buildAlternateSpec(canonicalSwatch);
+            if (!hasCanonicalColorantInMix(canonicalPlateKey)) {
+              nextSolidity =
+                action.solidityOverride ?? normalizeOptionalSolidity(canonicalSwatch.solidity);
+            }
+          } else {
+            nextAlternate = resolveCanonicalSpotAlternate(
+              action.canonicalSpotName,
+              col.name,
+              col.alternate,
+            );
+          }
+        }
+        const nextInkType = action.inkTypeOverride ?? col.inkType;
+        const { solidity: _staleSolidity, inkType: _staleInkType, ...colWithoutMetadata } = col;
         pushColorant(
           {
-            ...colWithoutSolidity,
+            ...colWithoutMetadata,
+            ...(action.aliased && nextAlternate !== undefined ? { alternate: nextAlternate } : {}),
             name: action.canonicalSpotName,
+            ...(nextInkType !== undefined ? { inkType: nextInkType } : {}),
             ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
           },
           isCanonical,
@@ -1853,7 +2028,7 @@ export class ColorResolver {
         foldedCmyk,
         100,
         effectiveOptions,
-        !isExactBlack100,
+        convertedAnySpot ? true : !isExactBlack100,
       );
     };
 
@@ -1960,6 +2135,12 @@ export class ColorResolver {
     }
 
     if (swatch.colorType === "spot") {
+      const hasValidSpotPayload =
+        hasValidBaseSwatchPayload(swatch) ||
+        (swatch.colorModel === "lab" && hasValidCmyk(swatch.cmyk));
+      if (!hasValidSpotPayload) {
+        return this._resolveProcessSpec(this._defaultColor, effectiveTint, options, true);
+      }
       // isSpot() 계약과 4-API 패리티: 앞뒤 공백이 있는 비정규화 키는 별색 판정을 차단한다.
       const normalizedSpotName = this._resolveValidSpotColorantName(name, swatch);
       if (normalizedSpotName === null) {
@@ -2105,6 +2286,7 @@ export class ColorResolver {
           ...(normalizeOptionalSolidity(base.solidity) !== undefined
             ? { solidity: normalizeOptionalSolidity(base.solidity) }
             : {}),
+          ...(isValidInkType(base.inkType) ? { inkType: base.inkType } : {}),
         });
       } else if (
         comp.type === "process" &&

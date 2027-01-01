@@ -58,6 +58,9 @@ export class FontLoader {
    */
   private _parsed: boolean = false;
 
+  private _initGeneration = 0;
+  private _parseGeneration = 0;
+
   private constructor() {
   }
 
@@ -116,6 +119,7 @@ export class FontLoader {
   }
 
   public async init(fonts?: Font[]) {
+    const gen = ++this._initGeneration;
     if (this._ready) {
       const prevSignature = this._lastFontsSignature;
       const candidateSignature = fonts !== undefined
@@ -130,7 +134,8 @@ export class FontLoader {
 
     try {
       fonts ??= await this._loadServer();
-      this._fontFaces = await Promise.all(
+      if (gen !== this._initGeneration) return this._fontFaces;
+      const fontFaces = await Promise.all(
         fonts.filter(f => f.ttfFilename || f.base64Data).map(async f => {
           const source = f.base64Data
             ? `url("data:font/ttf;base64,${f.base64Data}") format("truetype")`
@@ -141,10 +146,13 @@ export class FontLoader {
           return { name: f.family, fontFace: await fontFace.load() };
         })
       );
+      if (gen !== this._initGeneration) return this._fontFaces;
+      this._fontFaces = fontFaces;
       this._ready = true;
       this._lastFontsSignature = this._computeFontsSignature(fonts);
 
       await this._parseFonts(fonts);
+      if (gen !== this._initGeneration) return this._fontFaces;
 
       return this._fontFaces;
     } catch (e) {
@@ -163,6 +171,7 @@ export class FontLoader {
    * @param fonts - 파싱할 폰트 배열
    */
   private async _parseFonts(fonts: Font[]): Promise<void> {
+    const pGen = ++this._parseGeneration;
     this._parsed = true;
     this._parsedFonts.clear();
 
@@ -178,6 +187,7 @@ export class FontLoader {
       logger.warn('opentype.js load failed — font metrics unavailable', e);
       return;
     }
+    if (pGen !== this._parseGeneration) return;
 
     for (const f of fonts) {
       if (!f.base64Data && !f.ttfFilename) continue;
@@ -194,6 +204,7 @@ export class FontLoader {
           const res = await fetch(f.ttfFilename!);
           buffer = await res.arrayBuffer();
         }
+        if (pGen !== this._parseGeneration) return;
         const parsed = opentype.parse(buffer);
         this._parsedFonts.set(f.family, parsed);
       } catch (e) {

@@ -182,10 +182,11 @@ export const evaluateSwatchOverprintAllowed = (
   options?: SwatchOverprintEvalOptions,
   backend?: SurfacePaintColorBackend,
 ): boolean => {
-  if (lookupName === SYSTEM_SWATCH_NONE || lookupName === SYSTEM_SWATCH_PAPER) {
+  const normalized = normalizeLookupColorName(lookupName);
+  if (normalized === SYSTEM_SWATCH_NONE || normalized === SYSTEM_SWATCH_PAPER) {
     return false;
   }
-  const effectiveLookup = resolveImplicitBlackColorName(lookupName);
+  const effectiveLookup = resolveImplicitBlackColorName(normalized);
   const specOptions: PrintColorSpecOptions | undefined =
     options?.tint !== undefined ||
     options?.inkManager !== undefined ||
@@ -277,6 +278,7 @@ export const resolveSurfacePaint = (
     }
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     effectiveLookup = resolveImplicitBlackColorName(lookup);
+    allowSystemFallback = true;
   } else {
     lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     if (lookup === SYSTEM_SWATCH_NONE) {

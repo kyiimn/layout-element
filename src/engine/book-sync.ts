@@ -36,7 +36,6 @@ import {
 } from "../types";
 import {
   decomposeProcessSwatch,
-  remapDocumentColorNamesInPlace,
   resolveMixedSpotPlateKey,
   visitDocumentColorSlots,
 } from "./color-references";
@@ -48,8 +47,10 @@ import {
 import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
 import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
+  indexColorsByEffectivePlate,
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
+  resolveEffectiveSpotName,
   safeDeepClonePlainValue,
   safeObjectEntries,
   safeObjectKeys,
@@ -660,6 +661,7 @@ const planColors = (
         }
         rec.components = mergeMixedInkComponentsByPlate(
           rec.components as import("../types").MixedInkComponent[],
+          (comp) => resolveMixedSpotPlateKey(next, comp.name),
         );
       }
     }
@@ -857,14 +859,28 @@ const planMixedInkGroups = (
   }
 };
 
-const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
-  new Set<string>([
+const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> => {
+  const names = new Set<string>([
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
-    ...safeObjectEntries(colors ?? {})
-      .filter(([name, value]) => isValidCustomSpotAliasSwatch(name, value))
-      .map(([name]) => name),
   ]);
+  for (const [name, value] of safeObjectEntries(colors ?? {})) {
+    if (!isValidCustomSpotAliasSwatch(name, value)) continue;
+    names.add(name);
+    const normalized = tryNormalizeSwatchEntry(value as ColorSwatchEntry);
+    if (
+      normalized?.kind === "base" &&
+      normalized.colorType === "spot" &&
+      normalized.systemRole === undefined
+    ) {
+      const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, name);
+      if (effectiveSpotName !== undefined && effectiveSpotName !== "") {
+        names.add(effectiveSpotName);
+      }
+    }
+  }
+  return names;
+};
 
 const planInkManager = (
   source: InkManagerConfig | undefined,
@@ -894,7 +910,21 @@ const planInkManager = (
     ? new Set(Array.from(validColorNames, (k) => normalizeSpotPlateKey(k)))
     : undefined;
   const definedPlateKeys = definedColors
-    ? new Set(safeObjectKeys(definedColors).map((k) => normalizeSpotPlateKey(k)))
+    ? new Set(
+        indexColorsByEffectivePlate(definedColors, (colorKey, colorEntry) => {
+          const normalized = tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry);
+          if (
+            normalized === undefined ||
+            normalized.kind !== "base" ||
+            normalized.colorType !== "spot" ||
+            normalized.systemRole !== undefined
+          ) {
+            return { isCustomSpot: false };
+          }
+          const effectiveSpotName = resolveEffectiveSpotName(normalized.spotName, colorKey);
+          return { isCustomSpot: true, effectiveSpotName };
+        }).keys(),
+      )
     : undefined;
   const isInvalidatedInkKey = (inkName: string): boolean => {
     const pKey = normalizeSpotPlateKey(inkName);
@@ -1222,6 +1252,37 @@ const collectRemappedBodyColorKeys = (
   return Array.from(touchedTargets).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
+const isStylesSliceRemapEnabled = (options: BookSyncOptions): boolean => {
+  const legacyStyles = (options as { styles?: boolean }).styles;
+  if (legacyStyles === false) return false;
+  return options.paragraphStyles !== false || options.characterStyles !== false;
+};
+
+const remapEnabledColorSlicesInPlace = (
+  doc: DocumentData,
+  mapper: (name: string) => string,
+  options: BookSyncOptions,
+): void => {
+  if (options.colors === false) return;
+  visitDocumentColorSlots(doc, mapper, undefined, false, true, "body");
+  const enabledSlices = {
+    colors: doc.colors,
+    mixedInkGroups: doc.mixedInkGroups,
+    inkManager: doc.inkManager,
+    ...(isStylesSliceRemapEnabled(options) && doc.styles !== undefined
+      ? { styles: doc.styles }
+      : {}),
+    ...(options.masters !== false && doc.masters !== undefined ? { masters: doc.masters } : {}),
+    ...(options.footnoteOptions === true && doc.footnoteOptions !== undefined
+      ? { footnoteOptions: doc.footnoteOptions }
+      : {}),
+    ...(options.endnoteOptions === true && doc.endnoteOptions !== undefined
+      ? { endnoteOptions: doc.endnoteOptions }
+      : {}),
+  } as DocumentData;
+  visitDocumentColorSlots(enabledSlices, mapper, undefined, false, true, "all");
+};
+
 const promoteUnchangedColorEventsForBodyRemap = (
   events: BookSyncPlanEvent[],
   touchedTargetKeys: readonly string[],
@@ -1315,7 +1376,7 @@ export const synchronizeBookDocument = (
   else delete working.colors;
   if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
     const nfcMap = colorsOutcome.nfcRemapMap;
-    remapDocumentColorNamesInPlace(working, (name) => nfcMap.get(name) ?? name);
+    remapEnabledColorSlicesInPlace(working, (name) => nfcMap.get(name) ?? name, options);
   }
   const targetInkManagerSnapshot = remapInkManagerByNfcMap(
     target.inkManager !== undefined ? clone(target.inkManager) : undefined,
@@ -1327,14 +1388,17 @@ export const synchronizeBookDocument = (
   );
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
-    remapDocumentColorNamesInPlace(working, (name) =>
-      deletedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name,
+    remapEnabledColorSlicesInPlace(
+      working,
+      (name) => (deletedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name),
+      options,
     );
   }
   const remappedSource = remapColorDependentSlices(
     source,
     colorsOutcome.nfcRemapMap,
     colorsOutcome.deletedMixedKeys,
+    options,
   );
 
   const styles = recordOutcome(
@@ -1494,6 +1558,7 @@ const remapColorDependentSlices = (
   doc: DocumentData,
   nfcRemapMap: ReadonlyMap<string, string> | undefined,
   deletedMixedKeys: ReadonlySet<string> | undefined,
+  options: BookSyncOptions = {},
 ): {
   styles: DocumentData["styles"];
   masters: DocumentData["masters"];
@@ -1514,25 +1579,48 @@ const remapColorDependentSlices = (
       inkManager: doc.inkManager,
     };
   }
+  if (options.colors === false) {
+    return {
+      styles: doc.styles,
+      masters: doc.masters,
+      footnoteOptions: doc.footnoteOptions,
+      endnoteOptions: doc.endnoteOptions,
+      mixedInkGroups: doc.mixedInkGroups,
+      inkManager: doc.inkManager,
+    };
+  }
   const slice = {} as DocumentData;
-  if (doc.styles !== undefined) slice.styles = clone(doc.styles);
-  if (doc.masters !== undefined) slice.masters = clone(doc.masters);
-  if (doc.footnoteOptions !== undefined) slice.footnoteOptions = clone(doc.footnoteOptions);
-  if (doc.endnoteOptions !== undefined) slice.endnoteOptions = clone(doc.endnoteOptions);
-  if (hasNfc) {
-    remapDocumentColorNamesInPlace(slice, (name) => nfcRemapMap.get(name) ?? name);
+  if (isStylesSliceRemapEnabled(options) && doc.styles !== undefined) {
+    slice.styles = clone(doc.styles);
   }
-  if (hasDeleted) {
-    remapDocumentColorNamesInPlace(
-      slice,
-      (name) => (deletedMixedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name),
-    );
+  if (options.masters !== false && doc.masters !== undefined) {
+    slice.masters = clone(doc.masters);
   }
+  if (options.footnoteOptions === true && doc.footnoteOptions !== undefined) {
+    slice.footnoteOptions = clone(doc.footnoteOptions);
+  }
+  if (options.endnoteOptions === true && doc.endnoteOptions !== undefined) {
+    slice.endnoteOptions = clone(doc.endnoteOptions);
+  }
+  remapEnabledColorSlicesInPlace(
+    slice,
+    (name) => {
+      let next = name;
+      if (hasNfc && nfcRemapMap !== undefined) {
+        next = nfcRemapMap.get(next) ?? next;
+      }
+      if (hasDeleted && deletedMixedKeys !== undefined && deletedMixedKeys.has(next)) {
+        next = SYSTEM_SWATCH_BLACK;
+      }
+      return next;
+    },
+    options,
+  );
   return {
-    styles: slice.styles,
-    masters: slice.masters,
-    footnoteOptions: slice.footnoteOptions,
-    endnoteOptions: slice.endnoteOptions,
+    styles: slice.styles ?? doc.styles,
+    masters: slice.masters ?? doc.masters,
+    footnoteOptions: slice.footnoteOptions ?? doc.footnoteOptions,
+    endnoteOptions: slice.endnoteOptions ?? doc.endnoteOptions,
     mixedInkGroups: remapMixedInkGroupsByNfcMap(doc.mixedInkGroups, nfcRemapMap),
     inkManager: remapInkManagerByNfcMap(doc.inkManager, nfcRemapMap),
   };
@@ -1551,11 +1639,13 @@ const planDocumentSyncEvents = (
     source,
     colorsOutcome.nfcRemapMap,
     colorsOutcome.deletedMixedKeys,
+    options,
   );
   const remappedTarget = remapColorDependentSlices(
     target,
     colorsOutcome.nfcRemapMap,
     colorsOutcome.deletedMixedKeys,
+    options,
   );
   return [
     ...colorEvents,

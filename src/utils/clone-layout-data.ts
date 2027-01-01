@@ -7,7 +7,13 @@ import type {
   TextData,
   TextFrameData,
 } from "@/types";
+import { safeDeepClonePlainValue } from "@/engine/spot-color/safe-record";
 import { genUUID } from "./gen-uuid";
+
+const clonePlainData = <T>(data: T): T => {
+  const cloned = safeDeepClonePlainValue(data, "skip");
+  return (cloned !== undefined ? cloned : data) as T;
+};
 
 /**
  * 프레임 데이터 서브트리를 새 요소 id로 깊게 복제한다.
@@ -42,9 +48,10 @@ import { genUUID } from "./gen-uuid";
 export const cloneFrameDataWithNewIds = (data: FrameData, remap?: Map<string, string>): FrameData => {
   const newId = genUUID();
   if (data.id !== undefined) remap?.set(data.id, newId);
-  const children = data.children;
+  const { children, ...own } = data;
+  const clonedOwn = clonePlainData(own);
   return {
-    ...data,
+    ...clonedOwn,
     id: newId,
     ...(children !== undefined
       ? {
@@ -76,7 +83,7 @@ const cloneLeafDataWithNewIds = (
     case "image": {
       const newId = genUUID();
       if (data.id !== undefined) remap?.set(data.id, newId);
-      return { ...data, id: newId };
+      return { ...clonePlainData(data), id: newId };
     }
     default:
       return assertNeverChildData(data);
@@ -94,11 +101,13 @@ const cloneLeafDataWithNewIds = (
 const cloneTableDataWithNewIds = (data: TableData, remap?: Map<string, string>): TableData => {
   const newId = genUUID();
   if (data.id !== undefined) remap?.set(data.id, newId);
+  const { children, ...own } = data;
+  const clonedOwn = clonePlainData(own);
   return {
-    ...data,
+    ...clonedOwn,
     id: newId,
-    ...(data.children !== undefined
-      ? { children: data.children.map((row) => cloneTableRowWithNewIds(row, remap)) }
+    ...(children !== undefined
+      ? { children: children.map((row) => cloneTableRowWithNewIds(row, remap)) }
       : {}),
   };
 };
@@ -114,10 +123,12 @@ const cloneTableDataWithNewIds = (data: TableData, remap?: Map<string, string>):
 const cloneTableRowWithNewIds = (data: TableRowData, remap?: Map<string, string>): TableRowData => {
   const newId = genUUID();
   if (data.id !== undefined) remap?.set(data.id, newId);
+  const { children, ...own } = data;
+  const clonedOwn = clonePlainData(own);
   return {
-    ...data,
+    ...clonedOwn,
     id: newId,
-    children: data.children.map((cell) => cloneTableCellWithNewIds(cell, remap)),
+    children: children.map((cell) => cloneTableCellWithNewIds(cell, remap)),
   };
 };
 
@@ -132,10 +143,12 @@ const cloneTableRowWithNewIds = (data: TableRowData, remap?: Map<string, string>
 const cloneTableCellWithNewIds = (data: TableCellData, remap?: Map<string, string>): TableCellData => {
   const newId = genUUID();
   if (data.id !== undefined) remap?.set(data.id, newId);
+  const { children, ...own } = data;
+  const clonedOwn = clonePlainData(own);
   return {
-    ...data,
+    ...clonedOwn,
     id: newId,
-    children: data.children.map((frame) => cloneFrameDataWithNewIds(frame, remap)),
+    children: children.map((frame) => cloneFrameDataWithNewIds(frame, remap)),
   };
 };
 

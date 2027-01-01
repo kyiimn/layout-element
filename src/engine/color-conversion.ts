@@ -14,6 +14,7 @@
  */
 
 import type { CMYKColor, LabColor, RGBColor } from "@/types";
+import { clampPercentZeroFallback } from "./tint";
 
 type Vec3 = readonly [number, number, number];
 type Mat3 = readonly [Vec3, Vec3, Vec3];
@@ -68,16 +69,6 @@ const clamp01 = (value: number): number =>
  */
 const clampByte = (value: number): number =>
   Math.max(0, Math.min(255, Number.isFinite(value) ? value : 0));
-
-/**
- * Clamps a percentage to the inclusive [0, 100] interval.
- *
- * @param value - Input percentage.
- * @returns Clamped percentage; non-finite input maps to 0.
- * @throws This function does not throw.
- */
-const clampPercent = (value: number): number =>
-  Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
 /**
  * Normalizes negative zero to positive zero for stable numeric output.
@@ -299,7 +290,7 @@ export function applyTintToRgb(rgb: RGBColor, tintPct: number): RGBColor {
   if (typeof rgb !== 'object' || rgb === null) {
     throw new RangeError('applyTintToRgb requires a non-null RGB color object');
   }
-  const factor = clampPercent(tintPct) / 100;
+  const factor = clampPercentZeroFallback(tintPct) / 100;
   const tintChannel = (channel: number): number =>
     normalizeZero(Math.round(255 - (255 - clampByte(channel)) * factor));
   return {
@@ -346,7 +337,7 @@ export function blendSubtractiveInksToRgb(
     const r = rgb.r;
     const g = rgb.g;
     const b = rgb.b;
-    const tint = clampPercent(ink.tintPct) / 100;
+    const tint = clampPercentZeroFallback(ink.tintPct) / 100;
     redReflectance *= 1 - (1 - clampByte(r) / 255) * tint;
     greenReflectance *= 1 - (1 - clampByte(g) / 255) * tint;
     blueReflectance *= 1 - (1 - clampByte(b) / 255) * tint;

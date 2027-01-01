@@ -19,6 +19,21 @@ const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * 값이 배열인지 revoked Proxy 등 예외 상황에서도 안전하게 판별한다.
+ *
+ * @param value - 검사 대상 값
+ * @returns 배열이면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
+ * @throws 없음
+ */
+export const safeIsArray = (value: unknown): value is unknown[] => {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+};
+
+/**
  * 값이 plain object(`Object` 또는 `null` 프로토타입)인지 판별한다.
  *
  * @param value - 검사 대상 값
@@ -26,9 +41,14 @@ const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set([
  * @throws 없음
  */
 export const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -41,6 +61,31 @@ export const isPlainObjectRecord = (value: unknown): value is Record<string, unk
  */
 export const isPositiveFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * 후보 폭(mm) 목록에서 유한 양수(> 0)만 취해 최댓값을 반환한다.
+ * NaN, ±Infinity, 0, 음수, 비숫자는 모두 무시하며 유효값이 없으면 0을 반환한다.
+ *
+ * @param widths - 후보 폭(mm) 목록
+ * @returns 유효한 최댓값(mm), 유효값이 없으면 `0`
+ * @throws 없음
+ * @example
+ * ```ts
+ * maxPositiveFiniteMm([Infinity, 2, NaN, -5]); // 2
+ * maxPositiveFiniteMm([NaN, Infinity, 0]); // 0
+ * ```
+ */
+export const maxPositiveFiniteMm = (widths: ReadonlyArray<unknown>): number => {
+  let max = 0;
+  if (!safeIsArray(widths)) return max;
+  for (let i = 0; i < widths.length; i++) {
+    const w = widths[i];
+    if (isPositiveFiniteNumber(w) && w > max) {
+      max = w;
+    }
+  }
+  return max;
+};
 
 /**
  * 잉크 불투명도(solidity)를 0–1 유한 범위로 정규화하는 단일 SSOT.
@@ -220,9 +265,28 @@ export const safeCloneArray = (
   onThrow: "abort" | "skip" = "skip",
   preserveSparseIndices = false,
 ): unknown[] | undefined => {
-  const keys = Object.keys(source);
-  const preserveLength = preserveSparseIndices && source.length <= MAX_SAFE_CLONE_ARRAY_LENGTH;
-  const out: unknown[] = preserveLength ? new Array<unknown>(source.length) : [];
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return onThrow === "abort" ? undefined : [];
+  }
+  let sourceLength: number;
+  try {
+    sourceLength = source.length;
+  } catch {
+    return onThrow === "abort" ? undefined : [];
+  }
+  const hasValidLength =
+    typeof sourceLength === "number" &&
+    Number.isFinite(sourceLength) &&
+    Number.isInteger(sourceLength) &&
+    sourceLength >= 0;
+  const preserveLength =
+    preserveSparseIndices &&
+    hasValidLength &&
+    sourceLength <= MAX_SAFE_CLONE_ARRAY_LENGTH;
+  const out: unknown[] = preserveLength ? new Array<unknown>(sourceLength) : [];
   if (seen) seen.set(source, out);
   for (const key of keys) {
     const idx = Number(key);
@@ -256,12 +320,12 @@ export const safeDeepClonePlainValue = (
     return value;
   }
   if (depth > MAX_RECURSION_DEPTH) {
-    return onThrow === "abort" ? undefined : Array.isArray(value) ? [] : {};
+    return onThrow === "abort" ? undefined : safeIsArray(value) ? [] : {};
   }
   if (seen.has(value)) {
     return seen.get(value);
   }
-  if (Array.isArray(value)) {
+  if (safeIsArray(value)) {
     return safeCloneArray(
       value,
       (elem) => {

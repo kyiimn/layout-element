@@ -14,7 +14,7 @@
 import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
-import { isPositiveFiniteNumber, resolveOptionalPrintCmyk, resolveOptionalPrintColorSpec } from "./color-resolver";
+import { isPositiveFiniteNumber, maxPositiveFiniteMm, resolveOptionalPrintCmyk, resolveOptionalPrintColorSpec } from "./color-resolver";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -998,13 +998,12 @@ export class FrameEngine {
    */
   get effectiveEllipseStrokeWidthMm(): number {
     if (!this.isEllipse) return 0;
-    const t = Math.max(
+    return maxPositiveFiniteMm([
       this._data.borderTopWidth ?? 0,
       this._data.borderRightWidth ?? 0,
       this._data.borderBottomWidth ?? 0,
       this._data.borderLeftWidth ?? 0,
-    );
-    return t > 0 ? t : 0;
+    ]);
   }
 
   /**

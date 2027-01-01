@@ -162,50 +162,51 @@ export type CMYKColorSet = Record<string, ColorSwatchEntry>;
 
 /** 별색 잉크의 대체 색공간 정의. */
 export type SpotAlternateSpec =
-  | { model: 'cmyk'; cmyk: CMYKColor }
-  | { model: 'lab'; lab: LabColor; fallbackCmyk?: CMYKColor };
+  | { readonly model: 'cmyk'; readonly cmyk: CMYKColor }
+  | { readonly model: 'lab'; readonly lab: LabColor; readonly fallbackCmyk?: CMYKColor };
 
 /** 출력용 해석 색상 사양 (SC-D14 — 그라디언트 스톱 값으로 재사용 가능한 불변 구조). */
 export type PrintColorSpec =
-  | { kind: 'none' }
-  | { kind: 'paper' }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'paper' }
   | {
-      kind: 'process';
-      cmyk: CMYKColor;
-      overprint?: boolean;
-      overprintMode?: 0 | 1;
+      readonly kind: 'process';
+      readonly cmyk: CMYKColor;
+      readonly overprint?: boolean;
+      readonly overprintMode?: 0 | 1;
     }
   | {
-      kind: 'registration';
+      readonly kind: 'registration';
       /** 0–100 */
-      tint: number;
-      overprint?: boolean;
-      overprintMode?: 0 | 1;
+      readonly tint: number;
+      readonly overprint?: boolean;
+      readonly overprintMode?: 0 | 1;
     }
   | {
-      kind: 'spot';
-      spotName: string;
+      readonly kind: 'spot';
+      readonly spotName: string;
       /** 0–100 */
-      tint: number;
-      alternate: SpotAlternateSpec;
-      inkType?: InkType;
-      solidity?: number;
-      overprint?: boolean;
-      overprintMode?: 0 | 1;
+      readonly tint: number;
+      readonly alternate: SpotAlternateSpec;
+      readonly inkType?: InkType;
+      readonly solidity?: number;
+      readonly overprint?: boolean;
+      readonly overprintMode?: 0 | 1;
     }
   | {
-      kind: 'devicen';
-      colorants: Array<{
+      readonly kind: 'devicen';
+      readonly colorants: ReadonlyArray<{
         /** `'Cyan'|'Magenta'|'Yellow'|'Black'` 또는 spot 이름. */
-        name: string;
-        type: 'process' | 'spot';
+        readonly name: string;
+        readonly type: 'process' | 'spot';
         /** 0–100 */
-        tint: number;
-        alternate?: SpotAlternateSpec;
-        solidity?: number;
+        readonly tint: number;
+        readonly alternate?: SpotAlternateSpec;
+        readonly solidity?: number;
+        readonly inkType?: InkType;
       }>;
-      overprint?: boolean;
-      overprintMode?: 0 | 1;
+      readonly overprint?: boolean;
+      readonly overprintMode?: 0 | 1;
     };
 
 /** Ink Manager 개별 잉크 오버라이드. */

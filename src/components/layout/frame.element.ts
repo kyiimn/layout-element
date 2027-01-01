@@ -1,7 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
-import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName, maxPositiveFiniteMm } from "@/engine/color-resolver";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
@@ -1034,13 +1034,7 @@ export class LayoutFrameElement extends HTMLElement {
 
     const strokeMm = this._engine
       ? this._engine.effectiveEllipseStrokeWidthMm
-      : Math.max(
-          this.borderTopWidth,
-          this.borderRightWidth,
-          this.borderBottomWidth,
-          this.borderLeftWidth,
-          0,
-        );
+      : maxPositiveFiniteMm([this.borderTopWidth, this.borderRightWidth, this.borderBottomWidth, this.borderLeftWidth]);
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint);
     const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
     const hasBorder = this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
@@ -2353,13 +2347,12 @@ export class LayoutFrameElement extends HTMLElement {
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
       (topPx !== undefined || rightPx !== undefined || bottomPx !== undefined || leftPx !== undefined);
-    const maxWidth = Math.max(
+    const maxWidth = maxPositiveFiniteMm([
       this._borderTopWidth,
       this._borderRightWidth,
       this._borderBottomWidth,
       this._borderLeftWidth,
-      0,
-    );
+    ]);
     return {
       strokeWidthMm: maxWidth > 0 ? maxWidth : undefined,
       ppm,

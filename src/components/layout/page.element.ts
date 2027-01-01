@@ -80,6 +80,10 @@ export class ColorRegistrySingletonAdapter implements ColorRegistryEngine {
     return this._cr.ready;
   }
 
+  get revision(): number {
+    return this._cr.revision;
+  }
+
   init(colorSet: CMYKColorSet): void {
     void this._cr.init(colorSet);
   }

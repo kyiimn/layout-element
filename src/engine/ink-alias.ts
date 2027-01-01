@@ -7,15 +7,18 @@
 import {
   FORBIDDEN_ALIAS_TARGETS,
   FORBIDDEN_SWATCH_KEYS,
-  PDF_PROCESS_COLORANT_NAMES,
   type SpotInkOverride,
 } from "../types";
-import { breakPlateAliasCycles, tryNormalizeSwatchEntry } from "./color-resolver";
+import {
+  breakPlateAliasCycles,
+  hasValidBaseSwatchPayload,
+  tryNormalizeSwatchEntry,
+} from "./color-resolver";
 import {
   compareSpotPlateKeys,
   isForbiddenSwatchKey,
   isSameInkPlate,
-  isValidIdentifierString,
+  isValidInkAliasTargetName,
   isValidInkManagerKey,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
@@ -32,7 +35,12 @@ import {
   safeShallowClonePlainRecord,
 } from "./spot-color/safe-record";
 
-export { compareSpotPlateKeys, isSameInkPlate, isValidInkManagerKey };
+export {
+  compareSpotPlateKeys,
+  isSameInkPlate,
+  isValidInkAliasTargetName,
+  isValidInkManagerKey,
+};
 
 /** Prototype-pollution / reserved object keys forbidden in ink maps and swatch identifiers. */
 export const FORBIDDEN_INK_KEYS: ReadonlySet<string> = FORBIDDEN_SWATCH_KEYS;
@@ -59,18 +67,8 @@ export const isValidCustomSpotAliasSwatch = (
   if (normalized === undefined) return false;
   if (normalized.kind !== "base" || normalized.colorType !== "spot") return false;
   if (normalized.systemRole !== undefined) return false;
+  if (!hasValidBaseSwatchPayload(normalized)) return false;
   return normalizeSpotColorantName(resolveEffectiveSpotName(normalized.spotName, name)) !== null;
-};
-
-/**
- * Validates an `inkManager.inks[k].aliasTo` target name.
- * Allows exact PDF process colorants or valid PDF spot colorant names only.
- */
-export const isValidInkAliasTargetName = (name: string): boolean => {
-  if (isForbiddenSwatchKey(name)) return false;
-  if (!isValidIdentifierString(name)) return false;
-  if (INVALID_ALIAS_TARGETS.has(name)) return false;
-  return PDF_PROCESS_COLORANT_NAMES.has(name) || normalizeSpotColorantName(name) !== null;
 };
 
 /**

@@ -338,6 +338,7 @@ export class LayoutTableElement extends HTMLElement {
     for (const tr of this.items) {
       await tr.render();
     }
+    if (!this.isConnected) return;
     this._renderFootnoteAreas();
     resyncNoteSessionIfHost(this, this.editManager);
   }

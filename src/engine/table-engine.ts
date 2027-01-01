@@ -1361,6 +1361,7 @@ export class TableEngine {
     const footnoteArea = this._tableFootnoteArea;
     if (footnoteArea !== undefined && footnoteArea.result.blocks.length > 0) {
       const contentAbs = this._parentFrame.contentAbsRect;
+      const liveInkManager = this._getInkManager() ?? footnoteArea.resources.inkManager;
       const parts = buildFootnotePrintParts({
         glyphAreas: buildTableFootnoteGlyphAreas(this),
         absLeftMm: contentAbs.absLeft,
@@ -1368,7 +1369,7 @@ export class TableEngine {
         absTransform: tableTransform,
         colorRegistry: footnoteArea.resources.colorRegistry,
         fontLoader: footnoteArea.resources.fontLoader,
-        ...(footnoteArea.resources.inkManager !== undefined ? { inkManager: footnoteArea.resources.inkManager } : {}),
+        ...(liveInkManager !== undefined ? { inkManager: liveInkManager } : {}),
         fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
         fallbackTextStyle: footnoteArea.metricsEngine.declaredTextStyle,
         fallbackInheritStyle: footnoteArea.metricsEngine.inheritStyle,

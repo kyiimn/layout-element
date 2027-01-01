@@ -24,6 +24,25 @@ export const clampTintPercent = (tint: number | undefined | null): number => {
 };
 
 /**
+ * 유한 숫자를 [0, 100]으로 클램핑하고 -0을 +0으로 정규화한다.
+ * 비숫자/NaN/Infinity는 0으로 폴백한다 (색상 변환 채널·Lab L* 전용).
+ *
+ * @param value - 클램핑할 숫자
+ * @returns `[0, 100]` 범위의 정규화된 숫자
+ * @throws 없음
+ * @example
+ * ```ts
+ * clampPercentZeroFallback(-0); // 0
+ * clampPercentZeroFallback(NaN); // 0
+ * ```
+ */
+export const clampPercentZeroFallback = (value: number): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  const clamped = Math.max(0, Math.min(100, value));
+  return clamped === 0 ? 0 : clamped;
+};
+
+/**
  * Clamps a unit tint (`0..1`) using the shared non-finite policy.
  *
  * @param tint - Raw tint input (`undefined`/`null` means omitted).

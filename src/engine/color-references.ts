@@ -1271,6 +1271,23 @@ export const renameColorInDocumentData = (
   if (from !== to && doc.colors && safeHasOwn(doc.colors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
+  if (from !== to) {
+    const inks = doc.inkManager?.inks;
+    if (isPlainObjectRecord(inks)) {
+      const fromPlateKey = normalizeSpotPlateKey(from);
+      const toPlateKey = normalizeSpotPlateKey(to);
+      if (fromPlateKey !== toPlateKey) {
+        const inkKeys = safeObjectKeys(inks);
+        const hasFromOverride = inkKeys.some((key) => normalizeSpotPlateKey(key) === fromPlateKey);
+        const hasToOverride = inkKeys.some((key) => normalizeSpotPlateKey(key) === toPlateKey);
+        if (hasFromOverride && hasToOverride) {
+          throw new Error(
+            `Cannot rename swatch "${from}" to "${to}": inkManager.inks already has conflicting overrides`,
+          );
+        }
+      }
+    }
+  }
   if (from !== to && doc.colors && safeHasOwn(doc.colors, from)) {
     const rawFrom = safeReadProp(doc.colors, from);
     const fromNorm = rawFrom !== undefined ? tryNormalizeSwatchEntry(rawFrom as ColorSwatchEntry) : undefined;
@@ -1321,6 +1338,27 @@ export const renameColorInDocumentData = (
               throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);
             }
           }
+        }
+      }
+    } else {
+      const targetPlateKey = normalizeSpotPlateKey(to);
+      for (const [existingKey, existingRaw] of safeObjectEntries(doc.colors)) {
+        if (existingKey === from || isForbiddenSwatchKey(existingKey)) continue;
+        const existingNorm = tryNormalizeSwatchEntry(existingRaw as ColorSwatchEntry);
+        if (
+          existingNorm?.kind !== "base" ||
+          existingNorm.colorType !== "spot" ||
+          existingNorm.systemRole !== undefined
+        ) {
+          continue;
+        }
+        if (normalizeSpotPlateKey(existingKey) === targetPlateKey) {
+          throw new Error(`Cannot rename swatch "${from}" to colliding spot plate key "${to}"`);
+        }
+        const existingSpotName = safeReadProp(existingNorm, "spotName") as string | undefined;
+        const existingEffective = resolveEffectiveSpotName(existingSpotName, existingKey);
+        if (existingEffective !== undefined && normalizeSpotPlateKey(existingEffective) === targetPlateKey) {
+          throw new Error(`Cannot rename swatch "${from}" to colliding spot plate "${to}"`);
         }
       }
     }

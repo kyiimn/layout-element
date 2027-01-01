@@ -18,6 +18,7 @@ import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutPageElement } from "./page.element";
 import type { LayoutTableCellElement } from "./td.element";
 import { LayoutImageElement } from "./image.element";
+import { LayoutColumnElement } from "./column.element";
 import { updateLockupBoxOverlay, type LockupBoxMember } from "@/utils/lockup-box";
 import { createSvgRect } from "@/utils/guide-overlay";
 import { ensureDomShims } from "./dom-test-shims";
@@ -3798,6 +3799,190 @@ describe("Common Spot Color Engine — Unified DOM Surface Parity (CE-M-E)", () 
       tf._model.computeColumnRuleSegments = origSegs;
       await ColorRegistry.getInstance().init(colorSet);
       docEl.remove();
+    }
+  });
+
+  it("P73-M-E: default/empty underline and breakline decorations stay visible while [None] hides", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const column = document.createElement("x-layout-column") as LayoutColumnElement;
+    const renderDeco = (colorName: string, color: string): HTMLDivElement | null => {
+      const created: HTMLDivElement[] = [];
+      const partEl = {
+        querySelector: () => null,
+        querySelectorAll: () => created,
+        appendChild: (el: HTMLDivElement) => {
+          created.push(el);
+          return el;
+        },
+      } as unknown as HTMLDivElement;
+      const part = {
+        content: "A",
+        decorationRects: [
+          {
+            kind: "underline",
+            x: 0,
+            y: 0,
+            width: 5,
+            height: 0.25,
+            color,
+            colorName,
+            colorTint: 100,
+            colorOverprint: false,
+          },
+        ],
+      } as never;
+      (
+        LayoutColumnElement.prototype as unknown as {
+          _renderDecorationRects(el: HTMLDivElement, p: never): void;
+        }
+      )._renderDecorationRects.call(column, partEl, part);
+      return created[0] ?? null;
+    };
+
+    for (const colorName of ["", "default", " default "]) {
+      const deco = renderDeco(colorName, "#000000");
+      expect(deco?.style.display).toBe("");
+      expect(deco?.style.backgroundColor).not.toBe("transparent");
+    }
+    const hiddenDeco = renderDeco("[None]", "transparent");
+    expect(hiddenDeco?.style.display).toBe("none");
+
+    const makeOptimisticSpan = (
+      effectiveTextStyle: Record<string, unknown>,
+      declaredTextStyle: Record<string, unknown>,
+    ): HTMLDivElement | null => {
+      const span = document.createElement("span");
+      const fakeController = {
+        _textFrame: {
+          model: {
+            fontSize: 4,
+            effectiveTextStyle,
+            declaredTextStyle,
+            inheritStyle: {},
+          },
+        },
+      };
+      (
+        TextEditController.prototype as unknown as {
+          _applyOptimisticDecorations(
+            this: typeof fakeController,
+            span: HTMLSpanElement,
+            lineMaxFontSize: number,
+            inlineStyle: TextInlineStyle | undefined,
+            forceUnderline?: boolean,
+          ): void;
+        }
+      )._applyOptimisticDecorations.call(fakeController, span, 4, undefined, false);
+      return span.querySelector<HTMLDivElement>('div[data-deco-key="opt-underline"]');
+    };
+
+    const defaultUnderline = makeOptimisticSpan(
+      { fontSize: 4, underline: true, breakline: true, underlineColor: "default", breaklineColor: "default" },
+      { underlineColor: "default", breaklineColor: "default" },
+    );
+    expect(defaultUnderline?.style.display).toBe("");
+    const noneUnderline = makeOptimisticSpan(
+      { fontSize: 4, underline: true, underlineColor: "[None]" },
+      { underlineColor: "[None]" },
+    );
+    expect(noneUnderline?.style.display).toBe("none");
+  });
+
+  it("P73-M-K: discards stale FontLoader.init() loads that resolve out of order", async () => {
+    const { FontLoader } = await import("@/resource/font-loader");
+    const g = globalThis as Record<string, unknown>;
+    const pendingLoads: Array<() => void> = [];
+    const prevFontFace = g.FontFace;
+    const docRecord = document as unknown as Record<string, unknown>;
+    const prevFonts = docRecord.fonts;
+    class FakeFontFace {
+      family: string;
+      source: string;
+      constructor(family: string, source: string) {
+        this.family = family;
+        this.source = source;
+      }
+      load(): Promise<unknown> {
+        return new Promise((resolveLoad) => {
+          pendingLoads.push(() => resolveLoad({ family: this.family }));
+        });
+      }
+    }
+    g.FontFace = FakeFontFace;
+    docRecord.fonts = { clear: () => undefined, add: () => undefined };
+    try {
+      const loader = FontLoader.getInstance();
+      const loaderInternal = loader as unknown as {
+        _parseFonts: (fonts: unknown) => Promise<void>;
+      };
+      const originalParseFonts = loaderInternal._parseFonts;
+      loaderInternal._parseFonts = async () => undefined;
+      try {
+      const loadA = loader.init([{ family: "FontA", base64Data: "AA==" }]);
+      await Promise.resolve();
+      const loadB = loader.init([{ family: "FontB", base64Data: "AA==" }]);
+      await Promise.resolve();
+      expect(pendingLoads.length).toBeGreaterThanOrEqual(2);
+      pendingLoads[1]!();
+      await loadB;
+      pendingLoads[0]!();
+      await loadA;
+      const faces = (loader as unknown as { _fontFaces: Array<{ name: string }> })._fontFaces;
+      expect(faces.map((face) => face.name)).toEqual(["FontB"]);
+      } finally {
+        loaderInternal._parseFonts = originalParseFonts;
+      }
+    } finally {
+      if (prevFontFace === undefined) delete g.FontFace;
+      else g.FontFace = prevFontFace;
+      if (prevFonts === undefined) delete docRecord.fonts;
+      else docRecord.fonts = prevFonts;
+    }
+  });
+
+  it("P73-M-K: discards stale image loads when url changes or clears", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const loadedImages: Array<{
+      crossOrigin: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      src: string;
+    }> = [];
+    class FakeImage {
+      crossOrigin = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+      constructor() {
+        loadedImages.push(this);
+      }
+    }
+    const prevImage = g.Image;
+    g.Image = FakeImage;
+    try {
+      const img = document.createElement("x-layout-image") as LayoutImageElement;
+      const internal = img as unknown as {
+        _loadImage(src: string): Promise<HTMLImageElement | null>;
+      };
+      const staleLoad = internal._loadImage("urlA");
+      img.url = "urlB";
+      expect(loadedImages.length).toBe(1);
+      loadedImages[0]!.onload?.();
+      expect(await staleLoad).toBeNull();
+
+      const freshLoad = internal._loadImage("urlB");
+      expect(loadedImages.length).toBe(2);
+      loadedImages[1]!.onload?.();
+      expect(await freshLoad).toBe(loadedImages[1]);
+
+      const clearedLoad = internal._loadImage("urlC");
+      expect(loadedImages.length).toBe(3);
+      img.url = undefined;
+      loadedImages[2]!.onload?.();
+      expect(await clearedLoad).toBeNull();
+    } finally {
+      if (prevImage === undefined) delete g.Image;
+      else g.Image = prevImage;
     }
   });
 });

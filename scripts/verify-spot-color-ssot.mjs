@@ -89,6 +89,12 @@ const violations = [];
 const S2_SINGLE_ATTR_METHODS = new Set(['setAttribute', 'removeAttribute', 'toggleAttribute']);
 const S2_NS_ATTR_METHODS = new Set(['setAttributeNS', 'removeAttributeNS']);
 const S2_NODE_ATTR_METHODS = new Set(['setAttributeNode', 'setAttributeNodeNS', 'setNamedItem']);
+const S2_DATASET_ASSIGN_OPS = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+]);
 const FN_INVOKE_METHODS = new Set(['call', 'apply', 'bind']);
 const S3_LOW_LEVEL_FUNCS = new Set(['isVisibleColorOverprint', 'isTextFillOverprintActive']);
 const S4_LOW_LEVEL_FUNCS = new Set(['isZeroInkPrintColorSpec']);
@@ -156,13 +162,62 @@ function extractMemberName(expr, constStrings) {
   return undefined;
 }
 
-function isDatasetExpression(expr, constStrings) {
+function isDatasetExpression(expr, constStrings, datasetAliases) {
   const unwrapped = unwrapExpression(expr);
+  if (!unwrapped) return false;
+  if (ts.isIdentifier(unwrapped)) {
+    return datasetAliases?.has(unwrapped.text) === true;
+  }
   if (ts.isPropertyAccessExpression(unwrapped)) {
     return unwrapped.name.text === 'dataset';
   }
   if (ts.isElementAccessExpression(unwrapped)) {
     return extractStaticString(unwrapped.argumentExpression, constStrings) === 'dataset';
+  }
+  return false;
+}
+
+function isStringPrototypeReceiver(expr) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped || typeof unwrapped.kind !== 'number') return false;
+  if (!ts.isPropertyAccessExpression(unwrapped)) return false;
+  const recv = unwrapExpression(unwrapped.expression);
+  return ts.isIdentifier(recv) && recv.text === 'String' && unwrapped.name.text === 'prototype';
+}
+
+function isObjectAssignCallee(expr, constStrings) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped) return false;
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    const recv = unwrapExpression(unwrapped.expression);
+    return ts.isIdentifier(recv) && recv.text === 'Object' && unwrapped.name.text === 'assign';
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    const recv = unwrapExpression(unwrapped.expression);
+    return (
+      ts.isIdentifier(recv) &&
+      recv.text === 'Object' &&
+      extractStaticString(unwrapped.argumentExpression, constStrings) === 'assign'
+    );
+  }
+  return false;
+}
+
+function objectLiteralHasOverprint(expr, constStrings) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped || !ts.isObjectLiteralExpression(unwrapped)) return false;
+  for (const prop of unwrapped.properties) {
+    if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+      const name = prop.name;
+      if (ts.isIdentifier(name) && name.text === 'overprint') return true;
+      if (ts.isStringLiteral(name) && name.text === 'overprint') return true;
+      if (
+        ts.isComputedPropertyName(name) &&
+        extractStaticString(name.expression, constStrings) === 'overprint'
+      ) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -175,6 +230,8 @@ function scanFile(file, rel) {
   const constStrings = new Map();
   /** Local identifier -> canonical imported/destructured symbol name. */
   const localAliases = new Map();
+  /** Identifiers referring to an element's `dataset` object. */
+  const datasetAliases = new Set();
 
   // Pass 1: Collect import aliases, destructured DOM attribute methods, and static const strings.
   const collectMeta = (node) => {
@@ -191,31 +248,38 @@ function scanFile(file, rel) {
       }
     }
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      const isConst =
-        node.parent &&
-        ts.isVariableDeclarationList(node.parent) &&
-        (node.parent.flags & ts.NodeFlags.Const) !== 0;
       if (ts.isIdentifier(node.name)) {
-        if (isConst) {
-          const strVal = extractStaticString(node.initializer, constStrings);
-          if (strVal !== undefined) {
-            constStrings.set(node.name.text, strVal);
-          }
+        const strVal = extractStaticString(node.initializer, constStrings);
+        if (strVal !== undefined) {
+          constStrings.set(node.name.text, strVal);
         }
         const init = unwrapExpression(node.initializer);
+        if (
+          init &&
+          ts.isPropertyAccessExpression(init) &&
+          init.name.text === 'normalize' &&
+          isStringPrototypeReceiver(init.expression)
+        ) {
+          localAliases.set(node.name.text, 'normalize');
+        }
         const memberName = extractMemberName(init, constStrings);
         if (
           memberName &&
           (S2_SINGLE_ATTR_METHODS.has(memberName) ||
             S2_NS_ATTR_METHODS.has(memberName) ||
             S3_LOW_LEVEL_FUNCS.has(memberName) ||
-            S4_LOW_LEVEL_FUNCS.has(memberName))
+            S4_LOW_LEVEL_FUNCS.has(memberName) ||
+            memberName === 'normalize')
         ) {
           localAliases.set(node.name.text, memberName);
         } else if (ts.isIdentifier(init) && localAliases.has(init.text)) {
           localAliases.set(node.name.text, localAliases.get(init.text));
         }
+        if (isDatasetExpression(node.initializer, constStrings, datasetAliases)) {
+          datasetAliases.add(node.name.text);
+        }
       } else if (ts.isObjectBindingPattern(node.name)) {
+        const initializerIsStringPrototype = isStringPrototypeReceiver(node.initializer);
         for (const el of node.name.elements) {
           if (!ts.isIdentifier(el.name)) continue;
           const propName = el.propertyName
@@ -233,6 +297,10 @@ function scanFile(file, rel) {
               S4_LOW_LEVEL_FUNCS.has(propName))
           ) {
             localAliases.set(el.name.text, propName);
+          } else if (propName === 'dataset') {
+            datasetAliases.add(el.name.text);
+          } else if (propName === 'normalize' && initializerIsStringPrototype) {
+            localAliases.set(el.name.text, 'normalize');
           }
         }
       }
@@ -261,7 +329,7 @@ function scanFile(file, rel) {
 
       // S-1: .normalize("NFC") or .normalize() (default NFC) or ['normalize'](...) or .normalize.call/apply/bind(...)
       if (
-        memberName === 'normalize' &&
+        (memberName === 'normalize' || resolvedName === 'normalize') &&
         rel !== PLATE_IDENTITY_REL &&
         (arg0 === 'NFC' || node.arguments.length === 0 || isUndefinedExpr(node.arguments[0]))
       ) {
@@ -273,7 +341,9 @@ function scanFile(file, rel) {
         (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
       ) {
         const recv = unwrapExpression(callee.expression);
-        if (extractMemberName(recv, constStrings) === 'normalize') {
+        const recvName = extractMemberName(recv, constStrings) ??
+          (ts.isIdentifier(recv) ? localAliases.get(recv.text) : undefined);
+        if (recvName === 'normalize') {
           const isApply = memberName === 'apply';
           const modeArg = isApply
             ? (node.arguments.length >= 2 && ts.isArrayLiteralExpression(unwrapExpression(node.arguments[1]))
@@ -322,6 +392,14 @@ function scanFile(file, rel) {
         if (S2_NODE_ATTR_METHODS.has(resolvedName)) {
           violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}() 직접 호출`);
         }
+        if (
+          isObjectAssignCallee(node.expression, constStrings) &&
+          node.arguments.length >= 2 &&
+          isDatasetExpression(node.arguments[0], constStrings, datasetAliases) &&
+          objectLiteralHasOverprint(node.arguments[1], constStrings)
+        ) {
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 Object.assign(dataset, { overprint }) 직접 호출`);
+        }
       }
 
       // S-3: low-level overprint predicate direct/aliased call
@@ -339,13 +417,13 @@ function scanFile(file, rel) {
     if (isS2Scope(rel)) {
       if (
         ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        S2_DATASET_ASSIGN_OPS.has(node.operatorToken.kind)
       ) {
         const lhs = unwrapExpression(node.left);
         if (
           (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) &&
           extractMemberName(lhs, constStrings) === 'overprint' &&
-          isDatasetExpression(lhs.expression, constStrings)
+          isDatasetExpression(lhs.expression, constStrings, datasetAliases)
         ) {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
           violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 dataset.overprint 직접 대입`);
@@ -356,7 +434,7 @@ function scanFile(file, rel) {
         if (
           (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) &&
           extractMemberName(target, constStrings) === 'overprint' &&
-          isDatasetExpression(target.expression, constStrings)
+          isDatasetExpression(target.expression, constStrings, datasetAliases)
         ) {
           const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
           violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 dataset.overprint 직접 삭제`);

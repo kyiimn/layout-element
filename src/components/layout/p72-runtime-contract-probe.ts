@@ -345,3 +345,158 @@ export const runP72DomRuntimeContracts = async (): Promise<void> => {
     else g.SVGElement = prevSVG;
   }
 };
+
+/**
+ * Patch 73 DOM 런타임 계약 프로브 (`P73-M-E`).
+ *
+ * `maxPositiveFiniteMm` SSOT가 `FrameElement` 둥근 테두리와 `FrameEngine`
+ * 타원 스트로크 두께에서 `Infinity`/`NaN` 을 무시하고 유효 변 폭을 유지하는지
+ * 경량 스텁으로 검증한다.
+ *
+ * @returns 없음 — 실패 시 `AssertionError` 를 던진다
+ * @throws {AssertionError} 계약 위반 시
+ * @example
+ * ```ts
+ * await runP73DomRuntimeContracts();
+ * ```
+ */
+export const runP73DomRuntimeContracts = async (): Promise<void> => {
+  const g = globalThis as Record<string, unknown>;
+  class HTMLElementStub {
+    isConnected = false;
+    shadowRoot: unknown = null;
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    setAttribute(): void {}
+    removeAttribute(): void {}
+    getAttribute(): string | null {
+      return null;
+    }
+    querySelector(): Element | null {
+      return null;
+    }
+    querySelectorAll(): Element[] {
+      return [];
+    }
+    appendChild(): void {}
+    remove(): void {}
+    dispatchEvent(): boolean {
+      return true;
+    }
+    closest(): Element | null {
+      return null;
+    }
+  }
+  const prevHTMLElement = g.HTMLElement;
+  const prevElement = g.Element;
+  const prevCustomElements = g.customElements;
+  const prevCSS = g.CSS;
+  const prevSVG = g.SVGElement;
+  g.HTMLElement = HTMLElementStub;
+  g.Element = HTMLElementStub;
+  g.customElements = { define: () => undefined, get: () => undefined };
+  g.CSS = { escape: (s: string) => s };
+  g.SVGElement = HTMLElementStub;
+
+  try {
+    const { LayoutFrameElement } = await import("@/components/layout/frame.element");
+    const frameProto = LayoutFrameElement.prototype as unknown as {
+      _resolveRoundedBorderOverprintInput(this: unknown, ppm: number): {
+        strokeWidthMm: number | undefined;
+        ppm: number;
+        geometryVisible: boolean;
+      };
+    };
+    const ppm = 96 / 25.4;
+    const makeBorderHost = (top: number, right: number, bottom = 0, left = 0) => {
+      const host = Object.create(LayoutFrameElement.prototype) as Record<string, unknown>;
+      Object.assign(host, {
+        _borderTopWidth: top,
+        _borderRightWidth: right,
+        _borderBottomWidth: bottom,
+        _borderLeftWidth: left,
+        _borderStyle: "solid",
+        _borderColor: "SpotA",
+        _borderTint: undefined,
+        _hasVisibleBorderColor: () => true,
+      });
+      return host;
+    };
+    const infiniteTop = frameProto._resolveRoundedBorderOverprintInput.call(
+      makeBorderHost(Number.POSITIVE_INFINITY, 2),
+      ppm,
+    );
+    assert.equal(infiniteTop.strokeWidthMm, 2);
+    assert.equal(infiniteTop.geometryVisible, true);
+    assert.equal(infiniteTop.ppm, ppm);
+
+    const nanTop = frameProto._resolveRoundedBorderOverprintInput.call(
+      makeBorderHost(Number.NaN, 2),
+      ppm,
+    );
+    assert.equal(nanTop.strokeWidthMm, 2);
+    assert.equal(nanTop.geometryVisible, true);
+
+    const allInvalid = frameProto._resolveRoundedBorderOverprintInput.call(
+      makeBorderHost(Number.POSITIVE_INFINITY, Number.NaN),
+      ppm,
+    );
+    assert.equal(allInvalid.strokeWidthMm, undefined);
+    assert.equal(allInvalid.geometryVisible, false);
+
+    const { FrameEngine } = await import("@/engine/frame-engine");
+    const ellipseGetter = Object.getOwnPropertyDescriptor(
+      FrameEngine.prototype,
+      "effectiveEllipseStrokeWidthMm",
+    )?.get;
+    assert.equal(typeof ellipseGetter, "function");
+    const makeEllipseHost = (top: number, right: number, bottom: number, left: number) => {
+      const host = Object.create(FrameEngine.prototype) as Record<string, unknown>;
+      Object.defineProperty(host, "_data", {
+        configurable: true,
+        value: {
+          shape: "ellipse",
+          borderTopWidth: top,
+          borderRightWidth: right,
+          borderBottomWidth: bottom,
+          borderLeftWidth: left,
+        },
+      });
+      return host;
+    };
+    assert.equal(
+      ellipseGetter!.call(
+        makeEllipseHost(Number.POSITIVE_INFINITY, 2, 0, 0),
+      ),
+      2,
+    );
+    assert.equal(
+      ellipseGetter!.call(
+        makeEllipseHost(Number.NaN, 2, Number.NaN, 0),
+      ),
+      2,
+    );
+    assert.equal(
+      ellipseGetter!.call(
+        makeEllipseHost(
+          Number.POSITIVE_INFINITY,
+          Number.NaN,
+          Number.NaN,
+          Number.NaN,
+        ),
+      ),
+      0,
+    );
+  } finally {
+    if (prevHTMLElement === undefined) delete g.HTMLElement;
+    else g.HTMLElement = prevHTMLElement;
+    if (prevElement === undefined) delete g.Element;
+    else g.Element = prevElement;
+    if (prevCustomElements === undefined) delete g.customElements;
+    else g.customElements = prevCustomElements;
+    if (prevCSS === undefined) delete g.CSS;
+    else g.CSS = prevCSS;
+    if (prevSVG === undefined) delete g.SVGElement;
+    else g.SVGElement = prevSVG;
+  }
+};

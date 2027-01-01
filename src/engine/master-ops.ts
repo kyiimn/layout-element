@@ -396,6 +396,7 @@ export const updateMasterPage = (
             ...(convertedBase.bleedRight !== undefined && { bleedRight: convertedBase.bleedRight }),
             ...(convertedBase.bleedBottom !== undefined && { bleedBottom: convertedBase.bleedBottom }),
             ...(convertedBase.bleedLeft !== undefined && { bleedLeft: convertedBase.bleedLeft }),
+            ...(convertedBase.styleName !== undefined && { styleName: convertedBase.styleName }),
             ...(convertedBase.textStyle !== undefined && { textStyle: convertedBase.textStyle }),
             ...(convertedBase.paragraphStyle !== undefined && { paragraphStyle: convertedBase.paragraphStyle }),
           }),
@@ -405,6 +406,14 @@ export const updateMasterPage = (
   }
 
   const targetParagraphStyle = (target as MasterPageData & { paragraphStyle?: unknown }).paragraphStyle;
+  const targetStyleName = (target as MasterPageData & { styleName?: unknown }).styleName;
+  const nextMasterTextStyle = patch.textStyle !== undefined ? patch.textStyle : target.textStyle;
+  const nextMasterParagraphStyle =
+    patch.paragraphStyle !== undefined ? patch.paragraphStyle : targetParagraphStyle;
+  const nextMasterStyleName =
+    patch.styleName !== undefined
+      ? (patch.styleName === null || patch.styleName === '' ? undefined : patch.styleName)
+      : targetStyleName;
   const updatedMaster: MasterPageData = {
     id: target.id,
     prefix: patch.prefix !== undefined ? patch.prefix.trim() : target.prefix,
@@ -412,8 +421,9 @@ export const updateMasterPage = (
     ...(nextBasedOn !== undefined && { basedOnMasterId: nextBasedOn }),
     pages: nextPages,
     ...(target.lockups && target.lockups.length > 0 && { lockups: target.lockups }),
-    ...(target.textStyle !== undefined && { textStyle: target.textStyle }),
-    ...(targetParagraphStyle !== undefined && { paragraphStyle: targetParagraphStyle }),
+    ...(nextMasterStyleName !== undefined && { styleName: nextMasterStyleName }),
+    ...(nextMasterTextStyle !== undefined && { textStyle: nextMasterTextStyle }),
+    ...(nextMasterParagraphStyle !== undefined && { paragraphStyle: nextMasterParagraphStyle }),
   };
 
   const nextMasters = masters.map((m, idx) => (idx === targetIdx ? updatedMaster : m));

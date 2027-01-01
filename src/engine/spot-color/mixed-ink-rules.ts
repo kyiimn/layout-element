@@ -21,7 +21,12 @@ import {
   isValidIdentifierString,
   normalizeSpotPlateKey,
 } from "./plate-identity";
-import { isPlainObjectRecord } from "./safe-record";
+import {
+  isPlainObjectRecord,
+  safeIsArray,
+  safeReadProp,
+  safeShallowClonePlainRecord,
+} from "./safe-record";
 
 type MixedInkGroupInk = MixedInkGroupDef["inks"][number];
 
@@ -64,31 +69,57 @@ export const mergeMixedInkComponentsByPlate = (
   resolvePlateKey?: (comp: MixedInkComponent) => string,
 ): MixedInkComponent[] => {
   const merged: MixedInkComponent[] = [];
-  const indexByKey = new Map<string, number>();
+  if (!safeIsArray(components)) return merged;
+  let keys: string[];
+  try {
+    keys = Object.keys(components);
+  } catch {
+    return merged;
+  }
+  const validIndices: number[] = [];
+  for (const key of keys) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
+    validIndices.push(idx);
+  }
+  validIndices.sort((a, b) => a - b);
 
-  for (const comp of components) {
-    if (!comp || typeof comp !== "object") {
-      merged.push(comp);
+  const indexByKey = new Map<string, number>();
+  for (const idx of validIndices) {
+    const comp = safeReadProp(components, String(idx));
+    if (comp === undefined) {
+      merged.push(undefined as unknown as MixedInkComponent);
       continue;
     }
-    const key =
-      comp.type === "process"
-        ? `process:${comp.name}`
-        : `spot:${resolvePlateKey ? resolvePlateKey(comp) : normalizeSpotPlateKey(comp.name)}`;
+    if (!isPlainObjectRecord(comp)) continue;
+    const type = safeReadProp(comp, "type");
+    const name = safeReadProp(comp, "name");
+    const rawTint = safeReadProp(comp, "tint");
+    if (type !== "process" && type !== "spot") continue;
+    if (typeof name !== "string" || name.trim() === "") continue;
+    const base = safeShallowClonePlainRecord(comp, "skip");
+    if (base === undefined) continue;
+    const normalizedTint = clampTintPercent(rawTint as number | undefined | null);
+    const candidate = { ...base, type, name, tint: normalizedTint } as MixedInkComponent;
+    let plateKey: string;
+    try {
+      plateKey = resolvePlateKey ? resolvePlateKey(candidate) : normalizeSpotPlateKey(name);
+    } catch {
+      plateKey = normalizeSpotPlateKey(name);
+    }
+    if (typeof plateKey !== "string") plateKey = normalizeSpotPlateKey(name);
+    const key = type === "process" ? `process:${name}` : `spot:${plateKey}`;
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== undefined) {
       const existing = merged[existingIdx]!;
       merged[existingIdx] = {
         ...existing,
-        tint: combineSubtractiveTintPercent(existing.tint, comp.tint),
+        tint: combineSubtractiveTintPercent(existing.tint, normalizedTint),
       };
       continue;
     }
     indexByKey.set(key, merged.length);
-    merged.push({
-      ...comp,
-      tint: clampTintPercent(comp.tint),
-    });
+    merged.push(candidate);
   }
 
   return merged;

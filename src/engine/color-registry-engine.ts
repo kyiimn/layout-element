@@ -49,6 +49,11 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
     return this._resolver.ready;
   }
 
+  /** 색상 셋 변경마다 단조 증가하는 리비전. */
+  get revision(): number {
+    return this._resolver.revision;
+  }
+
   /**
    * 색상 데이터로 초기화한다 (동기).
    *

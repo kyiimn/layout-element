@@ -390,6 +390,8 @@ export type ParsedFont = {
 export type ColorRegistryEngine = {
   /** 초기화 완료 여부 */
   readonly ready: boolean;
+  /** 색상 셋·스타일 리소스 변경마다 단조 증가하는 리비전. */
+  readonly revision?: number;
   /**
    * 색상 데이터로 초기화한다 (동기).
    * @param colorSet - CMYK 색상 정의

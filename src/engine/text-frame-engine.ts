@@ -12,7 +12,7 @@ import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import { isPositiveFiniteNumber, isPrototypePollutionKey, isSkippableShapePaintColorName, normalizeReservedLookupName } from "./color-resolver";
-import { SYSTEM_SWATCH_BLACK } from "@/types";
+import { SYSTEM_SWATCH_BLACK, type InkManagerConfig } from "@/types";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -601,6 +601,8 @@ export class TextFrameEngine {
     effParagraphStyleRef?: ParagraphStyle;
     stylesRef?: readonly NamedStyleDefinition[];
     paragraphsRef?: ParagraphBlockStyle[];
+    colorRev: number;
+    inkManagerRef: InkManagerConfig | undefined;
   } | null = null;
 
   /**
@@ -2508,7 +2510,9 @@ export class TextFrameEngine {
         || this._layoutCache.effTextStyleRef !== this.effectiveTextStyle
         || this._layoutCache.effParagraphStyleRef !== this.effectiveParagraphStyle
         || this._layoutCache.stylesRef !== this._namedStyles
-        || this._layoutCache.paragraphsRef !== this._paragraphs) {
+        || this._layoutCache.paragraphsRef !== this._paragraphs
+        || this._layoutCache.colorRev !== (this._resources.colorRegistry.revision ?? 0)
+        || this._layoutCache.inkManagerRef !== this._resources.inkManager) {
         this._refreshInlineStylesOnly();
       }
       this._caretHint = undefined;
@@ -2610,6 +2614,8 @@ export class TextFrameEngine {
       effParagraphStyleRef: this.effectiveParagraphStyle,
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
+      colorRev: this._resources.colorRegistry.revision ?? 0,
+      inkManagerRef: this._resources.inkManager,
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -2685,6 +2691,11 @@ export class TextFrameEngine {
     this._computePerLineHeights();
     this._computeDecorations();
     this._computeVariableRects();
+    this._drawListCache = null;
+    if (this._layoutCache !== null) {
+      this._layoutCache.colorRev = this._resources.colorRegistry.revision ?? 0;
+      this._layoutCache.inkManagerRef = this._resources.inkManager;
+    }
   }
 
   /**
@@ -3107,6 +3118,8 @@ export class TextFrameEngine {
       effParagraphStyleRef: this.effectiveParagraphStyle,
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
+      colorRev: this._resources.colorRegistry.revision ?? 0,
+      inkManagerRef: this._resources.inkManager,
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -5427,6 +5440,9 @@ export class TextFrameEngine {
     this._missingGlyphsCache = null;
     this._missingGlyphDetectCache.clear();
     this._invalidateListMarkerCaches();
+    this._charOuterStyleCache = new _LRU(5000);
+    this._charFlatStyleTextCache = new _LRU(5000);
+    this._charFlatStyleTopCache = new _LRU(5000);
   }
 
   /**
@@ -5664,7 +5680,7 @@ export class TextFrameEngine {
     const { name, tint: outlineTint } =
       resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
     const outlineColorName = isPositiveFiniteNumber(ol) ? name : '';
-    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}`;
+    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}|r${this._resources.colorRegistry.revision ?? 0}`;
   }
 
   /**

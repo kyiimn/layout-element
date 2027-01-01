@@ -525,9 +525,15 @@ export class DocumentEngine {
     };
     let anyStylesChanged = false;
     for (const pe of this._pageEngines) {
+      const hasPriorDocDefaults =
+        Object.prototype.hasOwnProperty.call(pe.docDefaults, "textStyle") ||
+        Object.prototype.hasOwnProperty.call(pe.docDefaults, "paragraphStyle");
       const stylesChanged =
         pe.docDefaults.styles !== docDefaults.styles ||
-        pe.docDefaults.styleName !== docDefaults.styleName;
+        pe.docDefaults.styleName !== docDefaults.styleName ||
+        (hasPriorDocDefaults &&
+          (pe.docDefaults.textStyle !== docDefaults.textStyle ||
+            pe.docDefaults.paragraphStyle !== docDefaults.paragraphStyle));
       const resourcesChanged = pe.docDefaults.inkManager !== docDefaults.inkManager;
       pe.docDefaults = docDefaults;
       // styles는 편집 세션 중 불변(T8)이므로 참조가 바뀐 최초 주입·재주입 시에만
@@ -538,8 +544,13 @@ export class DocumentEngine {
         pe.relayoutWithLiveChildren();
       }
     }
-    if (anyStylesChanged && this._data.stories?.length) {
-      this.relayoutThreads(undefined, undefined, true);
+    if (anyStylesChanged) {
+      if (this._data.stories?.length) {
+        this.relayoutThreads(undefined, undefined, true);
+      }
+      if (this._data.tableStories?.length) {
+        this._layoutTableStories();
+      }
     }
   }
 

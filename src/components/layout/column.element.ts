@@ -16,7 +16,7 @@ import { type InheritStyle } from "@/types";
 import {
   computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
-  isSkippableShapePaintColorName,
+  isSkippableImplicitBlackPaintColorName,
   isSkippableTextOutlineColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
@@ -505,7 +505,7 @@ export class LayoutColumnElement extends HTMLElement {
       // 빈 문자열이 유입된 방어 경로에서도 transparent가 되지 않도록 currentColor를 명시 지정한다.
       const needBg = rect.color !== '' ? rect.color : 'currentColor';
       if (decoEl.style.backgroundColor !== needBg) decoEl.style.backgroundColor = needBg;
-      decoEl.style.display = (isSkippableShapePaintColorName(rect.colorName) || rect.color === 'transparent') ? 'none' : '';
+      decoEl.style.display = (isSkippableImplicitBlackPaintColorName(rect.colorName) || rect.color === 'transparent') ? 'none' : '';
     }
 
     for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
