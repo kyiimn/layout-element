@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/components";
-import type { CMYKColorSet, TextInlineStyle } from "@/types";
+import type { CMYKColorSet, DocumentData, TextInlineStyle } from "@/types";
+
 import { ColorRegistry } from "@/resource/color-registry";
 import {
   isTextFillOverprintActive,
@@ -3845,7 +3846,7 @@ describe("Common Spot Color Engine — Unified DOM Surface Parity (CE-M-E)", () 
       expect(deco?.style.backgroundColor).not.toBe("transparent");
     }
     const hiddenDeco = renderDeco("[None]", "transparent");
-    expect(hiddenDeco?.style.display).toBe("none");
+    expect(hiddenDeco).toBeNull();
 
     const makeOptimisticSpan = (
       effectiveTextStyle: Record<string, unknown>,
@@ -3980,6 +3981,301 @@ describe("Common Spot Color Engine — Unified DOM Surface Parity (CE-M-E)", () 
       img.url = undefined;
       loadedImages[2]!.onload?.();
       expect(await clearedLoad).toBeNull();
+    } finally {
+      if (prevImage === undefined) delete g.Image;
+      else g.Image = prevImage;
+    }
+  });
+});
+
+describe("Patch 74 DOM runtime contracts (P74-M-J)", () => {
+  it("reapplies reused column span styles after ColorRegistry revision changes", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const docData: DocumentData = {
+      id: "p74-colorrev-doc",
+      width: 120,
+      height: 120,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      colors: colorSet,
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 120,
+          height: 120,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f-rev",
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: 80,
+              height: 20,
+              children: {
+                type: "text-frame",
+                id: "tf-rev",
+                content: [{ content: "A", textInlineStyle: { color: "SpotA", colorOverprint: false } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.data = docData;
+    docEl.layout();
+    try {
+      const tf = docEl.querySelector("#tf-rev") as
+        | (HTMLElement & { renderMode?: "dom" | "canvas"; flushRender?: () => void })
+        | null;
+      if (!tf) throw new Error("text frame missing");
+      tf.renderMode = "dom";
+      tf.flushRender?.();
+      const columnEl = (tf.querySelector("x-layout-column") ??
+        tf.shadowRoot?.querySelector("x-layout-column")) as unknown as {
+        shadowRoot?: ShadowRoot;
+        renderText(): void;
+      } | null;
+      if (!columnEl) throw new Error("column element missing");
+      const spanBefore = columnEl.shadowRoot?.querySelector("span[data-source-offset]") as
+        | HTMLSpanElement
+        | null;
+      if (!spanBefore) throw new Error("span missing");
+      const oldExpected = document.createElement("span");
+      oldExpected.style.color = ColorRegistry.getInstance().getCSSColor("SpotA", 100);
+      expect(spanBefore.style.color).toBe(oldExpected.style.color);
+      const revisionBefore = ColorRegistry.getInstance().revision;
+
+      await ColorRegistry.getInstance().init({
+        ...colorSet,
+        SpotA: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 255, m: 0, y: 0, k: 0 },
+          spotName: "PANTONE 185 C",
+        },
+      });
+      expect(ColorRegistry.getInstance().revision).toBeGreaterThan(revisionBefore);
+      columnEl.renderText();
+      const spanAfter = columnEl.shadowRoot?.querySelector("span[data-source-offset]") as
+        | HTMLSpanElement
+        | null;
+      expect(spanAfter).toBe(spanBefore);
+      const newExpected = document.createElement("span");
+      newExpected.style.color = ColorRegistry.getInstance().getCSSColor("SpotA", 100);
+      expect(spanAfter?.style.color).toBe(newExpected.style.color);
+      expect(spanAfter?.style.color).not.toBe(oldExpected.style.color);
+    } finally {
+      docEl.remove();
+      await ColorRegistry.getInstance().init(colorSet);
+    }
+  });
+
+  it("skips creating transparent/skippable decoration nodes and removes stale ones", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const column = document.createElement("x-layout-column") as LayoutColumnElement;
+    const key = "underline|0|0|5|0.25|transparent|[None]|100|0";
+    let removed = 0;
+    const created: unknown[] = [];
+    const stale = {
+      remove: () => {
+        removed += 1;
+      },
+    };
+    const partEl = {
+      querySelector: (selector: string) => (selector.includes(CSS.escape(key)) ? stale : null),
+      querySelectorAll: () => [],
+      appendChild: (node: unknown) => {
+        created.push(node);
+        return node;
+      },
+    };
+    (
+      LayoutColumnElement.prototype as unknown as {
+        _renderDecorationRects(el: unknown, p: unknown): void;
+      }
+    )._renderDecorationRects.call(column, partEl, {
+      content: "A",
+      decorationRects: [
+        {
+          kind: "underline",
+          x: 0,
+          y: 0,
+          width: 5,
+          height: 0.25,
+          color: "transparent",
+          colorName: "[None]",
+          colorTint: 100,
+          colorOverprint: false,
+        },
+      ],
+    });
+    expect(created).toHaveLength(0);
+    expect(removed).toBe(1);
+  });
+
+  it("uses a visible fallback color for a [None] footnote caret", async () => {
+    const { NoteTextController } = await import("@/edit/note-text-controller");
+    const caretEl = { style: {} as CSSStyleDeclaration };
+    const hostFrame = {};
+    const controller = Object.create(NoteTextController.prototype) as Record<string, unknown>;
+    Object.assign(controller, {
+      _ownedCoverage: () => ({ frameElement: hostFrame }),
+      _hostFrame: hostFrame,
+      _caretEl: caretEl,
+      _footnoteId: "fn-p74",
+      _manager: {
+        focusedNote: {
+          footnoteId: "fn-p74",
+          noteOffset: 0,
+          bias: "start",
+          selection: null,
+        },
+        currentStyle: { textStyle: { color: "[None]" } },
+      },
+      _normalizeNoteSelection: () => null,
+      _positionTextareaAtCaret: () => undefined,
+      getCursorRect: () => null,
+    });
+    (
+      NoteTextController.prototype as unknown as {
+        _paintCaret(this: unknown): void;
+      }
+    )._paintCaret.call(controller);
+    expect(caretEl.style.color).toBe("#000000");
+  });
+
+  it("keeps existing FontLoader fonts on failed init and returns '' for empty faces", async () => {
+    vi.restoreAllMocks();
+    const { FontLoader } = await import("@/resource/font-loader");
+    const loaderInstance = FontLoader.getInstance();
+    const loader = loaderInstance as unknown as {
+      _fontFaces: Array<{ name: string; fontFace: { family: string } }>;
+      _ready: boolean;
+      _parsed: boolean;
+      _lastFontsSignature?: string;
+      _initGeneration: number;
+      _parseGeneration: number;
+      _parseFonts: (fonts: unknown) => Promise<void>;
+    };
+    const saved = {
+      fontFaces: loader._fontFaces,
+      ready: loader._ready,
+      parsed: loader._parsed,
+      lastSignature: loader._lastFontsSignature,
+      initGeneration: loader._initGeneration,
+      parseGeneration: loader._parseGeneration,
+      parseFonts: loader._parseFonts,
+    };
+    const g = globalThis as Record<string, unknown>;
+    const docRecord = document as unknown as Record<string, unknown>;
+    const prevFontFace = g.FontFace;
+    const prevFonts = docRecord.fonts;
+    let clearCount = 0;
+    const added: string[] = [];
+    class FakeFontFace {
+      family: string;
+      constructor(family: string) {
+        this.family = family;
+      }
+      async load(): Promise<{ family: string }> {
+        return { family: this.family };
+      }
+    }
+    g.FontFace = FakeFontFace;
+    docRecord.fonts = {
+      clear: () => {
+        clearCount += 1;
+      },
+      add: (face: { family: string }) => {
+        added.push(face.family);
+      },
+    };
+    loader._fontFaces = [];
+    loader._ready = false;
+    loader._parsed = false;
+    delete loader._lastFontsSignature;
+    loader._initGeneration = 0;
+    loader._parseGeneration = 0;
+    loader._parseFonts = async () => undefined;
+    try {
+      await loaderInstance.init([]);
+      expect(clearCount).toBe(1);
+      expect(loaderInstance.getFontFamily()).toBe("");
+      expect(loaderInstance.getFontFamily("missing")).toBe("");
+
+      await loaderInstance.init([{ family: "FontA", base64Data: "AA==" }]);
+      expect(clearCount).toBe(2);
+      expect(added).toContain("FontA");
+      FontLoader.registerLoader(async () => {
+        throw new Error("font server down");
+      });
+      try {
+        await expect(loaderInstance.init()).rejects.toThrow("font server down");
+      } finally {
+        FontLoader.resetLoader();
+      }
+      expect(clearCount).toBe(2);
+      expect(loaderInstance.getFontFamily("FontA")).toBe("FontA");
+      expect(loaderInstance.getFontFamily()).toBe("FontA");
+    } finally {
+      FontLoader.resetLoader();
+      loader._fontFaces = saved.fontFaces;
+      loader._ready = saved.ready;
+      loader._parsed = saved.parsed;
+      if (saved.lastSignature === undefined) delete loader._lastFontsSignature;
+      else loader._lastFontsSignature = saved.lastSignature;
+      loader._initGeneration = saved.initGeneration;
+      loader._parseGeneration = saved.parseGeneration;
+      loader._parseFonts = saved.parseFonts;
+      if (prevFontFace === undefined) delete g.FontFace;
+      else g.FontFace = prevFontFace;
+      if (prevFonts === undefined) delete docRecord.fonts;
+      else docRecord.fonts = prevFonts;
+    }
+  });
+
+  it("merges concurrent same-URL image loads into one in-flight promise", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const created: Array<{
+      crossOrigin: string;
+      src: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+    class FakeImage {
+      crossOrigin = "";
+      src = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        created.push(this);
+      }
+    }
+    const prevImage = g.Image;
+    g.Image = FakeImage;
+    try {
+      const img = document.createElement("x-layout-image") as LayoutImageElement;
+      const internal = img as unknown as {
+        _loadImage(src: string): Promise<HTMLImageElement | null>;
+      };
+      const first = internal._loadImage("same-url");
+      const second = internal._loadImage("same-url");
+      expect(created).toHaveLength(1);
+      expect(second).toBe(first);
+      created[0]!.onload?.();
+      expect(await first).toBe(created[0]);
+      expect(await second).toBe(created[0]);
     } finally {
       if (prevImage === undefined) delete g.Image;
       else g.Image = prevImage;

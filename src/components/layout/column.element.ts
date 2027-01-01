@@ -21,6 +21,7 @@ import {
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { firstNonEmptyColorName } from "@/engine/paragraph-text-utils";
+import { ColorRegistry } from "@/resource/color-registry";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -333,6 +334,7 @@ export class LayoutColumnElement extends HTMLElement {
     lineMaxFontSize: number,
     mode: 'full' | 'inline-only' | 'position-only' = 'full',
   ): void {
+    const colorRev = String(ColorRegistry.getInstance().revision);
     if (mode === 'inline-only') {
       // 위치/치수/문자는 이미 동일(_skipSpanStyleIfUnchanged가 charOffset/char 비교 완료).
       // 런 오버라이드 필드(fontWeight/fontStyle/color/fontSize)만 적용하고
@@ -351,6 +353,7 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.dataset.swidth = String(swidth);
       charEl.dataset.lineMaxFs = String(lineMaxFontSize);
       charEl.dataset.dimKey = _dimensionKey(inlineStyle);
+      charEl.dataset.colorRev = colorRev;
       this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
@@ -371,6 +374,7 @@ export class LayoutColumnElement extends HTMLElement {
       const { rawWidth, swidth } = this.model!.getCharWidths(char, inlineStyle);
       charEl.dataset.owidth = String(rawWidth);
       charEl.dataset.swidth = String(swidth);
+      charEl.dataset.colorRev = colorRev;
       this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
@@ -423,6 +427,7 @@ export class LayoutColumnElement extends HTMLElement {
     const { rawWidth, swidth } = this.model!.getCharWidths(char, inlineStyle);
     charEl.dataset.owidth = String(rawWidth);
     charEl.dataset.swidth = String(swidth);
+    charEl.dataset.colorRev = colorRev;
 
     this._syncMissingGlyphFlag(charEl, char, inlineStyle);
 
@@ -475,6 +480,11 @@ export class LayoutColumnElement extends HTMLElement {
     const usedKeys = new Set<string>();
     for (const rect of rects) {
       const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}|${rect.color}|${rect.colorName ?? ''}|${rect.colorTint ?? ''}|${rect.colorOverprint === true ? 1 : 0}`;
+      if (isSkippableImplicitBlackPaintColorName(rect.colorName) || rect.color === 'transparent') {
+        const staleEl = partEl.querySelector<HTMLDivElement>(`& > div[data-deco-key="${CSS.escape(key)}"]`);
+        staleEl?.remove();
+        continue;
+      }
       usedKeys.add(key);
       let decoEl = partEl.querySelector<HTMLDivElement>(`& > div[data-deco-key="${CSS.escape(key)}"]`);
       if (!decoEl) {
@@ -505,7 +515,6 @@ export class LayoutColumnElement extends HTMLElement {
       // 빈 문자열이 유입된 방어 경로에서도 transparent가 되지 않도록 currentColor를 명시 지정한다.
       const needBg = rect.color !== '' ? rect.color : 'currentColor';
       if (decoEl.style.backgroundColor !== needBg) decoEl.style.backgroundColor = needBg;
-      decoEl.style.display = (isSkippableImplicitBlackPaintColorName(rect.colorName) || rect.color === 'transparent') ? 'none' : '';
     }
 
     for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -886,6 +895,9 @@ export class LayoutColumnElement extends HTMLElement {
     inlineStyle?: TextInlineStyle,
     lineMaxFontSize?: number,
   ): boolean {
+    if ((charEl.dataset.colorRev ?? '') !== String(ColorRegistry.getInstance().revision)) {
+      return false;
+    }
     if (
       charEl.dataset.offset === String(renderedOffset) &&
       charEl.dataset.sourceOffset === String(sourceOffset)
@@ -1112,13 +1124,14 @@ export class LayoutColumnElement extends HTMLElement {
               const positionChanged = offsetMm !== undefined && charEl.dataset.charOffset !== String(offsetMm);
               const pathSwitched = (charEl.dataset.charOffset !== undefined) !== (offsetMm !== undefined);
               const dimKeyChanged = (charEl.dataset.dimKey ?? '') !== _dimensionKey(charInlineStyle);
+              const colorRevChanged = (charEl.dataset.colorRev ?? '') !== String(ColorRegistry.getInstance().revision);
               // 같은 data-source-offset 슬롯에 다른 글자가 배치되면 폭이 달라질 수
               // 있으므로(탭의 0폭 등) position-only로 left만 갱신해서는 안 된다.
               // full 재적용으로 width/minWidth/visibility까지 새로 계산한다.
               const charChanged = charEl.textContent !== char;
 
               let mode: 'full' | 'inline-only' | 'position-only';
-              if (pathSwitched || dimKeyChanged || lineMaxFsChanged || charChanged || (inlineKeyChanged && positionChanged)) {
+              if (pathSwitched || dimKeyChanged || lineMaxFsChanged || charChanged || colorRevChanged || (inlineKeyChanged && positionChanged)) {
                 mode = 'full';
               } else if (inlineKeyChanged) {
                 // inlineKey 전체는 다르지만 치수·경로·라인MaxFs 불변 → 오버라이드 필드만 갱신.

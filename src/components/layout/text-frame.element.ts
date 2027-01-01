@@ -23,6 +23,7 @@ import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 import { LayoutPageElement } from "./page.element";
 import {
+  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
@@ -499,6 +500,7 @@ export class LayoutTextFrameElement extends HTMLElement {
 
     const effText = this._model?.effectiveTextStyle;
     const rawEffColor = typeof effText?.color === 'string' ? effText.color : '';
+    const ppm = resolveTextFramePpm(this);
     const ruleEls: HTMLDivElement[] = [];
     for (const seg of segments) {
       const trimmedSegColor = seg.color.trim();
@@ -522,6 +524,9 @@ export class LayoutTextFrameElement extends HTMLElement {
         colorName: resolvedRuleColor,
         tint: resolvedTint,
         overprint: resolvedOverprint,
+        strokeWidthMm: seg.width,
+        ppm,
+        geometryVisible: isPositiveFiniteNumber(seg.width) && seg.y2 > seg.y1,
         preResolvedCssColor: cssColor,
       });
       syncDomOverprintAttr(line, linePaint.overprintActive);

@@ -382,6 +382,7 @@ export class TableBorderStore {
         if (!isPositiveFiniteNumber(face.width)) continue;
         const x = colWidths.slice(0, col).reduce((a, b) => a + b, 0);
         const length = colWidths[col] ?? 0;
+        if (!isPositiveFiniteNumber(length)) continue;
         segments.push({
           key: `h-${line}-${col}`,
           direction: 'horizontal',
@@ -401,6 +402,7 @@ export class TableBorderStore {
     for (let row = 0; row < rowCount; row++) {
       const y = rowHeights.slice(0, row).reduce((a, b) => a + b, 0);
       const length = rowHeights[row] ?? 0;
+      if (!isPositiveFiniteNumber(length)) continue;
       for (let line = 0; line <= colCount; line++) {
         const face = this.getVFace(row, line);
         if (!isPositiveFiniteNumber(face.width)) continue;

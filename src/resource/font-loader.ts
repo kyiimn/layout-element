@@ -130,11 +130,10 @@ export class FontLoader {
       }
     }
 
-    globalThis.document?.fonts.clear();
-
     try {
       fonts ??= await this._loadServer();
       if (gen !== this._initGeneration) return this._fontFaces;
+      globalThis.document?.fonts.clear();
       const fontFaces = await Promise.all(
         fonts.filter(f => f.ttfFilename || f.base64Data).map(async f => {
           const source = f.base64Data
@@ -148,11 +147,11 @@ export class FontLoader {
       );
       if (gen !== this._initGeneration) return this._fontFaces;
       this._fontFaces = fontFaces;
-      this._ready = true;
       this._lastFontsSignature = this._computeFontsSignature(fonts);
 
       await this._parseFonts(fonts);
       if (gen !== this._initGeneration) return this._fontFaces;
+      this._ready = true;
 
       return this._fontFaces;
     } catch (e) {
@@ -172,14 +171,17 @@ export class FontLoader {
    */
   private async _parseFonts(fonts: Font[]): Promise<void> {
     const pGen = ++this._parseGeneration;
-    this._parsed = true;
+    this._parsed = false;
     this._parsedFonts.clear();
 
     // opentype.js는 engine의 지연 로드 경로(getOpenType)를 재사용한다 — 정적
     // import로 되돌리면 정적+동적 이중 포함이 생겨 번들러 경고(INEFFECTIVE_DYNAMIC_IMPORT)가
     // 재발하고 지연 로드 이득이 소멸한다. 파싱 대상이 없으면 모듈 로드 자체를 생략한다.
     const needsParse = fonts.some(f => f.base64Data || f.ttfFilename);
-    if (!needsParse) return;
+    if (!needsParse) {
+      this._parsed = true;
+      return;
+    }
     let opentype: OpenTypeModule;
     try {
       opentype = await getOpenType();
@@ -210,6 +212,9 @@ export class FontLoader {
       } catch (e) {
         logger.warn(`font parse failed for "${f.family}"`, e);
       }
+    }
+    if (pGen === this._parseGeneration) {
+      this._parsed = true;
     }
   }
 
@@ -256,6 +261,7 @@ export class FontLoader {
    */
   public getFontFamily(fontName?: string) {
     if (!this.ready) throw new Error('font map is not ready');
+    if (this._fontFaces.length === 0) return "";
     return this._fontFaces.find(f => f.name === fontName)?.fontFace.family || this._fontFaces[0].fontFace.family;
   }
 

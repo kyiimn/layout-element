@@ -22,6 +22,7 @@ import {
   isPositiveFiniteNumber,
 } from "./safe-record";
 import {
+  isSkippableImplicitBlackPaintColorName,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
   isZeroInkPrintColorSpec,
@@ -280,10 +281,10 @@ export const resolveSurfacePaint = (
     effectiveLookup = resolveImplicitBlackColorName(lookup);
     allowSystemFallback = true;
   } else {
-    lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
-    if (lookup === SYSTEM_SWATCH_NONE) {
+    if (isSkippableImplicitBlackPaintColorName(input.colorName)) {
       return invisible(strokeWidthPx);
     }
+    lookup = typeof input.colorName === "string" ? normalizeLookupColorName(input.colorName) : "";
     effectiveLookup = resolveImplicitBlackColorName(lookup);
     allowSystemFallback = true;
   }

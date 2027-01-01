@@ -78,8 +78,21 @@ export const isPositiveFiniteNumber = (value: unknown): value is number =>
 export const maxPositiveFiniteMm = (widths: ReadonlyArray<unknown>): number => {
   let max = 0;
   if (!safeIsArray(widths)) return max;
-  for (let i = 0; i < widths.length; i++) {
-    const w = widths[i];
+  let keys: string[];
+  try {
+    keys = Object.keys(widths);
+  } catch {
+    return max;
+  }
+  for (const key of keys) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
+    let w: unknown;
+    try {
+      w = widths[idx];
+    } catch {
+      continue;
+    }
     if (isPositiveFiniteNumber(w) && w > max) {
       max = w;
     }
@@ -191,6 +204,50 @@ export const safeHasOwn = (record: unknown, key: string): boolean => {
   } catch {
     return false;
   }
+};
+
+/**
+ * 객체의 own 프로퍼티를 throwing Proxy/frozen 객체에서도 예외 없이 제거하는 단일 SSOT.
+ *
+ * - own 프로퍼티가 이미 없으면 `true`를 반환한다.
+ * - configurable own 프로퍼티는 실제로 `delete`하고, 삭제 후 부재를 확인하면 `true`를 반환한다.
+ * - frozen/비-configurable 이거나 `delete`가 예외를 던지는 경우 `obj[key] = undefined`
+ *   대입 폴백을 시도하고, 대입까지 실패해도 절대 예외를 던지지 않는다.
+ *
+ * @param obj - 대상 객체 (비신뢰 Proxy/frozen 객체 허용)
+ * @param key - 제거할 프로퍼티 키
+ * @returns 실제로 프로퍼티가 제거(또는 부재)되었으면 `true`, 그 외(폴백 대입 포함) `false`
+ * @throws 없음
+ * @example
+ * ```ts
+ * const entry = { aliasTo: "SpotB" };
+ * safeDeleteOwnProp(entry, "aliasTo"); // true — entry.aliasTo === undefined (부재)
+ * const frozen = Object.freeze({ aliasTo: "SpotB" });
+ * safeDeleteOwnProp(frozen, "aliasTo"); // false — 예외 없이 무시
+ * ```
+ */
+export const safeDeleteOwnProp = (obj: unknown, key: string): boolean => {
+  if (obj === null || obj === undefined || typeof obj !== "object") {
+    return false;
+  }
+  const record = obj as Record<string, unknown>;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) return true;
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (desc === undefined) return true;
+    if (!Object.isFrozen(record) && desc.configurable !== false) {
+      delete record[key];
+      return !Object.prototype.hasOwnProperty.call(record, key);
+    }
+  } catch {
+    // throwing Proxy trap — 아래 대입 폴백으로 진행한다.
+  }
+  try {
+    record[key] = undefined;
+  } catch {
+    // 대입도 불가한 객체(revoked Proxy/frozen 등) — 절대 throw하지 않는다.
+  }
+  return false;
 };
 
 /**

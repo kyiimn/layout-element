@@ -571,30 +571,47 @@ export const visitDocumentColorSlots = (
       }
     }
   } else if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks)) {
-    const mappedInks = remapInkOverridesMap(
-      doc.inkManager.inks,
-      mapper,
-      {
-        isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
-        isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
-        isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
-        isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
-        nullPrototype: false,
-      },
-    );
-    breakInkAliasCycles(mappedInks);
-    for (const [inkKey, override] of Object.entries(mappedInks)) {
-      if (Object.keys(override).length === 0) {
-        delete mappedInks[inkKey];
+    const inks = doc.inkManager.inks;
+    let inkNeedsRemap = false;
+    for (const [key, value] of safeObjectEntries(inks)) {
+      const mappedKey = key !== "" ? mapper(key) : key;
+      if (mappedKey !== key) {
+        inkNeedsRemap = true;
+        break;
+      }
+      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
+        if (mapper(value.aliasTo) !== value.aliasTo) {
+          inkNeedsRemap = true;
+          break;
+        }
       }
     }
-    if (Object.keys(mappedInks).length === 0) {
-      delete doc.inkManager.inks;
-      if (Object.keys(doc.inkManager).length === 0) {
-        delete doc.inkManager;
+    if (inkNeedsRemap) {
+      const mappedInks = remapInkOverridesMap(
+        inks,
+        mapper,
+        {
+          isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
+          isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
+          isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
+          isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
+          nullPrototype: false,
+        },
+      );
+      breakInkAliasCycles(mappedInks);
+      for (const [inkKey, override] of Object.entries(mappedInks)) {
+        if (Object.keys(override).length === 0) {
+          delete mappedInks[inkKey];
+        }
       }
-    } else {
-      doc.inkManager.inks = mappedInks;
+      if (Object.keys(mappedInks).length === 0) {
+        delete doc.inkManager.inks;
+        if (Object.keys(doc.inkManager).length === 0) {
+          delete doc.inkManager;
+        }
+      } else {
+        doc.inkManager.inks = mappedInks;
+      }
     }
   }
 
@@ -1203,11 +1220,20 @@ export const remapDocumentColorNamesInPlace = (
 /**
  * 문서를 변이하지 않고 `mapper`에 의해 변경될 색상 참조 슬롯이 하나 이상 존재하는지 판별한다.
  * `book-sync.ts`의 2-Phase 드리프트 감지와 동기화 실행 간 1:1 대칭 보장에 사용한다.
+ *
+ * `includeInkManager` 기본값은 `true`로 `remapDocumentColorNamesInPlace`와 대칭이다
+ * (`WU-P74-08`). 호출부에서 잉크 관리자 슬롯을 제외하려면 명시적으로 `false`를 전달한다.
+ *
+ * @param doc - 검사할 문서
+ * @param mapper - 이름 변환 함수
+ * @param includeInkManager - `inkManager.inks` 슬롯 포함 여부 (기본 `true`)
+ * @returns 하나 이상의 슬롯이 변경되면 `true`
+ * @throws 없음
  */
 export const hasRemappableDocumentColorNames = (
   doc: DocumentData,
   mapper: (name: string) => string,
-  includeInkManager = false,
+  includeInkManager = true,
 ): boolean => {
   let changed = false;
   visitDocumentColorSlots(
@@ -1244,6 +1270,36 @@ const cleanupDependentsFixpoint = (
   }
 };
 
+const normalizeInkManagerInPlace = (doc: DocumentData): void => {
+  const inkManager = doc.inkManager;
+  if (!isPlainObjectRecord(inkManager) || !isPlainObjectRecord(inkManager.inks)) return;
+  const mappedInks = remapInkOverridesMap(
+    inkManager.inks,
+    (name) => name,
+    {
+      isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
+      isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
+      isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
+      isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
+      nullPrototype: false,
+    },
+  );
+  breakInkAliasCycles(mappedInks);
+  for (const [inkKey, override] of Object.entries(mappedInks)) {
+    if (Object.keys(override).length === 0) {
+      delete mappedInks[inkKey];
+    }
+  }
+  if (Object.keys(mappedInks).length === 0) {
+    delete inkManager.inks;
+    if (Object.keys(inkManager).length === 0) {
+      delete doc.inkManager;
+    }
+  } else {
+    inkManager.inks = mappedInks;
+  }
+};
+
 const shouldPreserveLinkedExternalSpotName = (
   entry: unknown,
   originalName: string,
@@ -1251,6 +1307,7 @@ const shouldPreserveLinkedExternalSpotName = (
   entry !== null
   && typeof entry === "object"
   && safeReadProp(entry, "kind") === "base"
+  && safeReadProp(entry, "colorType") === "spot"
   && safeReadProp(entry, "linkedExternal") === true
   && (
     safeReadProp(entry, "spotName") === undefined
@@ -1345,11 +1402,14 @@ export const renameColorInDocumentData = (
       for (const [existingKey, existingRaw] of safeObjectEntries(doc.colors)) {
         if (existingKey === from || isForbiddenSwatchKey(existingKey)) continue;
         const existingNorm = tryNormalizeSwatchEntry(existingRaw as ColorSwatchEntry);
-        if (
-          existingNorm?.kind !== "base" ||
-          existingNorm.colorType !== "spot" ||
-          existingNorm.systemRole !== undefined
-        ) {
+        const isCustomSpotExisting =
+          existingNorm?.kind === "base" &&
+          existingNorm.colorType === "spot" &&
+          existingNorm.systemRole === undefined;
+        if (!isCustomSpotExisting) {
+          if (normalizeSpotPlateKey(existingKey) === targetPlateKey) {
+            throw new Error(`Cannot rename swatch "${from}" to colliding plate key "${to}"`);
+          }
           continue;
         }
         if (normalizeSpotPlateKey(existingKey) === targetPlateKey) {
@@ -1381,6 +1441,7 @@ export const renameColorInDocumentData = (
   }
   const mapper: NameMapper = (name) => (name === from ? to : name);
   visitDocumentColorSlots(clone, mapper);
+  normalizeInkManagerInPlace(clone);
   if (Array.isArray(clone.mixedInkGroups)) {
     for (const group of clone.mixedInkGroups) {
       if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
@@ -1437,6 +1498,7 @@ export const replaceColorInDocumentData = (
     clone.colors = removeColorSetKeys(clone.colors, new Set([from]));
   }
   visitDocumentColorSlots(clone, (name) => (name === from ? targetName : name));
+  normalizeInkManagerInPlace(clone);
   cleanupDependentsFixpoint(clone, affectedMixed, targetName);
   return clone;
 };
@@ -1549,6 +1611,7 @@ export const mergeColorsInDocumentData = (
   }
 
   visitDocumentColorSlots(clone, (name) => (sourceSet.has(name) ? targetName : name));
+  normalizeInkManagerInPlace(clone);
   cleanupDependentsFixpoint(clone, affectedMixed, targetName);
   return clone;
 };
@@ -1586,6 +1649,7 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
     const spotName = normalized ? safeReadProp(normalized, "spotName") : undefined;
     if (
       normalized?.kind === "base" &&
+      normalized.colorType === "spot" &&
       linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
         (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))
@@ -1637,6 +1701,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     const spotName = safeReadProp(normalized, "spotName");
     if (
       normalized.kind === "base" &&
+      normalized.colorType === "spot" &&
       linkedExternal === true &&
       (placedSpotNames.has(normalizeSpotPlateKey(name)) ||
         (typeof spotName === "string" && placedSpotNames.has(normalizeSpotPlateKey(spotName))))

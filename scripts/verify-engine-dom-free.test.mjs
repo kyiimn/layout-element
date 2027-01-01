@@ -257,6 +257,14 @@ const mustFail = [
   'import { routeNoteBandClick } from "@/utils/note-band-routing"; void routeNoteBandClick;',
   'import { genUUID } from "@/utils"; void genUUID;',
   'import { genUUID } from "../utils/index"; void genUUID;',
+  // P74 (P2C-02): +7 Promise callback taint, rest destructuring, and non-binding this[...] bypass cases
+  'export const p = Promise.resolve(globalThis).then((v) => v.document);',
+  'export const p = Promise.all([globalThis]).then(([v]) => v.document);',
+  'const { ...rest } = globalThis; export const d = rest.document;',
+  'export class A { m() { return this["doc" + "ument"]; } }',
+  'export class B { m(k: string) { return this[k]; } }',
+  'export class C { m() { const f = () => this.document; return f(); } }',
+  'export class D { m() { return this[["doc", "ument"].join("")]; } }',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);

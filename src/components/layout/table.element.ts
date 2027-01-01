@@ -8,6 +8,7 @@ import {
   SYSTEM_SWATCH_BLACK,
 } from "@/types";
 import {
+  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
@@ -638,6 +639,7 @@ export class LayoutTableElement extends HTMLElement {
         overprint: seg.overprint,
         strokeWidthMm: seg.width,
         ppm,
+        geometryVisible: isPositiveFiniteNumber(seg.length),
         preResolvedCssColor: cssColor,
       });
       const segOverprintActive = segPaint.overprintActive;

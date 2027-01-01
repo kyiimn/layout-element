@@ -142,11 +142,12 @@ export const normalizeMixedInkGroupIdentity = (
   group: unknown,
 ): { id: string; name: string } | undefined => {
   if (!isPlainObjectRecord(group)) return undefined;
-  const candidate = group as Partial<MixedInkGroupDef>;
-  if (!isValidIdentifierString(candidate.id) || !isValidIdentifierString(candidate.name)) {
+  const id = safeReadProp(group, "id");
+  const name = safeReadProp(group, "name");
+  if (!isValidIdentifierString(id) || !isValidIdentifierString(name)) {
     return undefined;
   }
-  return { id: candidate.id, name: candidate.name };
+  return { id, name };
 };
 
 export type DeduplicateMixedInkGroupInksOptions = {
@@ -224,6 +225,7 @@ export const deduplicateMixedInkGroupInks = (
       deduped.push(ink);
       continue;
     }
+    if (ink.type !== "spot") continue;
     const plateKey = resolvePlateKey ? resolvePlateKey(ink) : normalizeSpotPlateKey(ink.name);
     if (seenSpotNames.has(ink.name) || seenSpotPlates.has(plateKey)) {
       continue;

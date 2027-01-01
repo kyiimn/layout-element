@@ -27,6 +27,7 @@ import {
 import {
   isPlainObjectRecord,
   safeDeepClonePlainValue,
+  safeDeleteOwnProp,
   safeHasOwn,
   safeObjectEntries,
   safeObjectKeys,
@@ -91,29 +92,31 @@ const clearAliasToSafe = (
   key: string,
   entry: SpotInkOverride,
 ): SpotInkOverride => {
-  const desc = Object.getOwnPropertyDescriptor(entry, "aliasTo");
-  if (!Object.isFrozen(entry) && (!desc || desc.configurable)) {
-    delete entry.aliasTo;
+  if (safeDeleteOwnProp(entry, "aliasTo")) {
     return entry;
   }
-  if (!Object.isFrozen(inks)) {
-    const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
-    if (!keyDesc || keyDesc.writable) {
-      const copy = safeShallowClonePlainRecord(entry, "skip") as
-        | (SpotInkOverride & Record<string, unknown>)
-        | undefined;
-      if (copy !== undefined) {
-        const seen = new WeakMap<object, unknown>([[entry, copy]]);
-        for (const [propKey, propVal] of safeObjectEntries(copy)) {
-          if (isPlainObjectRecord(propVal) || Array.isArray(propVal)) {
-            copy[propKey] = safeDeepClonePlainValue(propVal, "skip", seen, 1);
+  try {
+    if (!Object.isFrozen(inks)) {
+      const keyDesc = Object.getOwnPropertyDescriptor(inks, key);
+      if (!keyDesc || keyDesc.writable) {
+        const copy = safeShallowClonePlainRecord(entry, "skip") as
+          | (SpotInkOverride & Record<string, unknown>)
+          | undefined;
+        if (copy !== undefined) {
+          const seen = new WeakMap<object, unknown>([[entry, copy]]);
+          for (const [propKey, propVal] of safeObjectEntries(copy)) {
+            if (isPlainObjectRecord(propVal) || Array.isArray(propVal)) {
+              copy[propKey] = safeDeepClonePlainValue(propVal, "skip", seen, 1);
+            }
           }
+          safeDeleteOwnProp(copy, "aliasTo");
+          inks[key] = copy;
+          return copy;
         }
-        delete copy.aliasTo;
-        inks[key] = copy;
-        return copy;
       }
     }
+  } catch {
+    // throwing Proxy(inks/key descriptor) — 원본 엔트리를 그대로 반환한다.
   }
   return entry;
 };

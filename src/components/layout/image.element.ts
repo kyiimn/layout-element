@@ -106,6 +106,9 @@ export class LayoutImageElement extends HTMLElement {
    */
   private _imageLoadingPromise?: Promise<HTMLImageElement | null>;
 
+  /** 진행 중인 `_imageLoadingPromise`의 대상 URL (동시 동일 URL 로드 병합 키). */
+  private _inFlightImageSrc: string | null = null;
+
   /**
    * 캐싱된 `_resolveUrl()` 결과. `url`이 바뀌지 않는 한 재계산하지 않아
    * `render()`가 완전 동기 경로로 실행될 수 있다.
@@ -385,8 +388,10 @@ export class LayoutImageElement extends HTMLElement {
       return;
     }
 
-    // 캐시 미스: 로드 후 그리기
-    this._clearImageCache();
+    // 캐시 미스: 로드 후 그리기 (동일 URL 진행 중 로드는 캐시를 지우지 않고 병합한다)
+    if (!(this._imageLoadingPromise && this._inFlightImageSrc === resolvedUrl)) {
+      this._clearImageCache();
+    }
 
     const img = await this._loadImage(resolvedUrl);
     if (gen !== this._renderGeneration || this.url !== requestedUrl || !this.isConnected) return;
@@ -468,11 +473,12 @@ export class LayoutImageElement extends HTMLElement {
    * @returns 로드된 `HTMLImageElement`. 로드 실패 시 `null`
    */
   private _loadImage(src: string): Promise<HTMLImageElement | null> {
-    if (this._imageLoadingPromise && this._cachedImageSrc === src) {
+    if (this._imageLoadingPromise && this._inFlightImageSrc === src) {
       return this._imageLoadingPromise;
     }
 
     const loadGen = ++this._loadGeneration;
+    this._inFlightImageSrc = src;
     this._imageLoadingPromise = new Promise<HTMLImageElement | null>((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -484,6 +490,7 @@ export class LayoutImageElement extends HTMLElement {
         this._cachedImage = img;
         this._cachedImageSrc = src;
         this._imageLoadingPromise = undefined;
+        this._inFlightImageSrc = null;
         resolve(img);
       };
       img.onerror = () => {
@@ -492,6 +499,7 @@ export class LayoutImageElement extends HTMLElement {
           return;
         }
         this._imageLoadingPromise = undefined;
+        this._inFlightImageSrc = null;
         resolve(null);
       };
       img.src = src;
@@ -640,6 +648,7 @@ export class LayoutImageElement extends HTMLElement {
     this._cachedImage = undefined;
     this._cachedImageSrc = undefined;
     this._imageLoadingPromise = undefined;
+    this._inFlightImageSrc = null;
     this._cachedResolvedUrl = undefined;
   }
 

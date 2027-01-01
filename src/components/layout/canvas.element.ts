@@ -419,13 +419,6 @@ export class LayoutCanvasElement extends HTMLElement {
     const heightLocalPx = parentHeightMm * ppm;
     const backingW = Math.ceil(widthLocalPx * dpr);
     const backingH = Math.ceil(heightLocalPx * dpr);
-    if (this._canvas.width !== backingW || this._canvas.height !== backingH) {
-      this._canvas.width = backingW;
-      this._canvas.height = backingH;
-      this._canvas.style.width = `${widthLocalPx}px`;
-      this._canvas.style.height = `${heightLocalPx}px`;
-      this._canvas.style.marginLeft = `${-bleedMm * ppm}px`;
-    }
 
     const colorRegistry = this._findColorRegistry();
     const fontLoader = this._findFontLoader();
@@ -435,7 +428,9 @@ export class LayoutCanvasElement extends HTMLElement {
       // 폰트 로드 완료 후 재페인트 — FontLoader.init의 FontFace.load() 완료를
       // document.fonts.ready로 대기한다 (폰트별 게이트는 재시도 시 _fontsReadyFor가 담당).
       if (typeof document !== 'undefined' && document.fonts) {
-        void document.fonts.ready.then(() => this.paint());
+        void document.fonts.ready.then(() => {
+          if (this.isConnected) this.paint();
+        });
       }
       return;
     }
@@ -449,7 +444,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
     // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
     // 동일 결과가 보장된다.
-    const colorRev = ColorRegistry.getInstance().revision;
+    const colorRev = colorRegistry.revision ?? ColorRegistry.getInstance().revision;
     const dprKey = `${backingW}x${backingH}@${dpr}:${visibleGuide ? 1 : 0}:r${colorRev}`;
     const drawList = engine.drawList;
 
@@ -482,6 +477,14 @@ export class LayoutCanvasElement extends HTMLElement {
     }
     this._lastPaintKey = dprKey;
     this._lastDrawList = drawList;
+
+    if (this._canvas.width !== backingW || this._canvas.height !== backingH) {
+      this._canvas.width = backingW;
+      this._canvas.height = backingH;
+      this._canvas.style.width = `${widthLocalPx}px`;
+      this._canvas.style.height = `${heightLocalPx}px`;
+      this._canvas.style.marginLeft = `${-bleedMm * ppm}px`;
+    }
 
     const ctx = this._canvas.getContext('2d');
     if (!ctx) return;
@@ -519,7 +522,7 @@ export class LayoutCanvasElement extends HTMLElement {
       if (this._drawMode === 'glyph') {
         this._paintCharGlyph(ctx, cmd, engine, colorRegistry, ppm, bleedMm, fontLoader);
       } else {
-        this._paintChar(ctx, cmd, engine, colorRegistry, ppm, bleedMm);
+        this._paintChar(ctx, cmd, engine, colorRegistry, ppm, bleedMm, fontLoader);
       }
     }
     for (const cmd of drawList.decos as Extract<DrawCommand, { kind: 'deco' }>[]) {
@@ -617,7 +620,7 @@ export class LayoutCanvasElement extends HTMLElement {
     if (!path || !parsedFont) {
       // 폴백: 파싱 폰트/경로 부재 글자만 브라우저 래스터라이저로 그린다 —
       // 시스템 폴백 글리프가 DOM 경로와 동일한 선택을 따른다.
-      this._paintChar(ctx, cmd, engine, colorRegistry, ppm, bleedMm);
+      this._paintChar(ctx, cmd, engine, colorRegistry, ppm, bleedMm, fontLoader);
       return;
     }
 
@@ -679,6 +682,7 @@ export class LayoutCanvasElement extends HTMLElement {
     colorRegistry: ColorRegistry,
     ppm: number,
     bleedMm: number,
+    fontLoader: FontLoader,
   ): void {
     const rs = cmd.runStyle;
     const inline = rs.inlineStyle;
@@ -689,7 +693,9 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? fallbackStyle?.fontFamily ?? inherit.fontFamily;
     let family = 'sans-serif';
     try {
-      family = fontFamilyName ? fontLoaderGetFamily(fontFamilyName) : fontLoaderGetFamily(undefined);
+      family = fontFamilyName
+        ? fontLoaderGetFamily(fontFamilyName, fontLoader)
+        : fontLoaderGetFamily(undefined, fontLoader);
     } catch {
       // 폰트 로더 미준비 — 기본 폰트(sans-serif)로 그리고 폰트별 게이트가 재페인트를 담당한다.
     }
@@ -955,12 +961,13 @@ export class LayoutCanvasElement extends HTMLElement {
  * 체인을 유지해야 한다.
  *
  * @param fontName - 문단 데이터의 fontFamily 이름 (빈 문자열이면 기본 폰트)
+ * @param fontLoader - 주입된 FontLoader 인스턴스 (미지정 시 싱글턴 폴백)
  * @returns 등록된 FontFace 패밀리명
  * @throws 없음 — 로더 미준비면 빈 문자열 (paint가 sans-serif로 폴백)
  */
-const fontLoaderGetFamily = (fontName?: string): string => {
+const fontLoaderGetFamily = (fontName?: string, fontLoader?: FontLoader | null): string => {
   try {
-    return FontLoader.getInstance().getFontFamily(fontName || undefined);
+    return (fontLoader ?? FontLoader.getInstance()).getFontFamily(fontName || undefined);
   } catch {
     return fontName || '';
   }

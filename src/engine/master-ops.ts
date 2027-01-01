@@ -1,5 +1,6 @@
 import { genUUID } from "@/utils/gen-uuid";
 import { isPositiveFiniteNumber } from "./color-resolver";
+import { safeDeepClonePlainValue } from "./spot-color";
 import type {
   DocumentData,
   FrameData,
@@ -70,7 +71,8 @@ export type UpdateMasterPagePatch = {
  * 프레임 및 하위 트리에서 모든 ID(`id`)를 제거한다.
  */
 const stripIdsDeep = (frame: FrameData): FrameData => {
-  const { id: _id, ...rest } = frame;
+  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
+  const { id: _id, ...rest } = cloned;
   if (Array.isArray(rest.children)) {
     return {
       ...rest,
@@ -78,25 +80,38 @@ const stripIdsDeep = (frame: FrameData): FrameData => {
     };
   }
   if (rest.children && typeof rest.children === "object") {
-    const { id: _cid, ...childRest } = rest.children;
+    const { id: _cid, ...childRest } = rest.children as unknown as Record<string, unknown>;
     if (childRest.type === "table" && Array.isArray(childRest.children)) {
       return {
         ...rest,
         children: {
           ...childRest,
-          children: childRest.children.map((row) => ({
-            ...row,
-            children: row.children.map((cell) => ({
-              ...cell,
-              ...(cell.children && { children: cell.children.map(stripIdsDeep) }),
-            })),
-          })),
-        },
+          children: (childRest.children as unknown[]).map((row) => {
+            if (!row || typeof row !== "object") return row;
+            const { id: _rid, ...rowRest } = row as Record<string, unknown>;
+            const rowChildren = rowRest.children;
+            if (!Array.isArray(rowChildren)) return rowRest;
+            return {
+              ...rowRest,
+              children: rowChildren.map((cell) => {
+                if (!cell || typeof cell !== "object") return cell;
+                const { id: _cellId, ...cellRest } = cell as Record<string, unknown>;
+                const cellChildren = cellRest.children;
+                return {
+                  ...cellRest,
+                  ...(Array.isArray(cellChildren) && {
+                    children: (cellChildren as FrameData[]).map(stripIdsDeep),
+                  }),
+                };
+              }),
+            };
+          }),
+        } as unknown as FrameData["children"],
       };
     }
     return {
       ...rest,
-      children: childRest,
+      children: childRest as unknown as FrameData["children"],
     };
   }
   return rest;
@@ -138,19 +153,49 @@ const reIdFrameDeep = (
     frame.lockupId && lockupIdMap
       ? (lockupIdMap.get(frame.lockupId) ?? frame.lockupId)
       : frame.lockupId;
-  const cloned: FrameData = {
-    ...frame,
-    id: newId,
-    ...(nextLockupId !== undefined && { lockupId: nextLockupId }),
-  };
+  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
+  cloned.id = newId;
+  if (nextLockupId !== undefined) {
+    cloned.lockupId = nextLockupId;
+  }
   if (Array.isArray(frame.children)) {
     cloned.children = frame.children.map((child) => reIdFrameDeep(child, idMap, lockupIdMap));
   } else if (frame.children && typeof frame.children === "object") {
-    const childObj = { ...frame.children };
-    if ("id" in childObj && typeof childObj.id === "string") {
-      childObj.id = genUUID();
+    const childObj = cloned.children as unknown as Record<string, unknown>;
+    if (typeof childObj.id === "string") {
+      const nextChildId = genUUID();
+      idMap?.set(childObj.id, nextChildId);
+      childObj.id = nextChildId;
     }
-    cloned.children = childObj;
+    if (childObj.type === "table" && Array.isArray(childObj.children)) {
+      childObj.children = (childObj.children as unknown[]).map((row) => {
+        if (!row || typeof row !== "object") return row;
+        const rowRecord = row as Record<string, unknown>;
+        if (typeof rowRecord.id === "string") {
+          const nextRowId = genUUID();
+          idMap?.set(rowRecord.id, nextRowId);
+          rowRecord.id = nextRowId;
+        }
+        if (Array.isArray(rowRecord.children)) {
+          rowRecord.children = (rowRecord.children as unknown[]).map((cell) => {
+            if (!cell || typeof cell !== "object") return cell;
+            const cellRecord = cell as Record<string, unknown>;
+            if (typeof cellRecord.id === "string") {
+              const nextCellId = genUUID();
+              idMap?.set(cellRecord.id, nextCellId);
+              cellRecord.id = nextCellId;
+            }
+            if (Array.isArray(cellRecord.children)) {
+              cellRecord.children = (cellRecord.children as FrameData[]).map((child) =>
+                reIdFrameDeep(child, idMap, lockupIdMap),
+              );
+            }
+            return cellRecord;
+          });
+        }
+        return rowRecord;
+      });
+    }
   }
   return cloned;
 };
@@ -1618,11 +1663,13 @@ export const mergeMasterCanvasData = (
   const nextMasters = (fullDoc.masters ?? []).map((m) => {
     if (m.id !== masterId) return m;
     const masterParagraphStyle = (m as { paragraphStyle?: ParagraphStyle }).paragraphStyle;
+    const masterStyleName = (m as { styleName?: string }).styleName;
     return {
       id: m.id,
       prefix: m.prefix,
       name: m.name,
       ...(m.basedOnMasterId !== undefined && { basedOnMasterId: m.basedOnMasterId }),
+      ...(masterStyleName !== undefined ? { styleName: masterStyleName } : {}),
       ...(m.textStyle !== undefined ? { textStyle: m.textStyle } : {}),
       ...(masterParagraphStyle !== undefined ? { paragraphStyle: masterParagraphStyle } : {}),
       pages: cleanedSlots,

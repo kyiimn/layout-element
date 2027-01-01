@@ -1262,16 +1262,28 @@ const remapEnabledColorSlicesInPlace = (
   doc: DocumentData,
   mapper: (name: string) => string,
   options: BookSyncOptions,
+  skipInkManagerAndGroups = false,
 ): void => {
   if (options.colors === false) return;
   visitDocumentColorSlots(doc, mapper, undefined, false, true, "body");
+  const legacyStyles = (options as { styles?: boolean }).styles;
+  const includeParagraphStyles = legacyStyles !== false && options.paragraphStyles !== false;
+  const includeCharacterStyles = legacyStyles !== false && options.characterStyles !== false;
+  const enabledStyles =
+    doc.styles !== undefined && isStylesSliceRemapEnabled(options)
+      ? includeParagraphStyles && includeCharacterStyles
+        ? doc.styles
+        : doc.styles.filter((style) => {
+            if (!style || typeof style !== "object") return false;
+            return isCharacterStyle(style) ? includeCharacterStyles : includeParagraphStyles;
+          })
+      : undefined;
   const enabledSlices = {
     colors: doc.colors,
-    mixedInkGroups: doc.mixedInkGroups,
-    inkManager: doc.inkManager,
-    ...(isStylesSliceRemapEnabled(options) && doc.styles !== undefined
-      ? { styles: doc.styles }
-      : {}),
+    ...(skipInkManagerAndGroups
+      ? {}
+      : { mixedInkGroups: doc.mixedInkGroups, inkManager: doc.inkManager }),
+    ...(enabledStyles !== undefined ? { styles: enabledStyles } : {}),
     ...(options.masters !== false && doc.masters !== undefined ? { masters: doc.masters } : {}),
     ...(options.footnoteOptions === true && doc.footnoteOptions !== undefined
       ? { footnoteOptions: doc.footnoteOptions }
@@ -1280,7 +1292,14 @@ const remapEnabledColorSlicesInPlace = (
       ? { endnoteOptions: doc.endnoteOptions }
       : {}),
   } as DocumentData;
-  visitDocumentColorSlots(enabledSlices, mapper, undefined, false, true, "all");
+  visitDocumentColorSlots(
+    enabledSlices,
+    mapper,
+    undefined,
+    false,
+    !skipInkManagerAndGroups,
+    "all",
+  );
 };
 
 const promoteUnchangedColorEventsForBodyRemap = (
@@ -1376,7 +1395,7 @@ export const synchronizeBookDocument = (
   else delete working.colors;
   if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
     const nfcMap = colorsOutcome.nfcRemapMap;
-    remapEnabledColorSlicesInPlace(working, (name) => nfcMap.get(name) ?? name, options);
+    remapEnabledColorSlicesInPlace(working, (name) => nfcMap.get(name) ?? name, options, true);
   }
   const targetInkManagerSnapshot = remapInkManagerByNfcMap(
     target.inkManager !== undefined ? clone(target.inkManager) : undefined,
@@ -1392,6 +1411,7 @@ export const synchronizeBookDocument = (
       working,
       (name) => (deletedKeys.has(name) ? SYSTEM_SWATCH_BLACK : name),
       options,
+      true,
     );
   }
   const remappedSource = remapColorDependentSlices(

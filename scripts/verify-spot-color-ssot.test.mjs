@@ -75,6 +75,38 @@ const mustFail = [
   ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
   ["utils/color-probe.ts", 'export const g = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
   ["edit/probe3-alias.ts", 'import { isZeroInkPrintColorSpec as isZero } from "@/engine"; export const f = (spec: unknown) => isZero(spec as never);'],
+  // S-1 (P74): spread args, String.raw, conditional mode, trim/join folding
+  ["engine/norm-spread-nfc.ts", 'export const f = (s: string) => s.normalize(...["NFC"]);'],
+  ["engine/norm-spread-empty.ts", 'export const f = (s: string) => s.normalize(...[]);'],
+  ["engine/norm-string-raw.ts", "export const f = (s: string) => s.normalize(String.raw`NFC`);"],
+  ["engine/norm-conditional.ts", 'export const f = (s: string, c: boolean) => s.normalize(c ? "NFC" : "NFD");'],
+  ["engine/norm-trim.ts", 'export const f = (s: string) => s.normalize(" NFC ".trim());'],
+  ["engine/norm-join.ts", 'export const f = (s: string) => s.normalize(["N", "F", "C"].join(""));'],
+  ["engine/norm-bind.ts", 'export const f = (s: string) => s.normalize.bind(s, "NFC");'],
+  // S-2 (P74): Object.assign multi-source/identifier, Reflect/Object define/set/delete, call/apply/Reflect.apply/spread
+  ["components/layout/probe-object-assign-multi.ts", 'export const f = (el: HTMLElement) => { Object.assign(el.dataset, { a: 1 }, { overprint: "true" }); };'],
+  ["components/layout/probe-object-assign-ident.ts", 'export const f = (el: HTMLElement) => { const d = { overprint: "true" }; Object.assign(el.dataset, d); };'],
+  ["components/layout/probe-object-define.ts", 'export const f = (el: HTMLElement) => { Object.defineProperty(el.dataset, "overprint", { value: "true" }); };'],
+  ["components/layout/probe-reflect-define.ts", 'export const f = (el: HTMLElement) => { Reflect.defineProperty(el.dataset, "overprint", { value: "true" }); };'],
+  ["components/layout/probe-reflect-set.ts", 'export const f = (el: HTMLElement) => { Reflect.set(el.dataset, "overprint", "true"); };'],
+  ["components/layout/probe-reflect-delete.ts", 'export const f = (el: HTMLElement) => { Reflect.deleteProperty(el.dataset, "overprint"); };'],
+  ["components/layout/probe-attr-call.ts", 'export const f = (el: Element) => { el.setAttribute.call(el, "data-overprint", "true"); };'],
+  ["components/layout/probe-attr-apply.ts", 'export const f = (el: Element) => { el.setAttribute.apply(el, ["data-overprint", "true"]); };'],
+  ["components/layout/probe-attr-reflect-apply.ts", 'export const f = (el: Element) => { Reflect.apply(el.setAttribute, el, ["data-overprint", "true"]); };'],
+  ["components/layout/probe-attr-spread.ts", 'export const f = (el: Element) => { el.setAttribute(...["data-overprint", "true"]); };'],
+  ["components/layout/probe-attr-spread-ident.ts", 'export const f = (el: Element) => { const args = ["data-overprint", "true"]; el.setAttribute(...args); };'],
+  ["components/layout/probe-attr-spread-unknown.ts", 'export const f = (el: Element, args: string[]) => { el.setAttribute(...args); };'],
+  // S-3 (P74): utils scope expansion + call/apply/bind/Reflect.apply unwrapping
+  ["utils/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],
+  ["components/layout/probe-s3-call.ts", 'export const f = (a: string, b: boolean) => isVisibleColorOverprint.call(null, a, b);'],
+  ["components/layout/probe-s3-apply.ts", 'export const f = (a: string, b: boolean) => isVisibleColorOverprint.apply(null, [a, b]);'],
+  ["components/layout/probe-s3-bind.ts", 'export const f = (a: string, b: boolean) => isVisibleColorOverprint.bind(null, a, b);'],
+  ["components/layout/probe-s3-reflect.ts", 'export const f = (a: string, b: boolean) => Reflect.apply(isVisibleColorOverprint, null, [a, b]);'],
+  ["utils/probe-s3-utils.ts", 'export const f = (a: string, b: boolean) => isVisibleColorOverprint(a, b);'],
+  // S-4 (P74): call/apply/bind/Reflect.apply unwrapping
+  ["components/layout/probe-s4-call.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec.call(null, spec as never);'],
+  ["components/layout/probe-s4-apply.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec.apply(null, [spec as never]);'],
+  ["components/layout/probe-s4-reflect.ts", 'export const f = (spec: unknown) => Reflect.apply(isZeroInkPrintColorSpec, null, [spec as never]);'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -104,9 +136,19 @@ const mustPass = [
   // S-2 allowed: unrelated Object.assign / non-overprint dataset keys
   ["components/layout/probe-object-assign-ok.ts", 'export const g = (obj: Record<string, unknown>) => { Object.assign(obj, { overprint: true }); };'],
   ["components/layout/probe-ds-alias-ok.ts", 'export const g = (el: HTMLElement) => { const ds = el.dataset; ds.overprintCount = "0"; };'],
-  // S-3 allowed: css-color.ts 정의 + note-band-dom.ts 외부 유틸 소비
+  // S-3 allowed: css-color.ts 정의 + 스코프 밖 유틸/엔진 소비
   ["utils/css-color.ts", "export const isVisibleColorOverprint = (_a: string, _b: boolean) => true;"],
-  ["utils/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],
+  ["engine/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],
+  ["utils/color-safe.ts", 'export const f = (el: HTMLElement) => { el.dataset.overprintCount = "0"; };'],
+  // S-1 (P74) allowed: NFD variants of new folding paths
+  ["engine/norm-spread-nfd.ts", 'export const f = (s: string) => s.normalize(...["NFD"]);'],
+  ["engine/norm-string-raw-nfd.ts", "export const f = (s: string) => s.normalize(String.raw`NFD`);"],
+  ["engine/norm-conditional-nfd.ts", 'export const f = (s: string, c: boolean) => s.normalize(c ? "NFD" : "NFD");'],
+  ["engine/norm-trim-nfd.ts", 'export const f = (s: string) => s.normalize(" NFD ".trim());'],
+  ["engine/norm-join-nfd.ts", 'export const f = (s: string) => s.normalize(["N", "F", "D"].join(""));'],
+  // S-2 (P74) allowed: non-overprint object keys / other attributes
+  ["components/layout/probe-object-assign-ident-ok.ts", 'export const f = (el: HTMLElement) => { const d = { overprintCount: "0" }; Object.assign(el.dataset, d); };'],
+  ["components/layout/probe-attr-other.ts", 'export const f = (el: Element) => { el.setAttribute.call(el, "data-x", "1"); };'],
   // S-4 allowed: surface-paint-engine.ts 본체(스코프 밖) + 유사 이름 함수
   ["engine/spot-color/surface-paint-engine.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
   ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpecValue(spec as never);'],

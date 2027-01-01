@@ -584,3 +584,336 @@ export const runP73DomRuntimeContracts = async (): Promise<void> => {
     else g.SVGElement = prevSVG;
   }
 };
+
+/**
+ * Patch 74 DOM 런타임 계약 프로브 (`P74-M-I`).
+ *
+ * 0×0 `rect` 프레임 호스트의 `data-overprint` 미부여와 0길이 표 테두리
+ * 세그먼트 미생성을 경량 스텁으로 검증한다.
+ *
+ * @returns 없음 — 실패 시 `AssertionError` 를 던진다
+ * @throws {AssertionError} 계약 위반 시
+ * @example
+ * ```ts
+ * await runP74DomRuntimeContracts();
+ * ```
+ */
+export const runP74DomRuntimeContracts = async (): Promise<void> => {
+  const g = globalThis as Record<string, unknown>;
+  class HTMLElementStub {
+    isConnected = false;
+    shadowRoot: unknown = null;
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    setAttribute(): void {}
+    removeAttribute(): void {}
+    getAttribute(): string | null {
+      return null;
+    }
+    querySelector(): Element | null {
+      return null;
+    }
+    querySelectorAll(): Element[] {
+      return [];
+    }
+    appendChild(): void {}
+    remove(): void {}
+    dispatchEvent(): boolean {
+      return true;
+    }
+    closest(): Element | null {
+      return null;
+    }
+  }
+  const prevHTMLElement = g.HTMLElement;
+  const prevElement = g.Element;
+  const prevCustomElements = g.customElements;
+  const prevCSS = g.CSS;
+  const prevSVG = g.SVGElement;
+  g.HTMLElement = HTMLElementStub;
+  g.Element = HTMLElementStub;
+  g.customElements = { define: () => undefined, get: () => undefined };
+  g.CSS = { escape: (s: string) => s };
+  g.SVGElement = HTMLElementStub;
+
+  const registry = ColorRegistry.getInstance();
+  const registryInternal = registry as unknown as {
+    _resolver: {
+      ready: boolean;
+      keys(): string[];
+      rawEntry(name: string): unknown;
+    };
+  };
+  const previousColorSet: CMYKColorSet = {};
+  if (registryInternal._resolver.ready) {
+    for (const key of registryInternal._resolver.keys()) {
+      const raw = registryInternal._resolver.rawEntry(key);
+      if (raw !== undefined) previousColorSet[key] = raw as CMYKColorSet[string];
+    }
+  }
+  await registry.init({
+    ...previousColorSet,
+    SpotP74: {
+      kind: "base",
+      colorType: "spot",
+      colorModel: "cmyk",
+      cmyk: { c: 0, m: 255, y: 0, k: 0 },
+      spotName: "SpotP74",
+    },
+  });
+
+  try {
+    const { LayoutFrameElement } = await import("@/components/layout/frame.element");
+    const ppm = 96 / 25.4;
+    const host = Object.create(LayoutFrameElement.prototype) as Record<string, unknown>;
+    let dataOverprint: string | null = null;
+    Object.defineProperty(host, "absWidth", { configurable: true, value: 0 });
+    Object.defineProperty(host, "absHeight", { configurable: true, value: 0 });
+    Object.assign(host, {
+      _engine: null,
+      _shape: undefined,
+      _backgroundColor: "SpotP74",
+      _backgroundTint: undefined,
+      _backgroundOverprint: true,
+      _backgroundOpacity: undefined,
+      _borderColor: undefined,
+      _borderTint: undefined,
+      _borderOverprint: undefined,
+      _borderTopWidth: 0,
+      _borderRightWidth: 0,
+      _borderBottomWidth: 0,
+      _borderLeftWidth: 0,
+      _borderStyle: "solid",
+      _opacity: 1,
+      _getPpm: () => ppm,
+      _hasVisibleBorderColor: () => false,
+      setAttribute: (name: string, value: string) => {
+        if (name === "data-overprint") dataOverprint = value;
+      },
+      removeAttribute: (name: string) => {
+        if (name === "data-overprint") dataOverprint = null;
+      },
+      getAttribute: (name: string) => (name === "data-overprint" ? dataOverprint : null),
+    });
+    const syncHostOverprint = (
+      LayoutFrameElement.prototype as unknown as {
+        _syncHostOverprintAttribute(this: unknown): void;
+      }
+    )._syncHostOverprintAttribute;
+    syncHostOverprint.call(host);
+    assert.equal(dataOverprint, null, "0x0 rect frame must not set data-overprint");
+
+    const { LayoutTableElement } = await import("@/components/layout/table.element");
+    const { TableBorderStore } = await import("@/engine/border-store");
+    const store = TableBorderStore.create(1, 1);
+    store.setHFace(0, 0, { width: 0.5, color: "SpotP74", style: "solid" });
+    store.setVFace(0, 0, { width: 0.5, color: "SpotP74", style: "solid" });
+    const tableHost = Object.create(LayoutTableElement.prototype) as Record<string, unknown>;
+    Object.assign(tableHost, {
+      _gridResolution: { rowHeights: [0], colWidths: [0] },
+      _engine: { borderStore: store },
+    });
+    const resolveBorderSegments = (
+      LayoutTableElement.prototype as unknown as {
+        _resolveBorderSegments(this: unknown): unknown[] | undefined;
+      }
+    )._resolveBorderSegments;
+    const zeroSegments = resolveBorderSegments.call(tableHost);
+    assert.deepEqual(zeroSegments, []);
+    Object.assign(tableHost, {
+      _gridResolution: { rowHeights: [10], colWidths: [10] },
+    });
+    assert.equal(resolveBorderSegments.call(tableHost)?.length, 2);
+  } finally {
+    await registry.init(previousColorSet);
+    if (prevHTMLElement === undefined) delete g.HTMLElement;
+    else g.HTMLElement = prevHTMLElement;
+    if (prevElement === undefined) delete g.Element;
+    else g.Element = prevElement;
+    if (prevCustomElements === undefined) delete g.customElements;
+    else g.customElements = prevCustomElements;
+    if (prevCSS === undefined) delete g.CSS;
+    else g.CSS = prevCSS;
+    if (prevSVG === undefined) delete g.SVGElement;
+    else g.SVGElement = prevSVG;
+  }
+};
+
+/**
+ * Patch 74 DOM 런타임 계약 프로브 (`P74-M-J`).
+ *
+ * 투명 장식 노드 미생성·`[None]` 각주 캐럿 가시색·이미지 동시 동일 URL 로드 병합을
+ * 경량 스텁으로 검증한다.
+ *
+ * @returns 없음 — 실패 시 `AssertionError` 를 던진다
+ * @throws {AssertionError} 계약 위반 시
+ * @example
+ * ```ts
+ * await runP74JDomRuntimeContracts();
+ * ```
+ */
+export const runP74JDomRuntimeContracts = async (): Promise<void> => {
+  const g = globalThis as Record<string, unknown>;
+  class HTMLElementStub {
+    isConnected = false;
+    shadowRoot: unknown = null;
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    setAttribute(): void {}
+    removeAttribute(): void {}
+    getAttribute(): string | null {
+      return null;
+    }
+    querySelector(): Element | null {
+      return null;
+    }
+    querySelectorAll(): Element[] {
+      return [];
+    }
+    appendChild(): void {}
+    remove(): void {}
+    dispatchEvent(): boolean {
+      return true;
+    }
+    closest(): Element | null {
+      return null;
+    }
+  }
+  const prevHTMLElement = g.HTMLElement;
+  const prevElement = g.Element;
+  const prevCustomElements = g.customElements;
+  const prevCSS = g.CSS;
+  const prevSVG = g.SVGElement;
+  const prevImage = g.Image;
+  g.HTMLElement = HTMLElementStub;
+  g.Element = HTMLElementStub;
+  g.customElements = { define: () => undefined, get: () => undefined };
+  g.CSS = { escape: (s: string) => s };
+  g.SVGElement = HTMLElementStub;
+
+  const createdImages: Array<{
+    crossOrigin: string;
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+    src: string;
+  }> = [];
+  class FakeImage {
+    crossOrigin = "";
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    src = "";
+    constructor() {
+      createdImages.push(this);
+    }
+  }
+  g.Image = FakeImage;
+
+  try {
+    const { LayoutColumnElement } = await import("@/components/layout/column.element");
+    const column = Object.create(LayoutColumnElement.prototype) as Record<string, unknown>;
+    const key = "underline|0|0|5|0.25|transparent|[None]|100|0";
+    let removed = 0;
+    const createdNodes: unknown[] = [];
+    const stale = {
+      remove: () => {
+        removed += 1;
+      },
+    };
+    const partEl = {
+      querySelector: (selector: string) => (selector.includes(key) ? stale : null),
+      querySelectorAll: () => [],
+      appendChild: (node: unknown) => {
+        createdNodes.push(node);
+        return node;
+      },
+    };
+    (
+      LayoutColumnElement.prototype as unknown as {
+        _renderDecorationRects(this: unknown, el: unknown, p: unknown): void;
+      }
+    )._renderDecorationRects.call(column, partEl, {
+      content: "A",
+      decorationRects: [
+        {
+          kind: "underline",
+          x: 0,
+          y: 0,
+          width: 5,
+          height: 0.25,
+          color: "transparent",
+          colorName: "[None]",
+          colorTint: 100,
+          colorOverprint: false,
+        },
+      ],
+    });
+    assert.equal(createdNodes.length, 0);
+    assert.equal(removed, 1);
+
+    const { NoteTextController } = await import("@/edit/note-text-controller");
+    const caretEl = { style: {} as CSSStyleDeclaration };
+    const hostFrame = {};
+    const controller = Object.create(NoteTextController.prototype) as Record<string, unknown>;
+    Object.assign(controller, {
+      _ownedCoverage: () => ({ frameElement: hostFrame }),
+      _hostFrame: hostFrame,
+      _caretEl: caretEl,
+      _footnoteId: "fn-p74",
+      _manager: {
+        focusedNote: {
+          footnoteId: "fn-p74",
+          noteOffset: 0,
+          bias: "start",
+          selection: null,
+        },
+        currentStyle: { textStyle: { color: "[None]" } },
+      },
+      _normalizeNoteSelection: () => null,
+      _positionTextareaAtCaret: () => undefined,
+      getCursorRect: () => null,
+    });
+    (
+      NoteTextController.prototype as unknown as {
+        _paintCaret(this: unknown): void;
+      }
+    )._paintCaret.call(controller);
+    assert.equal(caretEl.style.color, "#000000");
+
+    const { LayoutImageElement } = await import("@/components/layout/image.element");
+    const imageHost = Object.assign(
+      Object.create(LayoutImageElement.prototype) as Record<string, unknown>,
+      {
+        _imageLoadingPromise: undefined,
+        _inFlightImageSrc: null,
+        _cachedImage: undefined,
+        _cachedImageSrc: undefined,
+        _cachedResolvedUrl: undefined,
+        _loadGeneration: 0,
+      },
+    );
+    const loadImage = (
+      LayoutImageElement.prototype as unknown as {
+        _loadImage(this: unknown, src: string): Promise<unknown>;
+      }
+    )._loadImage;
+    const first = loadImage.call(imageHost, "same-url");
+    const second = loadImage.call(imageHost, "same-url");
+    assert.equal(createdImages.length, 1);
+    assert.equal(second, first);
+    createdImages[0]!.onload?.();
+    assert.equal(await first, createdImages[0]);
+  } finally {
+    if (prevImage === undefined) delete g.Image;
+    else g.Image = prevImage;
+    if (prevHTMLElement === undefined) delete g.HTMLElement;
+    else g.HTMLElement = prevHTMLElement;
+    if (prevElement === undefined) delete g.Element;
+    else g.Element = prevElement;
+    if (prevCustomElements === undefined) delete g.customElements;
+    else g.customElements = prevCustomElements;
+    if (prevCSS === undefined) delete g.CSS;
+    else g.CSS = prevCSS;
+    if (prevSVG === undefined) delete g.SVGElement;
+    else g.SVGElement = prevSVG;
+  }
+};

@@ -2264,6 +2264,8 @@ export class LayoutFrameElement extends HTMLElement {
       return;
     }
     const roundedInput = this._resolveRoundedBorderOverprintInput(ppm);
+    const rectWidth = this._engine ? this.absWidth : this._width;
+    const rectHeight = this._engine ? this.absHeight : this._height;
     const bgPaint = resolveDomSurfacePaint(this, {
       kind: 'shape-fill',
       colorName: this._backgroundColor,
@@ -2271,6 +2273,7 @@ export class LayoutFrameElement extends HTMLElement {
       overprint: this._backgroundOverprint,
       opacity: this._opacity,
       channelOpacity: this._backgroundOpacity,
+      geometryVisible: isPositiveFiniteNumber(rectWidth) && isPositiveFiniteNumber(rectHeight),
       preResolvedCssColor: resolvedBgCss,
     });
     const borderPaint = resolveDomSurfacePaint(this, {
