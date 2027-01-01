@@ -43,7 +43,8 @@ import {
   type TextInlineStyle,
   type TextStyle,
 } from "@/types";
-import { normalizeOptionalTint } from "./tint";
+import { clampTintPercent, normalizeOptionalTint } from "./tint";
+import { normalizeOptionalSolidity } from "./spot-color/safe-record";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
@@ -750,7 +751,12 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   let columnRule = tf.columnRule;
   if (columnRule && typeof columnRule === "object") {
     const record = columnRule as unknown as Record<string, unknown>;
-    const nextTint = "tint" in record ? normalizeOptionalTint(record.tint) : undefined;
+    const inheritsRuleColor = typeof record.color !== "string" || record.color.trim() === "";
+    const nextTint = "tint" in record
+      ? (inheritsRuleColor && typeof record.tint === "number" && Number.isFinite(record.tint)
+          ? clampTintPercent(record.tint)
+          : normalizeOptionalTint(record.tint))
+      : undefined;
     const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
     const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
     if (changedTint || changedOverprint) {
@@ -830,8 +836,9 @@ export const normalizePlacedSpotInks = (
       cleaned.alternate = safeAlt;
     }
     const solidity = safeReadOwnProp(item, "solidity");
-    if (typeof solidity === "number" && Number.isFinite(solidity)) {
-      cleaned.solidity = Math.max(0, Math.min(1, solidity));
+    const normalizedSolidity = normalizeOptionalSolidity(solidity);
+    if (normalizedSolidity !== undefined) {
+      cleaned.solidity = normalizedSolidity;
     }
     const sourceFormat = safeReadOwnProp(item, "sourceFormat");
     if (typeof sourceFormat === "string" && VALID_PLACED_SPOT_FORMATS.has(sourceFormat)) {
@@ -1272,7 +1279,12 @@ export const cleanNoteOptionsColorDefaults = <T extends object | undefined>(opti
     const rule = out[key];
     if (typeof rule !== "object" || rule === null) continue;
     const r = rule as Record<string, unknown>;
-    const nextTint = "tint" in r ? normalizeOptionalTint(r.tint) : undefined;
+    const inheritsRuleColor = typeof r.color !== "string" || r.color.trim() === "";
+    const nextTint = "tint" in r
+      ? (inheritsRuleColor && typeof r.tint === "number" && Number.isFinite(r.tint)
+          ? clampTintPercent(r.tint)
+          : normalizeOptionalTint(r.tint))
+      : undefined;
     const changedTint = "tint" in r && !Object.is(nextTint, r.tint);
     const changedOverprint = "overprint" in r && typeof r.overprint !== "boolean";
     if (!changedTint && !changedOverprint) continue;
@@ -1605,10 +1617,7 @@ export const sanitizeSpotInkOverride = (
     typeof value.inkType === "string" && VALID_INK_TYPES.has(value.inkType)
       ? value.inkType as import("@/types").InkType
       : undefined;
-  const solidity =
-    typeof value.solidity === "number" && Number.isFinite(value.solidity)
-      ? Math.max(0, Math.min(1, value.solidity))
-      : undefined;
+  const solidity = normalizeOptionalSolidity(value.solidity);
   const override: import("@/types").SpotInkOverride = {
     ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
     ...(aliasTo !== undefined && { aliasTo }),

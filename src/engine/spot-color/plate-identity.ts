@@ -158,12 +158,37 @@ export const normalizeSpotPlateKey = (name: string): SpotPlateKey =>
  * @returns 검증된 별색명 또는 `null`
  * @throws 없음
  */
+const SYSTEM_SWATCH_NAMES_LOWER: ReadonlySet<string> = new Set(
+  Array.from(SYSTEM_SWATCH_NAMES, (s) => s.toLowerCase()),
+);
+
+/**
+ * 예약어 `"default"`(대소문자 및 앞뒤 공백 무시) 여부를 판별하는 단일 SSOT.
+ *
+ * @param name - 검사할 문자열
+ * @returns `"default"` 계열이면 `true`
+ * @throws 없음
+ */
+export const isDefaultSwatchAlias = (name: unknown): boolean =>
+  typeof name === "string" && name.trim().toLowerCase() === "default";
+
+/**
+ * 시스템 예약 스와치 4종(`[None]`, `[Paper]`, `[Black]`, `[Registration]`)과
+ * 대소문자·공백 무시 기준으로 충돌하는지 판별하는 단일 SSOT.
+ *
+ * @param name - 검사할 문자열
+ * @returns 시스템 스와치 4종(대소문자 무시)이면 `true`
+ * @throws 없음
+ */
+export const isSystemSwatchNameInsensitive = (name: unknown): boolean =>
+  typeof name === "string" && SYSTEM_SWATCH_NAMES_LOWER.has(name.trim().toLowerCase());
+
 export const normalizeSpotColorantName = (raw: string | undefined): PdfColorantName | null => {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || raw !== trimmed) return null;
   if (isForbiddenSwatchKey(raw)) return null;
-  if (SYSTEM_SWATCH_NAMES.has(raw)) return null;
+  if (isSystemSwatchNameInsensitive(raw)) return null;
   if (INVALID_SPOT_NAME_CHAR_RE.test(trimmed) || hasLoneUtf16Surrogate(raw)) return null;
   if (getPdfNameInternalByteLength(trimmed) > MAX_PDF_NAME_BYTES) return null;
   if (isReservedSpotColorantName(trimmed)) return null;
@@ -197,7 +222,7 @@ export const isValidInkManagerKey = (key: string): boolean => {
   if (!isValidIdentifierString(key)) return false;
   if (INVALID_SPOT_NAME_CHAR_RE.test(key)) return false;
   if (getPdfNameInternalByteLength(key) > MAX_PDF_NAME_BYTES) return false;
-  if (SYSTEM_SWATCH_NAMES.has(key)) return false;
+  if (isSystemSwatchNameInsensitive(key)) return false;
   if (PDF_PROCESS_COLORANT_NAMES.has(key)) return true;
   return !isReservedSpotColorantName(key);
 };
@@ -214,7 +239,10 @@ export const isValidInkManagerKey = (key: string): boolean => {
 export function normalizeReservedLookupName(name: string): ReservedSwatchName {
   if (typeof name !== "string") return name;
   const trimmed = name.trim();
-  if (trimmed !== name && (trimmed === "default" || SYSTEM_SWATCH_NAMES.has(trimmed))) {
+  if (trimmed.toLowerCase() === "default") {
+    return "default";
+  }
+  if (trimmed !== name && SYSTEM_SWATCH_NAMES.has(trimmed)) {
     return trimmed;
   }
   return name;
@@ -265,7 +293,7 @@ export function isPrototypePollutionKey(key: unknown): boolean {
  */
 export function isForbiddenSwatchKey(key: unknown): boolean {
   if (isPrototypePollutionKey(key)) return true;
-  return normalizeReservedLookupName(key as string) === "default";
+  return isDefaultSwatchAlias(key);
 }
 
 /**
@@ -280,7 +308,7 @@ export function isForbiddenSwatchKey(key: unknown): boolean {
 export function isSkippableShapePaintColorName(colorName: unknown): boolean {
   if (typeof colorName !== "string") return true;
   const normalized = normalizeReservedLookupName(colorName);
-  return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || normalized === "default";
+  return normalized.trim() === "" || normalized === SYSTEM_SWATCH_NONE || isDefaultSwatchAlias(normalized);
 }
 
 /**
@@ -307,7 +335,7 @@ export const isSkippableTextOutlineColorName = (name: string | undefined | null)
 export const resolveImplicitBlackColorName = (raw: string | undefined | null): string => {
   if (typeof raw !== "string") return SYSTEM_SWATCH_BLACK;
   const lookup = normalizeLookupColorName(raw);
-  if (lookup === "" || lookup.trim().toLowerCase() === "default") return SYSTEM_SWATCH_BLACK;
+  if (lookup === "" || isDefaultSwatchAlias(lookup)) return SYSTEM_SWATCH_BLACK;
   return lookup;
 };
 
@@ -326,7 +354,7 @@ export function normalizeTextPrintColorName(colorName: unknown): string {
     return SYSTEM_SWATCH_BLACK;
   }
   const normalized = normalizeReservedLookupName(colorName);
-  return normalized === "default" ? SYSTEM_SWATCH_BLACK : normalized;
+  return isDefaultSwatchAlias(normalized) ? SYSTEM_SWATCH_BLACK : normalized;
 }
 
 /**

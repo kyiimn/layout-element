@@ -31,20 +31,31 @@ function runProbe(relPath, code) {
   }
 }
 
-// 규칙 S-1/S-2/S-3/S-4 각각 2건 — 총 8 blocked
+// 규칙 S-1/S-2/S-3/S-4 기본 + 우회 벡터 차단 검증
 const mustFail = [
-  // S-1
+  // S-1: direct, 0-arg default NFC, undefined arg, bracket access, string concat
   ["engine/color-resolver-copy.ts", 'export const a = "e\\u0301".normalize("NFC");'],
   ["utils/css-color-copy.ts", "export const b = (s: string) => s.normalize('NFC');"],
-  // S-2
+  ["engine/zero-arg-norm.ts", "export const c = (s: string) => s.normalize();"],
+  ["engine/undef-norm.ts", "export const d = (s: string) => s.normalize(undefined);"],
+  ["engine/bracket-norm.ts", 'export const e = (s: string) => s["normalize"]("NF" + "C");'],
+  // S-2: setAttribute/removeAttribute/toggleAttribute/setAttributeNS/dataset/destructured/bracket/concat
   ["components/layout/probe.ts", 'export const f = (el: Element) => el.setAttribute("data-overprint", "true");'],
   ["edit/probe.ts", "export const g = (el: Element) => el.removeAttribute('data-overprint');"],
-  // S-3
+  ["components/layout/probe-toggle.ts", 'export const f = (el: Element) => el.toggleAttribute("data-overprint", true);'],
+  ["components/layout/probe-ns.ts", 'export const f = (el: Element) => el.setAttributeNS(null, "data-overprint", "true");'],
+  ["components/layout/probe-dataset.ts", 'export const f = (el: HTMLElement) => { el.dataset.overprint = "true"; };'],
+  ["components/layout/probe-dataset-del.ts", 'export const f = (el: HTMLElement) => { delete el.dataset["overprint"]; };'],
+  ["components/layout/probe-bracket.ts", 'export const f = (el: Element) => el["setAttribute"]("data-" + "overprint", "true");'],
+  ["edit/probe-destruct.ts", 'export const f = (el: Element) => { const { setAttribute } = el; setAttribute("data-overprint", "true"); };'],
+  // S-3: direct & import alias
   ["components/layout/probe2.ts", 'export const f = (a: unknown, b: unknown) => isVisibleColorOverprint(a as string, b as boolean);'],
   ["utils/note-band-dom.ts", 'export const g = (a: unknown, b: unknown) => isTextFillOverprintActive(a as string, b as boolean);'],
-  // S-4
+  ["components/layout/probe2-alias.ts", 'import { isVisibleColorOverprint as checkOp } from "@/utils/css-color"; export const f = (a: string, b: boolean) => checkOp(a, b);'],
+  // S-4: direct & import alias
   ["components/layout/probe3.ts", 'export const f = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
   ["utils/color-probe.ts", 'export const g = (spec: unknown) => isZeroInkPrintColorSpec(spec as never);'],
+  ["edit/probe3-alias.ts", 'import { isZeroInkPrintColorSpec as isZero } from "@/engine"; export const f = (spec: unknown) => isZero(spec as never);'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -54,14 +65,15 @@ for (const [relPath, code] of mustFail) {
   assert.match(res.stderr, /FAIL: 공통 별색 엔진 SSOT 우회/, `Expected violation stderr for: ${relPath}`);
 }
 
-// 규칙 S-1/S-2/S-3/S-4 각각 2건 — 총 8 allowed
+// 규칙 S-1/S-2/S-3/S-4 허용 케이스
 const mustPass = [
   // S-1 allowed: plate-identity.ts 본체 + NFD 정규화
   ["engine/spot-color/plate-identity.ts", 'export const a = "e\\u0301".normalize("NFC");'],
   ["engine/plate-util.ts", 'export const b = (s: string) => s.normalize("NFD");'],
-  // S-2 allowed: dom-paint-applier.ts 본체 + 다른 속성
+  // S-2 allowed: dom-paint-applier.ts 본체 + 다른 속성/dataset 키
   ["utils/dom-paint-applier.ts", 'export const f = (el: Element) => el.setAttribute("data-overprint", "true");'],
   ["components/layout/probe.ts", 'export const g = (el: Element) => el.setAttribute("data-overprint-count", "0");'],
+  ["components/layout/probe-ds-ok.ts", 'export const g = (el: HTMLElement) => { el.dataset.overprintCount = "0"; };'],
   // S-3 allowed: css-color.ts 정의 + note-band-dom.ts 외부 유틸 소비
   ["utils/css-color.ts", "export const isVisibleColorOverprint = (_a: string, _b: boolean) => true;"],
   ["utils/other.ts", 'export const f = (a: string, b: boolean) => isTextFillOverprintActive(a, b);'],

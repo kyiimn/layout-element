@@ -3,10 +3,11 @@
  * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-4).
  *
  * 비테스트 `src/**\/*.ts`를 TypeScript AST로 스캔하여:
- * - S-1: plate-identity.ts 외부의 `.normalize("NFC")` 호출 차단
- * - S-2: dom-paint-applier.ts 외부의 `data-overprint` set/removeAttribute 직접 호출 차단
- * - S-3: components/edit/noteband-dom의 저수준 오버프린트 판정 직접 호출 차단
- * - S-4: components/edit/utils의 `isZeroInkPrintColorSpec()` 직접 호출 차단
+ * - S-1: plate-identity.ts 외부의 `.normalize("NFC")` / `.normalize()` (기본 NFC) / 브래킷 우회 호출 차단
+ * - S-2: dom-paint-applier.ts 외부의 `data-overprint` set/remove/toggleAttribute, set/removeAttributeNS,
+ *        `dataset.overprint`, 브래킷·구조분해 우회 직접 조작 차단
+ * - S-3: components/edit/noteband-dom의 저수준 오버프린트 판정 직접/별칭 호출 차단
+ * - S-4: components/edit/utils의 `isZeroInkPrintColorSpec()` 직접/별칭 호출 차단
  *
  * 실행:
  *   node scripts/verify-spot-color-ssot.mjs          # 기본: src/ 스캔
@@ -85,60 +86,236 @@ function isS4Scope(rel) {
 const ts = await loadTypeScriptParser();
 const violations = [];
 
-function firstStringLiteral(node) {
-  if (!node || node.arguments.length === 0) return undefined;
-  const first = node.arguments[0];
-  if (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) return first.text;
+const S2_SINGLE_ATTR_METHODS = new Set(['setAttribute', 'removeAttribute', 'toggleAttribute']);
+const S2_NS_ATTR_METHODS = new Set(['setAttributeNS', 'removeAttributeNS']);
+const S3_LOW_LEVEL_FUNCS = new Set(['isVisibleColorOverprint', 'isTextFillOverprintActive']);
+const S4_LOW_LEVEL_FUNCS = new Set(['isZeroInkPrintColorSpec']);
+
+function unwrapExpression(expr) {
+  let current = expr;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function extractStaticString(expr, constStrings) {
+  if (!expr) return undefined;
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (ts.isIdentifier(unwrapped) && constStrings?.has(unwrapped.text)) {
+    return constStrings.get(unwrapped.text);
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = extractStaticString(unwrapped.left, constStrings);
+    const right = extractStaticString(unwrapped.right, constStrings);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let out = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const part = extractStaticString(span.expression, constStrings);
+      if (part === undefined) return undefined;
+      out += part + span.literal.text;
+    }
+    return out;
+  }
   return undefined;
 }
 
-function calleeName(expr) {
-  if (ts.isIdentifier(expr)) return expr.text;
-  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+function isUndefinedExpr(expr) {
+  if (!expr) return true;
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isIdentifier(unwrapped) && unwrapped.text === 'undefined') return true;
+  if (ts.isVoidExpression(unwrapped)) return true;
+  return false;
+}
+
+function extractMemberName(expr, constStrings) {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text;
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    return extractStaticString(unwrapped.argumentExpression, constStrings);
+  }
   return undefined;
+}
+
+function isDatasetExpression(expr, constStrings) {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text === 'dataset';
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    return extractStaticString(unwrapped.argumentExpression, constStrings) === 'dataset';
+  }
+  return false;
 }
 
 function scanFile(file, rel) {
   const source = readFileSync(file, 'utf8');
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
-  const visit = (node) => {
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-      const methodName = ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-      const arg0 = firstStringLiteral(node);
+  /** File-scoped static string constants for concatenation / alias resolution. */
+  const constStrings = new Map();
+  /** Local identifier -> canonical imported/destructured symbol name. */
+  const localAliases = new Map();
 
-      if (
-        methodName === 'normalize' &&
-        arg0 === 'NFC' &&
-        rel !== PLATE_IDENTITY_REL
-      ) {
-        violations.push(`S-1 ${rel}:${line} — plate-identity.ts 외부 .normalize("NFC") 호출`);
-      }
-
-      if (
-        (methodName === 'setAttribute' || methodName === 'removeAttribute') &&
-        arg0 === 'data-overprint' &&
-        isS2Scope(rel)
-      ) {
-        violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${methodName}("data-overprint") 직접 호출`);
-      }
-
-      if (isS3Scope(rel)) {
-        const calledName = calleeName(callee);
-        if (calledName === 'isVisibleColorOverprint' || calledName === 'isTextFillOverprintActive') {
-          violations.push(`S-3 ${rel}:${line} — 저수준 오버프린트 판정 ${calledName}() 직접 호출`);
-        }
-      }
-
-      if (isS4Scope(rel)) {
-        const calledName = calleeName(callee);
-        if (calledName === 'isZeroInkPrintColorSpec') {
-          violations.push(`S-4 ${rel}:${line} — 저수준 0-ink 판정 isZeroInkPrintColorSpec() 직접 호출`);
+  // Pass 1: Collect import aliases, destructured DOM attribute methods, and static const strings.
+  const collectMeta = (node) => {
+    if (ts.isImportDeclaration(node) && node.importClause?.namedBindings) {
+      const bindings = node.importClause.namedBindings;
+      if (ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const orig = el.propertyName ? el.propertyName.text : el.name.text;
+          const local = el.name.text;
+          if (S3_LOW_LEVEL_FUNCS.has(orig) || S4_LOW_LEVEL_FUNCS.has(orig)) {
+            localAliases.set(local, orig);
+          }
         }
       }
     }
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const isConst =
+        node.parent &&
+        ts.isVariableDeclarationList(node.parent) &&
+        (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      if (ts.isIdentifier(node.name)) {
+        if (isConst) {
+          const strVal = extractStaticString(node.initializer, constStrings);
+          if (strVal !== undefined) {
+            constStrings.set(node.name.text, strVal);
+          }
+        }
+        const init = unwrapExpression(node.initializer);
+        const memberName = extractMemberName(init, constStrings);
+        if (
+          memberName &&
+          (S2_SINGLE_ATTR_METHODS.has(memberName) ||
+            S2_NS_ATTR_METHODS.has(memberName) ||
+            S3_LOW_LEVEL_FUNCS.has(memberName) ||
+            S4_LOW_LEVEL_FUNCS.has(memberName))
+        ) {
+          localAliases.set(node.name.text, memberName);
+        } else if (ts.isIdentifier(init) && localAliases.has(init.text)) {
+          localAliases.set(node.name.text, localAliases.get(init.text));
+        }
+      } else if (ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          if (!ts.isIdentifier(el.name)) continue;
+          const propName = el.propertyName
+            ? ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName)
+              ? el.propertyName.text
+              : ts.isComputedPropertyName(el.propertyName)
+                ? extractStaticString(el.propertyName.expression, constStrings)
+                : undefined
+            : el.name.text;
+          if (
+            propName &&
+            (S2_SINGLE_ATTR_METHODS.has(propName) ||
+              S2_NS_ATTR_METHODS.has(propName) ||
+              S3_LOW_LEVEL_FUNCS.has(propName) ||
+              S4_LOW_LEVEL_FUNCS.has(propName))
+          ) {
+            localAliases.set(el.name.text, propName);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, collectMeta);
+  };
+  collectMeta(sf);
+
+  const resolveCalledName = (expr) => {
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isIdentifier(unwrapped)) {
+      return localAliases.get(unwrapped.text) ?? unwrapped.text;
+    }
+    return extractMemberName(unwrapped, constStrings);
+  };
+
+  // Pass 2: Check S-1..S-4 violations.
+  const visit = (node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapExpression(node.expression);
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      const memberName = extractMemberName(callee, constStrings);
+      const resolvedName = resolveCalledName(callee);
+      const arg0 = node.arguments.length >= 1 ? extractStaticString(node.arguments[0], constStrings) : undefined;
+      const arg1 = node.arguments.length >= 2 ? extractStaticString(node.arguments[1], constStrings) : undefined;
+
+      // S-1: .normalize("NFC") or .normalize() (default NFC) or ['normalize'](...) outside plate-identity.ts
+      if (
+        memberName === 'normalize' &&
+        rel !== PLATE_IDENTITY_REL &&
+        (arg0 === 'NFC' || node.arguments.length === 0 || isUndefinedExpr(node.arguments[0]))
+      ) {
+        violations.push(`S-1 ${rel}:${line} — plate-identity.ts 외부 .normalize("NFC"/기본값) 호출`);
+      }
+
+      // S-2: setAttribute/removeAttribute/toggleAttribute("data-overprint") or NS variants
+      if (isS2Scope(rel)) {
+        if (S2_SINGLE_ATTR_METHODS.has(resolvedName) && arg0 === 'data-overprint') {
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}("data-overprint") 직접 호출`);
+        }
+        if (S2_NS_ATTR_METHODS.has(resolvedName) && arg1 === 'data-overprint') {
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 ${resolvedName}(..., "data-overprint") 직접 호출`);
+        }
+      }
+
+      // S-3: low-level overprint predicate direct/aliased call
+      if (isS3Scope(rel) && S3_LOW_LEVEL_FUNCS.has(resolvedName)) {
+        violations.push(`S-3 ${rel}:${line} — 저수준 오버프린트 판정 ${resolvedName}() 직접 호출`);
+      }
+
+      // S-4: low-level zero-ink predicate direct/aliased call
+      if (isS4Scope(rel) && S4_LOW_LEVEL_FUNCS.has(resolvedName)) {
+        violations.push(`S-4 ${rel}:${line} — 저수준 0-ink 판정 isZeroInkPrintColorSpec() 직접 호출`);
+      }
+    }
+
+    // S-2: el.dataset.overprint = ... / el.dataset['overprint'] = ... / delete el.dataset.overprint
+    if (isS2Scope(rel)) {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        const lhs = unwrapExpression(node.left);
+        if (
+          (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) &&
+          extractMemberName(lhs, constStrings) === 'overprint' &&
+          isDatasetExpression(lhs.expression, constStrings)
+        ) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 dataset.overprint 직접 대입`);
+        }
+      }
+      if (ts.isDeleteExpression(node)) {
+        const target = unwrapExpression(node.expression);
+        if (
+          (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) &&
+          extractMemberName(target, constStrings) === 'overprint' &&
+          isDatasetExpression(target.expression, constStrings)
+        ) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          violations.push(`S-2 ${rel}:${line} — dom-paint-applier.ts 외부 dataset.overprint 직접 삭제`);
+        }
+      }
+    }
+
     ts.forEachChild(node, visit);
   };
 

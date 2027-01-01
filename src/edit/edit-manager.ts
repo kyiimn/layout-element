@@ -2177,7 +2177,7 @@ export class EditManager {
       for (const entry of runMap) {
         if (!entry.style) continue;
         const baseStyle = getRunBase(entry);
-        entry.style = { ...entry.style, ...resolvedTextPatch };
+        entry.style = mergeCoupledTextColorLayer(entry.style, resolvedTextPatch) as TextInlineStyle;
         for (const field of INLINE_FIELDS) {
           if (entry.style[field] === baseStyle[field]) {
             delete entry.style[field];
@@ -9630,7 +9630,7 @@ export class EditManager {
       getEffectiveStyleAt: (offset) => {
         const entry = runMap.find((e) => e.start <= offset && offset < e.end);
         if (entry === undefined) return fnEff;
-        return { ...resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, entry), ...entry.style };
+        return mergeCoupledTextColorLayer(resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, entry), entry.style) as TextStyle;
       },
       resolveRunBaseStyle: (e) => resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, e),
     });

@@ -467,7 +467,7 @@ export class LayoutImageElement extends HTMLElement {
 
     this._imageLoadingPromise = new Promise<HTMLImageElement | null>((resolve) => {
       const img = new Image();
-      img.crossOrigin = 'Anonymous';
+      img.crossOrigin = 'anonymous';
       img.onload = () => {
         this._cachedImage = img;
         this._cachedImageSrc = src;

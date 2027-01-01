@@ -43,6 +43,7 @@ import {
   MAX_RECURSION_DEPTH,
   isPlainObjectRecord,
   isPositiveFiniteNumber,
+  normalizeOptionalSolidity,
   safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
@@ -56,6 +57,7 @@ export {
   MAX_RECURSION_DEPTH,
   isPlainObjectRecord,
   isPositiveFiniteNumber,
+  normalizeOptionalSolidity,
   safeDeepClonePlainValue,
   safeHasOwn,
   safeObjectEntries,
@@ -1039,9 +1041,20 @@ const cloneSwatchSnapshot = (
   if (isPlainObjectRecord(value)) {
     const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(value));
     seen.set(value, out);
-    for (const pk of Object.getOwnPropertyNames(value)) {
+    let propNames: string[];
+    try {
+      propNames = Object.getOwnPropertyNames(value);
+    } catch {
+      return out;
+    }
+    for (const pk of propNames) {
       if (FORBIDDEN_SWATCH_KEYS.has(pk)) continue;
-      const desc = Object.getOwnPropertyDescriptor(value, pk);
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(value, pk);
+      } catch {
+        continue;
+      }
       if (!desc) continue;
       if ("value" in desc) {
         Object.defineProperty(out, pk, {
@@ -1049,7 +1062,15 @@ const cloneSwatchSnapshot = (
           value: cloneSwatchSnapshot(desc.value, seen, depth + 1),
         });
       } else {
-        Object.defineProperty(out, pk, desc);
+        const val = safeReadProp(value, pk);
+        if (val !== undefined) {
+          Object.defineProperty(out, pk, {
+            enumerable: desc.enumerable,
+            configurable: true,
+            writable: true,
+            value: cloneSwatchSnapshot(val, seen, depth + 1),
+          });
+        }
       }
     }
     return out;
@@ -1207,9 +1228,14 @@ export class ColorResolver {
       if (raw !== undefined) {
         const cached = this._normalizedCache.get(key);
         if (cached !== undefined) return cached;
-        const normalized = tryNormalizeSwatchEntry(raw);
-        if (!normalized) return undefined;
-        const snapshot = this._snapshotNormalizedSwatch(normalized);
+        let snapshot: BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
+        try {
+          const normalized = tryNormalizeSwatchEntry(raw);
+          if (!normalized) return undefined;
+          snapshot = this._snapshotNormalizedSwatch(normalized);
+        } catch {
+          return undefined;
+        }
         this._normalizedCache.set(key, snapshot);
         return snapshot;
       }
@@ -1538,8 +1564,9 @@ export class ColorResolver {
         } = { key };
         if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
         if (typeof rawVal.aliasTo === "string" && rawVal.aliasTo.length > 0) entry.aliasTo = rawVal.aliasTo;
-        if (typeof rawVal.solidity === "number" && Number.isFinite(rawVal.solidity)) {
-          entry.solidity = Math.max(0, Math.min(1, rawVal.solidity));
+        const normalizedSolidity = normalizeOptionalSolidity(rawVal.solidity);
+        if (normalizedSolidity !== undefined) {
+          entry.solidity = normalizedSolidity;
         }
         if (typeof rawVal.inkType === "string" && VALID_INK_TYPES.has(rawVal.inkType)) {
           entry.inkType = rawVal.inkType as NonNullable<BaseColorSwatch["inkType"]>;
@@ -1594,7 +1621,8 @@ export class ColorResolver {
         const nextPlate = normalizeSpotPlateKey(aliasTo);
         if (visited.has(nextPlate)) break;
         visited.add(nextPlate);
-        current = aliasTo;
+        const nextOv = overrideByPlate.get(nextPlate);
+        current = nextOv !== undefined ? nextOv.key : aliasTo;
       }
       return {
         canonicalSpotName: current,
@@ -1731,12 +1759,13 @@ export class ColorResolver {
       } else if (action.convertToProcess) {
         pushAlternateAsProcess(col.alternate, col.tint);
       } else {
-        const nextSolidity = action.solidityOverride ?? col.solidity;
         const isCanonical =
           normalizeSpotPlateKey(col.name) === normalizeSpotPlateKey(action.canonicalSpotName);
+        const nextSolidity = action.solidityOverride ?? normalizeOptionalSolidity(col.solidity);
+        const { solidity: _staleSolidity, ...colWithoutSolidity } = col;
         pushColorant(
           {
-            ...col,
+            ...colWithoutSolidity,
             name: action.canonicalSpotName,
             ...(nextSolidity !== undefined ? { solidity: nextSolidity } : {}),
           },
@@ -1894,13 +1923,14 @@ export class ColorResolver {
       if (normalizedSpotName === null) {
         return this._resolveProcessSpec(safeCmyk, effectiveTint, options, true);
       }
+      const normalizedSolidity = normalizeOptionalSolidity(swatch.solidity);
       return {
         kind: "spot",
         spotName: normalizedSpotName,
         tint: effectiveTint,
         alternate: buildAlternateSpec(swatch),
         ...(swatch.inkType !== undefined ? { inkType: swatch.inkType } : {}),
-        ...(swatch.solidity !== undefined ? { solidity: swatch.solidity } : {}),
+        ...(normalizedSolidity !== undefined ? { solidity: normalizedSolidity } : {}),
         ...(options.overprint !== undefined ? { overprint: options.overprint } : {}),
         ...(options.overprint === true
           ? { overprintMode: resolveValidOverprintMode(options.inkManager?.defaultOverprintMode) }
@@ -2030,7 +2060,9 @@ export class ColorResolver {
           type: "spot",
           tint: tint * chainTintFactor,
           alternate: buildAlternateSpec(base),
-          ...(base.solidity !== undefined ? { solidity: base.solidity } : {}),
+          ...(normalizeOptionalSolidity(base.solidity) !== undefined
+            ? { solidity: normalizeOptionalSolidity(base.solidity) }
+            : {}),
         });
       } else if (
         comp.type === "process" &&

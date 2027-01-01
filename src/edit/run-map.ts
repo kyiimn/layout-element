@@ -1,6 +1,7 @@
 import type { AtomicInlineTokenFields, NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle, TextVariableKind } from "@/types";
 import { hasAtomicTokenFields, hasLongDocTokenFields } from "@/types";
 import { INLINE_MARKER_SENTINEL } from "@/constants";
+import { mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
 import {
   cleanParagraphBlockStyle,
   normalizeParagraphBlocks,
@@ -285,8 +286,8 @@ export function applyStyleToRange(
     const segStart = Math.max(entry.start, start);
     const segEnd = Math.min(entry.end, end);
     const mergedStyle = entry.style
-      ? { ...entry.style, ...style }
-      : { ...style } as TextInlineStyle | undefined;
+      ? (mergeCoupledTextColorLayer(entry.style, style) as TextInlineStyle)
+      : ({ ...style } as TextInlineStyle | undefined);
     result.push({
       start: segStart,
       end: segEnd,

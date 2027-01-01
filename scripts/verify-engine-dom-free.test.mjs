@@ -245,6 +245,12 @@ const mustFail = [
   // P71.3.1-M-I (WU-P71.3.1-03): +2 blocked ARRAY_HOF receiver-expression bypass cases
   'declare function getArr(a: any): any[]; getArr(globalThis.document).forEach((x) => 1, globalThis);',
   '(globalThis.document, [1]).reduce((acc, x) => 1, globalThis);',
+  // P72 (P2C-06): +5 blocked DOM helper & utils barrel imports
+  'import { resolveDomSurfacePaint } from "@/utils/dom-paint-applier"; void resolveDomSurfacePaint;',
+  'import { renderFootnoteAreasToDom } from "../utils/note-band-dom"; void renderFootnoteAreasToDom;',
+  'import { routeNoteBandClick } from "@/utils/note-band-routing"; void routeNoteBandClick;',
+  'import { genUUID } from "@/utils"; void genUUID;',
+  'import { genUUID } from "../utils/index"; void genUUID;',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);

@@ -33,6 +33,7 @@ import type {
 import {
   MAX_DEVICEN_CHANNELS,
   PDF_PROCESS_COLORANT_NAMES,
+  SYSTEM_SWATCH_BLACK,
   SYSTEM_SWATCH_NAMES,
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
@@ -767,9 +768,14 @@ const cleanupMixedInksAfterReplacement = (
   affectedMixedNames: ReadonlySet<string>,
   targetName: string,
 ): void => {
+  const isSystemBlackTarget = normalizeReservedLookupName(targetName) === SYSTEM_SWATCH_BLACK;
   const colors = doc.colors;
   if (!colors) {
-    cleanupMixedInkGroupsAfterReplacement(doc, targetName, PDF_PROCESS_COLORANT_NAMES.has(targetName));
+    cleanupMixedInkGroupsAfterReplacement(
+      doc,
+      targetName,
+      PDF_PROCESS_COLORANT_NAMES.has(targetName) || isSystemBlackTarget,
+    );
     return;
   }
   const targetEntry = safeHasOwn(colors, targetName)
@@ -780,7 +786,7 @@ const cleanupMixedInksAfterReplacement = (
   const targetIsProcess =
     targetNormalized !== undefined
       ? targetNormalized.kind === "base" && targetNormalized.colorType === "process"
-      : PDF_PROCESS_COLORANT_NAMES.has(targetName);
+      : PDF_PROCESS_COLORANT_NAMES.has(targetName) || isSystemBlackTarget;
 
   const degenerateKeys = new Set<string>();
   for (const mixedKey of affectedMixedNames) {
@@ -805,6 +811,8 @@ const cleanupMixedInksAfterReplacement = (
         } else if (targetNormalized !== undefined && targetNormalized.kind === "base") {
           const decomposed = decomposeProcessSwatch(targetNormalized, comp.tint);
           processed.push(...decomposed);
+        } else if (isSystemBlackTarget) {
+          processed.push({ ...comp, name: "Black", type: "process" });
         }
       }
       components = processed;
@@ -890,6 +898,12 @@ const cleanupMixedInkGroupsAfterReplacement = (
         if (PDF_PROCESS_COLORANT_NAMES.has(ink.name) && !seenProcess.has(ink.name)) {
           seenProcess.add(ink.name);
           deduped.push({ ...ink, type: "process" as const });
+        } else if (
+          normalizeReservedLookupName(ink.name) === SYSTEM_SWATCH_BLACK &&
+          !seenProcess.has("Black")
+        ) {
+          seenProcess.add("Black");
+          deduped.push({ ...ink, name: "Black", type: "process" as const });
         }
         continue;
       }
@@ -1118,9 +1132,9 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
             grandParentNorm.systemRole !== "none" &&
             grandParentNorm.systemRole !== "paper") ||
             (grandParentNorm === undefined &&
-              SYSTEM_SWATCH_NAMES.has(grandParentName) &&
-              grandParentName !== SYSTEM_SWATCH_NONE &&
-              grandParentName !== SYSTEM_SWATCH_PAPER));
+              SYSTEM_SWATCH_NAMES.has(normalizeReservedLookupName(grandParentName)) &&
+              normalizeReservedLookupName(grandParentName) !== SYSTEM_SWATCH_NONE &&
+              normalizeReservedLookupName(grandParentName) !== SYSTEM_SWATCH_PAPER));
         if (grandParentValid) {
           const composedTint = roundTintTo4(
             clampTintPercent(
@@ -1594,7 +1608,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
 
   return safeObjectKeys(colors).filter((name) => {
     if (isForbiddenSwatchKey(name)) return false;
-    if (SYSTEM_SWATCH_NAMES.has(name)) return false;
+    if (SYSTEM_SWATCH_NAMES.has(normalizeReservedLookupName(name))) return false;
     if (used.has(name)) return false;
     const raw = safeReadProp(colors, name) as ColorSwatchEntry | undefined;
     if (raw === undefined) return true;

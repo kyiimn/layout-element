@@ -409,9 +409,7 @@ describe("spot color engine wiring", () => {
       overprintMode: 1,
     });
 
-    expect(framePrint(docEngine, "f-none")?.backgroundColorSpec).toEqual<PrintColorSpec>({
-      kind: "none",
-    });
+    expect(framePrint(docEngine, "f-none")?.backgroundColorSpec).toBeUndefined();
 
     expect(framePrint(docEngine, "f-line")?.colorSpec).toEqual<PrintColorSpec>({
       kind: "spot",

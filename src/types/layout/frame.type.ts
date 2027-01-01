@@ -106,7 +106,7 @@ export type FrameLineStyle = {
   strokeColor?: string;
   /** 선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
   strokeTint?: number;
-  /** 선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 선 색상 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   strokeOverprint?: boolean;
   /** 선 모양 (기본값 `'solid'`) */
   strokeStyle?: LineStrokeStyle;
@@ -266,7 +266,7 @@ export type FrameData = {
   /** 배경색 Tint 농도 (0–100, 기본 100, omit-when-default). */
   backgroundTint?: number;
 
-  /** 배경색 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 배경색 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   backgroundOverprint?: boolean;
 
   /**
@@ -313,7 +313,7 @@ export type FrameData = {
   /** 테두리 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
   borderTint?: number;
 
-  /** 테두리 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 테두리 색상 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   borderOverprint?: boolean;
 
   /** 테두리 스타일. 기본값: `'solid'` */

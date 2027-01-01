@@ -7027,4 +7027,225 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(resolveCssColorWithBackend("SpotA", throwingBackend, { allowSystemFallback: false })).toBeUndefined();
     });
   });
+
+  describe("Audit SSOT Hardening Matrix (P72-M-A..F)", () => {
+    it("P72-M-A: case-insensitive 'default' and system swatch 4-species SSOT across plate-identity", () => {
+      expect(isForbiddenSwatchKey("DEFAULT")).toBe(true);
+      expect(isForbiddenSwatchKey("  Default  ")).toBe(true);
+      expect(normalizeReservedLookupName("DEFAULT")).toBe("default");
+      expect(normalizeReservedLookupName("  Default  ")).toBe("default");
+      expect(isSkippableShapePaintColorName("DEFAULT")).toBe(true);
+      expect(isSkippableShapePaintColorName("  Default  ")).toBe(true);
+      expect(normalizeTextPrintColorName("DEFAULT")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(resolveImplicitBlackColorName("DEFAULT")).toBe(SYSTEM_SWATCH_BLACK);
+      expect(normalizeSpotColorantName("[black]")).toBeNull();
+      expect(normalizeSpotColorantName("[NONE]")).toBeNull();
+      expect(isValidInkManagerKey("[paper]")).toBe(false);
+      expect(isValidInkManagerKey("[REGISTRATION]")).toBe(false);
+    });
+
+    it("P72-M-B: normalizeOptionalSolidity SSOT clamps/rejects invalid solidity across ColorResolver & normalizeDocumentData", () => {
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotNaN: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "SpotNaN",
+          solidity: Number.NaN,
+        },
+        SpotHigh: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "SpotHigh",
+          solidity: 2.5,
+        },
+        SpotNegZero: {
+          kind: "base",
+          colorType: "spot",
+          colorModel: "cmyk",
+          cmyk: { c: 0, m: 255, y: 0, k: 0 },
+          spotName: "SpotNegZero",
+          solidity: -0,
+        },
+      });
+      const nanSpec = resolver.getPrintColorSpec("SpotNaN");
+      expect(nanSpec.kind).toBe("spot");
+      if (nanSpec.kind === "spot") expect("solidity" in nanSpec).toBe(false);
+
+      const highSpec = resolver.getPrintColorSpec("SpotHigh");
+      expect(highSpec.kind).toBe("spot");
+      if (highSpec.kind === "spot") expect(highSpec.solidity).toBe(1);
+
+      const negZeroSpec = resolver.getPrintColorSpec("SpotNegZero");
+      expect(negZeroSpec.kind).toBe("spot");
+      if (negZeroSpec.kind === "spot") expect(Object.is(negZeroSpec.solidity, 0)).toBe(true);
+
+      const normDoc = normalizeDocumentData(
+        makeMinimalDoc({
+          colors: {
+            ...createDefaultSystemSwatches(),
+            SpotHigh: makeSpot("SpotHigh"),
+            SpotInf: makeSpot("SpotInf"),
+          },
+          inkManager: {
+            inks: {
+              SpotHigh: { solidity: 2.5 },
+              SpotInf: { solidity: Number.POSITIVE_INFINITY },
+            },
+          },
+        }),
+      );
+      expect(normDoc.inkManager?.inks?.SpotHigh?.solidity).toBe(1);
+      expect(normDoc.inkManager?.inks?.SpotInf).toBeUndefined();
+    });
+
+    it("P72-M-C: replaceColorInDocumentData handles unmaterialized [Black] in MixedInk and mixedInkGroups", () => {
+      const doc = makeMinimalDoc({
+        colors: {
+          // Intentionally omit [Black] from doc.colors (unmaterialized system swatch)
+          SpotA: makeSpot("SpotA"),
+          SpotB: makeSpot("SpotB"),
+          MixAB: {
+            kind: "mixed-ink",
+            components: [
+              { name: "SpotA", type: "spot", tint: 50 },
+              { name: "SpotB", type: "spot", tint: 50 },
+            ],
+          },
+        },
+        mixedInkGroups: [
+          {
+            id: "g1",
+            name: "GroupAB",
+            inks: [
+              { name: "SpotA", type: "spot", initialPct: 50, repeat: 1, incrementPct: 10 },
+              { name: "SpotB", type: "spot", initialPct: 50, repeat: 1, incrementPct: 10 },
+            ],
+          },
+        ],
+      });
+      const replaced = replaceColorInDocumentData(doc, "SpotA", SYSTEM_SWATCH_BLACK);
+      const mix = replaced.colors?.MixAB;
+      expect(mix && "kind" in mix ? mix.kind : undefined).toBe("mixed-ink");
+      if (mix && "kind" in mix && mix.kind === "mixed-ink") {
+        expect(mix.components).toEqual([
+          { name: "Black", type: "process", tint: 50 },
+          { name: "SpotB", type: "spot", tint: 50 },
+        ]);
+      }
+      expect(replaced.mixedInkGroups?.[0]?.inks[0]).toMatchObject({
+        name: "Black",
+        type: "process",
+      });
+    });
+
+    it("P72-M-D: normalizeDocumentData preserves explicit tint:100 on columnRule and noteOptions.rule when color is omitted", () => {
+      const doc = makeMinimalDoc({
+        footnoteOptions: {
+          ruleAbove: { enabled: true, weightMm: 0.5, tint: 100 },
+        } as never,
+        pages: [
+          {
+            id: "p1",
+            width: 210,
+            height: 297,
+            children: [
+              {
+                id: "f1",
+                type: "frame",
+                left: 0,
+                top: 0,
+                width: 100,
+                height: 100,
+                children: {
+                  id: "tf1",
+                  columnRule: { enabled: true, width: 0.5, tint: 100 },
+                  children: [],
+                } as never,
+              },
+            ],
+          } as never,
+        ],
+      });
+      const normalized = normalizeDocumentData(doc);
+      expect(normalized.footnoteOptions?.ruleAbove?.tint).toBe(100);
+      const tf = normalized.pages?.[0]?.children?.[0]?.children as { columnRule?: { tint?: number } } | undefined;
+      expect(tf?.columnRule?.tint).toBe(100);
+    });
+
+    it("P72-M-E: cloneSwatchSnapshot & _resolveEntry safely snapshot accessor getters and tolerate throwing getters", () => {
+      let getterReads = 0;
+      const statefulSpot: Record<string, unknown> = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "StatefulSpot",
+      };
+      Object.defineProperty(statefulSpot, "solidity", {
+        enumerable: true,
+        get() {
+          getterReads += 1;
+          return 0.6;
+        },
+      });
+      const throwingSpot: Record<string, unknown> = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "ThrowSpot",
+      };
+      Object.defineProperty(throwingSpot, "solidity", {
+        enumerable: true,
+        get() {
+          throw new Error("boom");
+        },
+      });
+      const resolver = new ColorResolver();
+      expect(() =>
+        resolver.init({
+          ...createDefaultSystemSwatches(),
+          StatefulSpot: statefulSpot as never,
+          ThrowSpot: throwingSpot as never,
+        }),
+      ).not.toThrow();
+      const raw1 = resolver.rawEntry("StatefulSpot") as { solidity?: number } | undefined;
+      const readsAfterInit = getterReads;
+      expect(raw1?.solidity).toBe(0.6);
+      expect(raw1?.solidity).toBe(0.6);
+      expect(getterReads).toBe(readsAfterInit);
+      expect(() => resolver.getPrintColorSpec("ThrowSpot")).not.toThrow();
+    });
+
+    it("P72-M-F: InkManager aliasTo chain resolves canonical NFC key from overrideByPlate", () => {
+      const nfc = "Caf\u00e9";
+      const nfd = nfc.normalize("NFD");
+      const resolver = new ColorResolver();
+      resolver.init({
+        ...createDefaultSystemSwatches(),
+        SpotA: makeSpot("SpotA"),
+        [nfc]: makeSpot(nfc),
+      });
+      const spec = resolver.getPrintColorSpec("SpotA", {
+        applyInkManagerOverrides: true,
+        inkManager: {
+          inks: {
+            SpotA: { aliasTo: nfd },
+            [nfc]: { solidity: 0.7 },
+          },
+        },
+      });
+      expect(spec.kind).toBe("spot");
+      if (spec.kind === "spot") {
+        expect(spec.spotName).toBe(nfc);
+        expect(spec.solidity).toBe(0.7);
+      }
+    });
+  });
 });

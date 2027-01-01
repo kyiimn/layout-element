@@ -5,6 +5,7 @@ import {
   TableRowSizingMode,
   BorderFace,
   InheritStyle,
+  SYSTEM_SWATCH_BLACK,
 } from "@/types";
 import {
   isSkippableShapePaintColorName,
@@ -770,7 +771,7 @@ export class LayoutTableElement extends HTMLElement {
    * @param side - 보더 방향
    */
   resetCellBorder(cellEngine: TableCellEngine, side: 'top' | 'right' | 'bottom' | 'left'): void {
-    const defaultFace: BorderFace = { width: 0, color: 'black', style: 'solid' };
+    const defaultFace: BorderFace = { width: 0, color: SYSTEM_SWATCH_BLACK, style: 'solid' };
     this.setCellBorder(cellEngine, side, defaultFace);
   }
 

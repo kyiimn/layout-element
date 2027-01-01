@@ -1872,16 +1872,9 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.id !== undefined) this.id = data.id;
       if (data.position !== undefined) this._position = data.position;
       if (data.zIndex !== undefined && this._role !== 'ad' && this._role !== 'header') this._zIndex = data.zIndex;
-      if (data.backgroundColor !== undefined) {
-        this._backgroundColor = data.backgroundColor;
-        this._backgroundTint = normalizeTint(data.backgroundTint);
-        this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
-      } else {
-        if (data.backgroundTint !== undefined) this._backgroundTint = normalizeTint(data.backgroundTint);
-        if (data.backgroundOverprint !== undefined) {
-          this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
-        }
-      }
+      this._backgroundColor = data.backgroundColor;
+      this._backgroundTint = normalizeTint(data.backgroundTint);
+      this._backgroundOverprint = typeof data.backgroundOverprint === 'boolean' ? data.backgroundOverprint : undefined;
       if (data.backgroundOpacity !== undefined) this._backgroundOpacity = data.backgroundOpacity;
       this._opacity = FrameEngine.normalizeOpacity(data.opacity);
       if (data.borderTopWidth !== undefined) this._borderTopWidth = data.borderTopWidth;
@@ -1889,16 +1882,9 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.borderLeftWidth !== undefined) this._borderLeftWidth = data.borderLeftWidth;
       if (data.borderRightWidth !== undefined) this._borderRightWidth = data.borderRightWidth;
       if (data.borderStyle !== undefined) this._borderStyle = data.borderStyle;
-      if (data.borderColor !== undefined) {
-        this._borderColor = data.borderColor;
-        this._borderTint = normalizeTint(data.borderTint);
-        this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
-      } else {
-        if (data.borderTint !== undefined) this._borderTint = normalizeTint(data.borderTint);
-        if (data.borderOverprint !== undefined) {
-          this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
-        }
-      }
+      this._borderColor = data.borderColor;
+      this._borderTint = normalizeTint(data.borderTint);
+      this._borderOverprint = typeof data.borderOverprint === 'boolean' ? data.borderOverprint : undefined;
       // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
       // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
@@ -2219,6 +2205,21 @@ export class LayoutFrameElement extends HTMLElement {
     if (this._shape === 'line') {
       const resolvedLine = resolveLineStyle(this._lineStyle);
       const resolvedLineCss = resolveShapePaintCssColor(resolvedLine.strokeColor, resolvedLine.strokeTint) ?? 'transparent';
+      const wMm = this.absWidth;
+      const hMm = this.absHeight;
+      const hasBox = isPositiveFiniteNumber(ppm) && isPositiveFiniteNumber(wMm) && isPositiveFiniteNumber(hMm);
+      let hasLineGeometry = false;
+      if (hasBox) {
+        const cy = hMm / 2;
+        const startPrim = computeArrowheadGeometry(resolvedLine.startArrow, resolvedLine.strokeWidth, resolvedLine.arrowScale, 0, cy, -1);
+        const endPrim = computeArrowheadGeometry(resolvedLine.endArrow, resolvedLine.strokeWidth, resolvedLine.arrowScale, wMm, cy, 1);
+        const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
+        hasLineGeometry =
+          (seg !== null || startPrim !== null || endPrim !== null) &&
+          isPositiveFiniteNumber(resolvedLine.strokeWidth) &&
+          !isSkippableShapePaintColorName(resolvedLine.strokeColor) &&
+          resolvedLineCss !== 'transparent';
+      }
       const linePaint = resolveDomSurfacePaint(this, {
         kind: 'shape-stroke',
         colorName: resolvedLine.strokeColor,
@@ -2226,19 +2227,64 @@ export class LayoutFrameElement extends HTMLElement {
         overprint: resolvedLine.strokeOverprint,
         opacity: this._opacity,
         strokeWidthMm: resolvedLine.strokeWidth,
+        ppm,
+        geometryVisible: hasLineGeometry,
         preResolvedCssColor: resolvedLineCss,
       });
       syncDomOverprintAttr(this, resolveHostOverprintActive([linePaint]));
       return;
     }
     const resolvedBgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
+    const resolvedBorderCss = resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
+    if (this._shape === 'ellipse') {
+      const cx = (this.absWidth * ppm) / 2;
+      const cy = (this.absHeight * ppm) / 2;
+      const bgGeometryVisible = isPositiveFiniteNumber(cx) && isPositiveFiniteNumber(cy);
+      const strokeMm = this._engine
+        ? this._engine.effectiveEllipseStrokeWidthMm
+        : Math.max(
+            this.borderTopWidth,
+            this.borderRightWidth,
+            this.borderBottomWidth,
+            this.borderLeftWidth,
+            0,
+          );
+      const tpx = computePositivePxFromMm(strokeMm, ppm);
+      const borderGeometryVisible =
+        this._hasVisibleBorderColor() &&
+        tpx !== undefined &&
+        isPositiveFiniteNumber(cx - tpx / 2) &&
+        isPositiveFiniteNumber(cy - tpx / 2);
+      const bgPaint = resolveDomSurfacePaint(this, {
+        kind: 'shape-fill',
+        colorName: this._backgroundColor,
+        tint: this._backgroundTint,
+        overprint: this._backgroundOverprint,
+        opacity: this._opacity,
+        channelOpacity: this._backgroundOpacity,
+        geometryVisible: bgGeometryVisible,
+        preResolvedCssColor: resolvedBgCss,
+      });
+      const borderPaint = resolveDomSurfacePaint(this, {
+        kind: 'shape-stroke',
+        colorName: this._borderColor,
+        tint: this._borderTint,
+        overprint: this._borderOverprint,
+        opacity: this._opacity,
+        strokeWidthMm: strokeMm,
+        ppm,
+        geometryVisible: borderGeometryVisible,
+        preResolvedCssColor: resolvedBorderCss,
+      });
+      syncDomOverprintAttr(this, resolveHostOverprintActive([bgPaint, borderPaint]));
+      return;
+    }
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
       (computePositivePxFromMm(this._borderTopWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderBottomWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderLeftWidth, ppm) !== undefined ||
         computePositivePxFromMm(this._borderRightWidth, ppm) !== undefined);
-    const resolvedBorderCss = resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
     const bgPaint = resolveDomSurfacePaint(this, {
       kind: 'shape-fill',
       colorName: this._backgroundColor,

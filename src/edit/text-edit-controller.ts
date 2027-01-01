@@ -3421,14 +3421,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
         : undefined;
-    const fillPaintResult = resolveDomSurfacePaint(span, {
+    const fillPaintResult = resolveDomSurfacePaint(this._textFrame, {
       kind: "text-fill",
       colorName: fillPaint.name,
       tint: fillPaint.tint,
       overprint: fillPaint.overprint,
       preResolvedCssColor: fillCss,
     });
-    const outlinePaintResult = resolveDomSurfacePaint(span, {
+    const outlinePaintResult = resolveDomSurfacePaint(this._textFrame, {
       kind: "text-outline",
       colorName: outlineKey,
       tint: outlinePaint.tint,
@@ -3590,7 +3590,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      const decoPaintResult = resolveDomSurfacePaint(span, {
+      const decoPaintResult = resolveDomSurfacePaint(this._textFrame, {
         kind: 'text-decoration',
         colorName: effectiveDecoColorName,
         tint: colorTint,
@@ -4984,7 +4984,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       if (Object.keys(inlinePatch).length > 0) {
         for (const entry of this._runMap) {
           if (entry.style) {
-            entry.style = { ...entry.style, ...inlinePatch };
+            entry.style = mergeCoupledTextColorLayer(entry.style, inlinePatch) as TextInlineStyle;
             for (const field of INLINE_FIELDS) {
               const runBase = this._resolveRunBaseStyle(model, plain, entry);
               if (entry.style[field] === runBase[field]) {
@@ -5047,12 +5047,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         (explicitInlinePatch as Record<string, unknown>)[field] = textPatch[field];
       }
       if (Object.keys(explicitInlinePatch).length > 0) {
-        const blockEffTs = { ...baseTs, ...nextBlockTs };
+        const blockEffTs = mergeCoupledTextColorLayer(baseTs, nextBlockTs) as TextStyle;
         for (const entry of this._runMap) {
           if (entry.end <= blockRange.start || entry.start > blockRange.end) continue;
           if (!entry.style) continue;
           const runBase = resolveRunBaseTextStyle(blockEffTs, entry.characterStyleName, model.data.styles);
-          entry.style = { ...entry.style, ...explicitInlinePatch };
+          entry.style = mergeCoupledTextColorLayer(entry.style, explicitInlinePatch) as TextInlineStyle;
           for (const field of INLINE_FIELDS) {
             if (entry.style[field] === undefined || entry.style[field] === runBase[field]) {
               delete entry.style[field];

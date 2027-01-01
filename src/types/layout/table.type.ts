@@ -19,7 +19,7 @@ export type BorderFace = {
   readonly style: FrameBorderStyle;
   /** 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
   readonly tint?: number;
-  /** 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 색상 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   readonly overprint?: boolean;
 };
 
@@ -239,7 +239,7 @@ export type TableCellData = {
   /** 배경색 Tint 농도 (0–100, 기본 100, omit-when-default). */
   backgroundTint?: number;
 
-  /** 배경색 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 배경색 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   backgroundOverprint?: boolean;
 
   /** 배경색 투명도 (0~1). 생략 시 1(불투명) */
@@ -262,7 +262,7 @@ export type TableCellData = {
   /** 대각선 색상 Tint 농도 (0–100, 기본 100, omit-when-default). */
   diagonalTint?: number;
 
-  /** 대각선 색상 오버프린트 지정 (기본 false, omit-when-default). */
+  /** 대각선 색상 오버프린트 지정 (생략 시 `[Black]` 100%는 자동 오버프린트, 그 외 false; omit-when-undefined). */
   diagonalOverprint?: boolean;
 
   /** 셀 내부 상단 여백 (mm) */

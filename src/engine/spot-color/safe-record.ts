@@ -43,6 +43,20 @@ export const isPositiveFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
 
 /**
+ * 잉크 불투명도(solidity)를 0–1 유한 범위로 정규화하는 단일 SSOT.
+ * 유한 숫자가 아니면 `undefined`를 반환한다.
+ *
+ * @param value - 원본 solidity 값
+ * @returns `[0, 1]`로 클램핑된 유한 숫자 또는 `undefined`
+ * @throws 없음
+ */
+export const normalizeOptionalSolidity = (value: unknown): number | undefined => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const clamped = Math.max(0, Math.min(1, value));
+  return clamped === 0 ? 0 : clamped;
+};
+
+/**
  * mm 치수와 ppm을 양의 유한 픽셀(`Math.ceil(mm * ppm)`)로 변환한다.
  * 입력이 양의 유한수가 아니거나 곱셈 결과가 `Infinity`로 오버플로우하면 `undefined`를 반환한다.
  *
