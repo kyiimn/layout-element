@@ -53,9 +53,11 @@ import {
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
   safeDeepClonePlainValue,
+  safeHasOwn,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
+  safeShallowClonePlainRecord,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
@@ -69,23 +71,6 @@ import { clampTintPercent } from "./tint";
 
 /** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
 const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
-
-/**
- * own property 존재 여부를 throwing Proxy/getter로부터 안전하게 판정한다.
- *
- * @param record - 비신뢰 객체
- * @param key - 프로퍼티 키
- * @returns own property가 존재하면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
- * @throws 없음
- */
-const safeHasOwn = (record: unknown, key: string): boolean => {
-  if (record === null || record === undefined || typeof record !== "object") return false;
-  try {
-    return Object.prototype.hasOwnProperty.call(record, key);
-  } catch {
-    return false;
-  }
-};
 
 /**
  * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
@@ -1473,8 +1458,8 @@ export const mergeColorsInDocumentData = (
         .filter((name) => safeHasOwn(original, name))
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       const pickPriority = (name: string): number => {
-        const raw = original[name];
-        const norm = raw !== undefined ? tryNormalizeSwatchEntry(raw) : undefined;
+        const raw = safeReadProp(original, name);
+        const norm = raw !== undefined ? tryNormalizeSwatchEntry(raw as ColorSwatchEntry) : undefined;
         if (norm === undefined) return 99;
         if (norm.kind === "base") return 1;
         if (dependsTransitivelyOnAny(original, name, sourceSet)) return 99;
@@ -1493,9 +1478,12 @@ export const mergeColorsInDocumentData = (
         );
       }
       selectedSourceName = best.name;
-      const picked = original[best.name];
-      if (shouldPreserveLinkedExternalSpotName(picked, selectedSourceName)) {
-        targetEntry = { ...picked, spotName: selectedSourceName };
+      const picked = safeReadProp(original, best.name) as ColorSwatchEntry | undefined;
+      if (picked !== undefined && shouldPreserveLinkedExternalSpotName(picked, selectedSourceName)) {
+        const clonedPicked = safeShallowClonePlainRecord(picked, "skip");
+        targetEntry = clonedPicked !== undefined
+          ? ({ ...clonedPicked, spotName: selectedSourceName } as ColorSwatchEntry)
+          : undefined;
       } else {
         targetEntry = picked;
       }

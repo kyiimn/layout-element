@@ -38,6 +38,7 @@ import {
   resolveOptionalPrintColorSpec,
   resolveTextPrintCmyk,
   resolveTextPrintColorSpec,
+  safeHasOwn,
   sanitizeSwatchForSerialization,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
@@ -6450,6 +6451,171 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       expect(computePositiveOutlineStrokeMm(Number.NaN, 10)).toBeUndefined();
       expect(computePositiveOutlineStrokeMm(Number.POSITIVE_INFINITY, 10)).toBeUndefined();
       expect(computePositiveOutlineStrokeMm(0, 10)).toBeUndefined();
+    });
+  });
+
+  describe("Patch 71.2.2 — Public Contract Matrix (P71.2.2-M-A..C)", () => {
+    it("P71.2.2-M-A: breakInkAliasCycles reads stateful inks once, preserves frozen self-reference graph, and tolerates throwing Proxy", () => {
+      const entries: Record<string, { aliasTo?: string }> = {
+        SpotA: { aliasTo: "SpotB" },
+        SpotB: { aliasTo: "SpotA" },
+      };
+      const reads: Record<string, number> = {};
+      const inks: Record<string, { aliasTo?: string }> = {};
+      for (const key of ["SpotA", "SpotB"]) {
+        let count = 0;
+        Object.defineProperty(inks, key, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            count += 1;
+            reads[key] = count;
+            if (count > 1) throw new Error(`double read ${key}`);
+            return entries[key];
+          },
+          set(value: { aliasTo?: string }) {
+            entries[key] = value;
+          },
+        });
+      }
+      expect(() => breakInkAliasCycles(inks as never)).not.toThrow();
+      expect(reads.SpotA).toBe(1);
+      expect(reads.SpotB).toBe(1);
+      expect(entries.SpotB?.aliasTo).toBeUndefined();
+
+      const extraDate = new Date(0);
+      const rawEntry: Record<string, unknown> = { aliasTo: "SpotA", extraDate };
+      rawEntry.self = rawEntry;
+      rawEntry.meta = { owner: rawEntry };
+      const frozenEntry = Object.freeze(rawEntry);
+      const frozenInks: Record<string, unknown> = { SpotA: frozenEntry };
+      expect(() => breakInkAliasCycles(frozenInks as never)).not.toThrow();
+      const replaced = frozenInks.SpotA as Record<string, unknown>;
+      expect(replaced).not.toBe(frozenEntry);
+      expect(replaced.aliasTo).toBeUndefined();
+      expect(replaced.self).toBe(replaced);
+      expect((replaced.meta as { owner: unknown }).owner).toBe(replaced);
+      expect(replaced.extraDate).toBe(extraDate);
+      expect(frozenEntry.aliasTo).toBe("SpotA");
+      expect(Object.isFrozen(frozenEntry)).toBe(true);
+
+      const throwingProxy = new Proxy(
+        { SpotA: { aliasTo: "SpotA" } },
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error("descriptor boom");
+          },
+        },
+      );
+      expect(() => breakInkAliasCycles(throwingProxy as never)).not.toThrow();
+    });
+
+    it("P71.2.2-M-B: safeHasOwn is throws-free across primitives/null-proto/throwing proxies; ColorResolver paths tolerate throwing colors", () => {
+      expect(safeHasOwn(null, "x")).toBe(false);
+      expect(safeHasOwn(undefined, "x")).toBe(false);
+      expect(safeHasOwn(1, "x")).toBe(false);
+      expect(safeHasOwn("x", "x")).toBe(false);
+      const normal = { a: 1 };
+      expect(safeHasOwn(normal, "a")).toBe(true);
+      expect(safeHasOwn(normal, "b")).toBe(false);
+      expect(safeHasOwn(normal, "toString")).toBe(false);
+      const nullProto = Object.create(null) as Record<string, unknown>;
+      nullProto.a = 1;
+      expect(safeHasOwn(nullProto, "a")).toBe(true);
+      expect(safeHasOwn(nullProto, "b")).toBe(false);
+      const throwing = new Proxy(
+        { a: 1 },
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error("descriptor boom");
+          },
+        },
+      );
+      expect(safeHasOwn(throwing, "a")).toBe(false);
+
+      const throwingColors = new Proxy(
+        { SpotA: makeSpot("SpotA") },
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error("descriptor boom");
+          },
+          ownKeys() {
+            throw new Error("keys boom");
+          },
+        },
+      );
+      const resolver = new ColorResolver();
+      expect(() => resolver.init(throwingColors as never)).not.toThrow();
+      const doc = makeMinimalDoc({ id: "p71-2-2-proxy-colors", colors: throwingColors as never });
+      expect(() => normalizeDocumentData(doc)).not.toThrow();
+    });
+
+    it("P71.2.2-M-C: mergeColorsInDocumentData tolerates throwing getters without mutating the source document", () => {
+      const extSpot: Record<string, unknown> = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 0, m: 255, y: 255, k: 0 },
+        linkedExternal: true,
+      };
+      Object.defineProperty(extSpot, "spotName", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("spotName boom");
+        },
+      });
+      const colors: Record<string, unknown> = {
+        ...createDefaultSystemSwatches(),
+        ExtSpot: extSpot as never,
+      };
+      Object.defineProperty(colors, "PoisonSource", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("poison source boom");
+        },
+      });
+      const doc = makeMinimalDoc({ id: "p71-2-2-merge", colors: colors as never });
+      const merged = mergeColorsInDocumentData(doc, ["PoisonSource", "ExtSpot"], "SpotMerged");
+      expect(merged === doc).toBe(false);
+      expect(merged.colors?.SpotMerged).toMatchObject({
+        kind: "base",
+        colorType: "spot",
+        linkedExternal: true,
+        spotName: "ExtSpot",
+      });
+      expect(Object.prototype.hasOwnProperty.call(doc.colors ?? {}, "SpotMerged")).toBe(false);
+      expect(doc.colors?.ExtSpot).toBe(extSpot);
+      expect(() => (extSpot as { spotName?: unknown }).spotName).toThrow("spotName boom");
+
+      const poisonSpot: Record<string, unknown> = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: 255, m: 0, y: 0, k: 0 },
+      };
+      Object.defineProperty(poisonSpot, "linkedExternal", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("linkedExternal boom");
+        },
+      });
+      Object.defineProperty(poisonSpot, "spotName", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("spotName boom");
+        },
+      });
+      const doc2 = makeMinimalDoc({
+        id: "p71-2-2-merge-poison-spot",
+        colors: { ...createDefaultSystemSwatches(), PoisonSpot: poisonSpot as never },
+      });
+      const merged2 = mergeColorsInDocumentData(doc2, ["PoisonSpot"], "SpotMerged");
+      expect(merged2.colors?.SpotMerged).toBeDefined();
+      expect(doc2.colors?.SpotMerged).toBeUndefined();
     });
   });
 });

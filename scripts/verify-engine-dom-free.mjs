@@ -894,7 +894,7 @@ for (const file of files) {
       return;
     }
     if (ts.isObjectBindingPattern(p)) {
-      const pm = ts.isObjectLiteralExpression(init) ? buildObjectLiteralPropMap(init) : undefined;
+      const pm = init ? buildObjectLiteralPropMap(init) : undefined;
       const isCtorReceiver = isFunctionLikeConstructorReceiver(init);
       for (const el of p.elements) {
         if (!ts.isBindingElement(el)) continue;
@@ -1354,53 +1354,67 @@ for (const file of files) {
     }
   };
 
-  const buildObjectLiteralPropMap = (obj, depth = 0, visited = new Set()) => {
+  const buildObjectLiteralPropMap = (expr, depth = 0, visited = new Set()) => {
     const propMap = new Map();
-    if (!obj || depth > 8 || visited.has(obj)) return propMap;
-    visited.add(obj);
-    for (const prop of obj.properties) {
-      if (ts.isSpreadAssignment(prop)) {
-        const spreadExpr = unwrapExpression(prop.expression);
-        if (ts.isObjectLiteralExpression(spreadExpr)) {
-          for (const [sk, sv] of buildObjectLiteralPropMap(spreadExpr, depth + 1, visited)) {
-            propMap.set(sk, sv);
-          }
-        } else if (ts.isIdentifier(spreadExpr)) {
-          const bound = lookupObjectLiteralBinding(spreadExpr.text);
-          if (bound) {
-            for (const [sk, sv] of buildObjectLiteralPropMap(bound, depth + 1, visited)) {
-              propMap.set(sk, sv);
-            }
-          }
-        } else if (ts.isCallExpression(spreadExpr)) {
-          const assignMethod = matchStaticMemberCall(spreadExpr.expression, 'Object', new Set(['assign']), scopeStack);
-          if (assignMethod !== null) {
-            for (const arg of spreadExpr.arguments) {
-              const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
-              const argUnwrapped = unwrapExpression(argExpr);
-              if (ts.isObjectLiteralExpression(argUnwrapped) || ts.isIdentifier(argUnwrapped)) {
-                for (const [sk, sv] of buildObjectLiteralPropMap(argUnwrapped, depth + 1, visited)) {
-                  propMap.set(sk, sv);
-                }
-              }
-            }
-          }
-        }
-      } else if (ts.isPropertyAssignment(prop)) {
-        const k = extractStaticPropertyName(prop.name, scopeStack);
-        if (k !== undefined) propMap.set(k, prop.initializer);
-      } else if (ts.isShorthandPropertyAssignment(prop)) {
-        propMap.set(prop.name.text, prop.name);
-      } else if (ts.isGetAccessorDeclaration(prop) || ts.isMethodDeclaration(prop)) {
-        const k = extractStaticPropertyName(prop.name, scopeStack);
-        const returns = extractReturnExprsFromBody(prop.body);
-        if (k !== undefined && returns.length > 0) {
-          const tainted = returns.find((r) => containsForbiddenGlobalExpr(r));
-          propMap.set(k, tainted ?? returns[0]);
-        }
+    if (!expr || depth > 8) return propMap;
+    const u = unwrapExpression(expr);
+    if (!u || visited.has(u)) return propMap;
+
+    if (ts.isIdentifier(u)) {
+      const bound = lookupObjectLiteralBinding(u.text);
+      if (!bound) return propMap;
+      visited.add(u);
+      try {
+        return buildObjectLiteralPropMap(bound, depth + 1, visited);
+      } finally {
+        visited.delete(u);
       }
     }
-    return propMap;
+
+    if (ts.isCallExpression(u)) {
+      const assignMethod = matchStaticMemberCall(u.expression, 'Object', new Set(['assign']), scopeStack);
+      if (assignMethod === null) return propMap;
+      visited.add(u);
+      try {
+        for (const arg of u.arguments) {
+          const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
+          for (const [sk, sv] of buildObjectLiteralPropMap(argExpr, depth + 1, visited)) {
+            propMap.set(sk, sv);
+          }
+        }
+        return propMap;
+      } finally {
+        visited.delete(u);
+      }
+    }
+
+    if (!ts.isObjectLiteralExpression(u)) return propMap;
+
+    visited.add(u);
+    try {
+      for (const prop of u.properties) {
+        if (ts.isSpreadAssignment(prop)) {
+          for (const [sk, sv] of buildObjectLiteralPropMap(prop.expression, depth + 1, visited)) {
+            propMap.set(sk, sv);
+          }
+        } else if (ts.isPropertyAssignment(prop)) {
+          const k = extractStaticPropertyName(prop.name, scopeStack);
+          if (k !== undefined) propMap.set(k, prop.initializer);
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          propMap.set(prop.name.text, prop.name);
+        } else if (ts.isGetAccessorDeclaration(prop) || ts.isMethodDeclaration(prop)) {
+          const k = extractStaticPropertyName(prop.name, scopeStack);
+          const returns = extractReturnExprsFromBody(prop.body);
+          if (k !== undefined && returns.length > 0) {
+            const tainted = returns.find((r) => containsForbiddenGlobalExpr(r));
+            propMap.set(k, tainted ?? returns[0]);
+          }
+        }
+      }
+      return propMap;
+    } finally {
+      visited.delete(u);
+    }
   };
 
   const lookupObjectPropExpr = (expr, propName, depth = 0) => {
@@ -1524,8 +1538,7 @@ for (const file of files) {
       if (init && isForbiddenGlobalObjectBase(init)) {
         checkGlobalObjectDestructure(p, init);
       }
-      const propMap =
-        init && ts.isObjectLiteralExpression(init) ? buildObjectLiteralPropMap(init) : undefined;
+      const propMap = init ? buildObjectLiteralPropMap(init) : undefined;
       for (const el of p.elements) {
         if (el.initializer) {
           trackGlobalAliasesFromBinding(el.name, el.initializer);
@@ -1543,8 +1556,7 @@ for (const file of files) {
       if (init && isForbiddenGlobalObjectBase(init)) {
         checkGlobalObjectDestructure(p, init);
       }
-      const propMap =
-        init && ts.isObjectLiteralExpression(init) ? buildObjectLiteralPropMap(init) : undefined;
+      const propMap = init ? buildObjectLiteralPropMap(init) : undefined;
       for (const prop of p.properties) {
         if (ts.isPropertyAssignment(prop)) {
           const val = unwrapExpression(prop.initializer);
@@ -1808,8 +1820,8 @@ for (const file of files) {
           }
         }
         const initObj = unwrapExpression(parent.initializer);
-        if (ts.isObjectLiteralExpression(initObj)) {
-          const pm = buildObjectLiteralPropMap(initObj);
+        const pm = buildObjectLiteralPropMap(initObj);
+        if (pm.size > 0) {
           for (const el of node.elements) {
             const propKey = extractStaticPropertyName(el.propertyName ?? el.name, scopeStack);
             const propVal = propKey !== undefined ? pm.get(propKey) : undefined;

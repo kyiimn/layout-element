@@ -300,6 +300,26 @@ export const safeObjectEntries = (record: unknown): Array<[string, unknown]> => 
 };
 
 /**
+ * 비신뢰 객체(throwing Proxy 포함)에서 `Object.prototype.hasOwnProperty.call`을
+ * 예외 없이 수행하는 단일 SSOT.
+ *
+ * @param record - 검사 대상 객체
+ * @param key - 프로퍼티 키
+ * @returns own property가 존재하면 `true`, 아니거나 판정 중 예외가 발생하면 `false`
+ * @throws 없음
+ */
+export const safeHasOwn = (record: unknown, key: string): boolean => {
+  if (record === null || record === undefined || typeof record !== "object") {
+    return false;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return false;
+  }
+};
+
+/**
  * 단일 속성을 throwing getter로부터 안전하게 읽는다.
  * @throws 없음
  */
@@ -753,7 +773,7 @@ export const isValidMixedInkSpotComponent = (
   ) {
     return false;
   }
-  if (!Object.prototype.hasOwnProperty.call(colors, componentName)) return false;
+  if (!safeHasOwn(colors, componentName)) return false;
   const raw = safeReadProp(colors, componentName);
   if (raw === undefined || raw === null || typeof raw !== "object") return false;
   const entry = tryNormalizeSwatchEntry(raw as ColorSwatchEntry);

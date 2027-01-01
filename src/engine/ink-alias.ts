@@ -21,6 +21,7 @@ import {
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
   safeDeepClonePlainValue,
+  safeHasOwn,
   safeObjectEntries,
   safeObjectKeys,
   safeReadAliasTo,
@@ -111,9 +112,10 @@ const clearAliasToSafe = (
         | (SpotInkOverride & Record<string, unknown>)
         | undefined;
       if (copy !== undefined) {
+        const seen = new WeakMap<object, unknown>([[entry, copy]]);
         for (const [propKey, propVal] of safeObjectEntries(copy)) {
           if (isPlainObjectRecord(propVal) || Array.isArray(propVal)) {
-            copy[propKey] = safeDeepClonePlainValue(propVal, "skip");
+            copy[propKey] = safeDeepClonePlainValue(propVal, "skip", seen, 1);
           }
         }
         delete copy.aliasTo;
@@ -129,10 +131,13 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   if (!isPlainObjectRecord(inks)) return;
   const plateToKey = new Map<string, string>();
   const validKeys: string[] = [];
+  const validEntries = new Map<string, SpotInkOverride>();
   for (const key of safeObjectKeys(inks)) {
     if (isForbiddenSwatchKey(key) || !isValidInkManagerKey(key)) continue;
-    if (!isPlainObjectRecord(safeReadProp(inks, key))) continue;
+    const rawEntry = safeReadProp(inks, key);
+    if (!isPlainObjectRecord(rawEntry)) continue;
     validKeys.push(key);
+    validEntries.set(key, rawEntry as SpotInkOverride);
     const plate = normalizeSpotPlateKey(key);
     const prevKey = plateToKey.get(plate);
     if (prevKey !== undefined) {
@@ -144,9 +149,9 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   // Pass 1: color-resolver.ts와 1:1 동일한 SSOT 그래프 알고리즘으로 정본 키 그래프의 순환 간선 제거
   const canonicalEntries = new Map<string, SpotInkOverride>();
   for (const [plate, key] of plateToKey.entries()) {
-    const entry = Object.prototype.hasOwnProperty.call(inks, key) ? inks[key] : undefined;
-    if (isPlainObjectRecord(entry)) {
-      canonicalEntries.set(plate, entry as SpotInkOverride);
+    const entry = validEntries.get(key);
+    if (entry !== undefined) {
+      canonicalEntries.set(plate, entry);
     }
   }
   breakPlateAliasCycles(canonicalEntries, (plate, entry) => {
@@ -160,8 +165,8 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   for (const key of validKeys) {
     const plate = normalizeSpotPlateKey(key);
     if (plateToKey.get(plate) === key) continue;
-    const entry = inks[key];
-    if (!isPlainObjectRecord(entry)) continue;
+    const entry = validEntries.get(key);
+    if (entry === undefined) continue;
     const next = safeReadAliasTo(entry);
     if (typeof next === "string" && next !== "" && normalizeSpotPlateKey(next) === plate) {
       clearAliasToSafe(inks, key, entry);
@@ -294,7 +299,7 @@ export const remapInkOverridesMap = (
   nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   for (const [, mappedKey, transformed] of nonSurviving) {
     if (
-      !Object.prototype.hasOwnProperty.call(result, mappedKey) &&
+      !safeHasOwn(result, mappedKey) &&
       options.isEntryValid(mappedKey, transformed)
     ) {
       result[mappedKey] = transformed as SpotInkOverride;
@@ -303,7 +308,7 @@ export const remapInkOverridesMap = (
 
   if (options.preserveInvalidSurvivingFallback) {
     for (const [mappedKey, fallbackVal] of invalidSurvivingFallback) {
-      if (!Object.prototype.hasOwnProperty.call(result, mappedKey)) {
+      if (!safeHasOwn(result, mappedKey)) {
         result[mappedKey] = fallbackVal as SpotInkOverride;
       }
     }
