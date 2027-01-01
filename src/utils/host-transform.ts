@@ -1,4 +1,4 @@
-import { applyTransform, inverseTransform, effectiveRotationDeg, type AbsTransform } from "@/engine/affine-transform";
+import { applyTransform, inverseTransform, effectiveRotationDeg, isTranslationOnly, type AbsTransform } from "@/engine/affine-transform";
 
 /**
  * 프레임 host `style.transform`의 **단일 소유 헬퍼** (docs/ENGINE.md § 13.5).
@@ -142,8 +142,8 @@ export function screenPointToContainerMm(
 ): { left: number; top: number } {
   const engine = (container as { engine?: ContainerTransformSource | null }).engine;
   const tS = engine?.absTransformS;
-  // A-1 관례와 동일 술어: 회전 존재(180° 포함) 판정. 항등/병환이면 기존 AABB 경로.
-  const rotated = !!tS && !(tS.a > 0 && Math.abs(tS.b) <= 1e-9 && Math.abs(tS.c) <= 1e-9);
+  // A-1 관례와 동일 술어: 회전 존재(180°·Y축 반전 포함) 판정. 항등/병진이면 기존 AABB 경로.
+  const rotated = !!tS && !isTranslationOnly(tS);
   if (rotated) {
     const pageRect = (container.closest('x-layout-page') as HTMLElement | null)?.getBoundingClientRect();
     if (pageRect) {

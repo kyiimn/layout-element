@@ -118,7 +118,15 @@ const randomSwatch = (
   rng: () => number,
   name: string,
 ): ColorSwatchEntry => {
-  const kind = pick(rng, ["base-spot-valid", "base-spot-corrupt", "base-process", "tint", "mixed-ink"]);
+  const kind = pick(rng, [
+    "base-spot-valid",
+    "base-spot-corrupt",
+    "base-spot-invalid-lab-valid-cmyk",
+    "base-spot-invalid-lab-invalid-cmyk",
+    "base-process",
+    "tint",
+    "mixed-ink",
+  ]);
   const corrupt = rng() < 0.5;
   switch (kind) {
     case "base-spot-valid":
@@ -138,6 +146,24 @@ const randomSwatch = (
         cmyk: corrupt
           ? { c: rng() < 0.5 ? -50 : 999, m: 0, y: 0, k: 0 }
           : { c: 0, m: 0, y: 0, k: 0 },
+      };
+    case "base-spot-invalid-lab-valid-cmyk":
+      return {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        spotName: name,
+        lab: { l: 120, a: -200, b: 200 },
+        cmyk: { c: randByte(rng), m: randByte(rng), y: randByte(rng), k: randByte(rng) },
+      };
+    case "base-spot-invalid-lab-invalid-cmyk":
+      return {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        spotName: name,
+        lab: { l: 120, a: -200, b: 200 },
+        cmyk: { c: -10, m: 300, y: 0, k: 0 },
       };
     case "base-process":
       return {
@@ -231,24 +257,63 @@ describe("Patch 75 spot-color property-based invariants (deterministic mulberry3
   });
 
   it("invariant 2b: shared-spotName metadata order commutativity (solidity/inkType)", () => {
-    const colors: CMYKColorSet = {
-      BrandRed: spotAlias("BrandRed", { c: 0, m: 255, y: 0, k: 0 }, { solidity: 0.8, inkType: "transparent" }),
-      LogoRed: spotAlias("BrandRed", { c: 0, m: 255, y: 0, k: 0 }, { solidity: 0.9, inkType: "opaque" }),
-    };
-    const components = [
-      { name: "BrandRed", type: "spot" as const, tint: 0 },
-      { name: "LogoRed", type: "spot" as const, tint: 50 },
+    const rng = mulberry32(0x752b);
+    const inkTypes: Array<NonNullable<SpotExtra["inkType"]>> = [
+      "normal",
+      "opaque",
+      "opaque-ignore",
+      "transparent",
     ];
-    const resolve = (comps: typeof components): PrintColorSpec => {
-      const resolver = new ColorResolver();
-      resolver.init({ ...colors, mix: { kind: "mixed-ink", components: comps } });
-      return resolver.getPrintColorSpec("mix");
-    };
-    const forward = resolve(components);
-    const reverse = resolve([components[1]!, components[0]!]);
-    expect(forward.kind).toBe("devicen");
-    expect(reverse.kind).toBe("devicen");
-    expect(normalizeColorants(forward)).toEqual(normalizeColorants(reverse));
+    for (let i = 0; i < 120; i += 1) {
+      const colors: CMYKColorSet = {
+        BrandRed: spotAlias(
+          "BrandRed",
+          { c: 0, m: 255, y: 0, k: 0 },
+          { solidity: Number(rng().toFixed(2)), inkType: pick(rng, inkTypes) },
+        ),
+        LogoRed: spotAlias(
+          "BrandRed",
+          { c: 0, m: 255, y: 0, k: 0 },
+          { solidity: Number(rng().toFixed(2)), inkType: pick(rng, inkTypes) },
+        ),
+        SpotExtra: spotAlias(
+          "BrandRed",
+          { c: 0, m: 255, y: 0, k: 0 },
+          { solidity: Number(rng().toFixed(2)), inkType: pick(rng, inkTypes) },
+        ),
+        SpotB: spot("SpotB", { c: 255, m: 0, y: 0, k: 0 }),
+      };
+      const count = randInt(rng, 2, 4);
+      const candidates = [
+        { name: "BrandRed", type: "spot" as const, tint: randInt(rng, 0, 100) },
+        { name: "LogoRed", type: "spot" as const, tint: randInt(rng, 0, 100) },
+        { name: "SpotExtra", type: "spot" as const, tint: randInt(rng, 0, 100) },
+        { name: "SpotB", type: "spot" as const, tint: randInt(rng, 0, 100) },
+      ].slice(0, count);
+
+      const resolve = (comps: typeof candidates): PrintColorSpec => {
+        const resolver = new ColorResolver();
+        resolver.init({ ...colors, mix: { kind: "mixed-ink", components: comps } });
+        return resolver.getPrintColorSpec("mix");
+      };
+      const forward = resolve(candidates);
+      const shuffled = resolve(shuffle(rng, candidates));
+      expect(forward.kind).toBe("devicen");
+      expect(shuffled.kind).toBe("devicen");
+      const forwardList = normalizeColorants(forward);
+      const shuffledList = normalizeColorants(shuffled);
+      expect(shuffledList.length).toBe(forwardList.length);
+      for (let j = 0; j < forwardList.length; j += 1) {
+        expect(shuffledList[j]!.name).toBe(forwardList[j]!.name);
+        expect(shuffledList[j]!.solidity).toBe(forwardList[j]!.solidity);
+        expect(shuffledList[j]!.inkType).toBe(forwardList[j]!.inkType);
+        if (forwardList[j]!.tint === undefined) {
+          expect(shuffledList[j]!.tint).toBeUndefined();
+        } else {
+          expect(shuffledList[j]!.tint).toBeCloseTo(forwardList[j]!.tint!, 6);
+        }
+      }
+    }
   });
 
   it("invariant 3: InkManager alias chains terminate and never emit document-defined non-spot ghost plates", () => {
@@ -369,7 +434,8 @@ describe("Patch 75 spot-color property-based invariants (deterministic mulberry3
       if (deg === 0) {
         expect(tfPost?.rotation).toBeUndefined();
       } else {
-        expect(tfPost?.rotation).not.toBeUndefined();
+        const expectedRot = deg === 180 ? 180 : ((deg + 180) % 360) - 180;
+        expect(tfPost?.rotation).toBeCloseTo(expectedRot, 6);
       }
     }
   });
@@ -396,21 +462,52 @@ describe("Patch 75 spot-color property-based invariants (deterministic mulberry3
       expect(replaced.footnoteOptions?.ruleAbove?.color).toBe("[Black]");
     }
 
-    // synchronizeBookDocument: NFC source vs NFD target — nfcRemapMap이 각주/미주
-    // 규칙 색상 참조를 새 키로 리매핑해 댕글링을 남기지 않는다.
+    // synchronizeBookDocument: NFC source vs NFD target + spot→process 강등으로 인한 deletedMixedKeys가
+    // 각주 규칙·미주 옵션·스타일 색상 참조에서 댕글링을 남기지 않는다.
     for (let i = 0; i < 100; i += 1) {
       const nfc = `Caf\u00e9${i}`;
       const nfd = `Cafe\u0301${i}`;
-      const source = baseDoc({ colors: { [nfc]: spot(nfc) } });
+      const source = baseDoc({
+        colors: {
+          [nfc]: spot(nfc),
+          SpotA: { kind: "base", colorType: "process", colorModel: "cmyk", cmyk: { c: 0, m: 0, y: 0, k: 255 } },
+        },
+        endnoteOptions: {
+          title: "Endnotes",
+          numberingStyle: "arabic",
+          startAt: 1,
+          restartEvery: "continuous",
+          referencePosition: "superscript",
+          separator: "\t",
+          scope: "document",
+        },
+      });
       const target = baseDoc({
-        colors: { [nfd]: spot(nfd) },
+        colors: {
+          [nfd]: spot(nfd),
+          SpotA: spot("SpotA"),
+          DeadMix: { kind: "mixed-ink", components: [{ name: "SpotA", type: "spot", tint: 50 }] },
+        },
         footnoteOptions: {
           ...DEFAULT_FOOTNOTE_OPTIONS,
           ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, color: nfd },
+          continuationRuleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.continuationRuleAbove, color: "DeadMix" },
         },
+        styles: [
+          { name: "NoteRef", type: "character", textStyle: { color: nfd } },
+          { name: "DeadRef", type: "character", textStyle: { color: "DeadMix" } },
+        ],
       });
-      const { document: synced } = synchronizeBookDocument(source, target, { colors: true });
+      const { document: synced } = synchronizeBookDocument(source, target, {
+        colors: true,
+        endnoteOptions: true,
+      });
+      expect(synced.colors?.DeadMix).toBeUndefined();
       expect(synced.footnoteOptions?.ruleAbove?.color).toBe(nfc);
+      expect(synced.footnoteOptions?.continuationRuleAbove?.color).toBe("[Black]");
+      expect(synced.styles?.find((s) => s.name === "NoteRef")?.textStyle?.color).toBe(nfc);
+      expect(synced.styles?.find((s) => s.name === "DeadRef")?.textStyle?.color).toBe("[Black]");
+      expect(synced.endnoteOptions?.title).toBe("Endnotes");
     }
   });
 

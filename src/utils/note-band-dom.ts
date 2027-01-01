@@ -6,7 +6,7 @@ import {
   isSkippableShapePaintColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
-import { resolveFootnoteRulePaint, resolveTextOutlineCssColor } from "@/engine/paragraph-text-utils";
+import { firstFinite, resolveFootnoteRulePaint, resolveTextOutlineCssColor } from "@/engine/paragraph-text-utils";
 import { FontLoader, ColorRegistry } from "@/resource";
 import { resolveCssColorName } from "@/utils/css-color";
 import {
@@ -101,28 +101,30 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         { colorName: gArea.rule.colorName, tint: gArea.rule.tint, overprint: gArea.rule.overprint },
         { name: inheritedDefaultPaint.name, tint: inheritedDefaultPaint.tint, overprint: inheritedDefaultPaint.overprint },
       );
-      const ruleCssColor = resolveCssColorName(rulePaint.colorName, rulePaint.tint);
-      const ruleStroke = resolveDomRuleStrokePaint(overprintHost, {
-        colorName: rulePaint.colorName,
-        tint: rulePaint.tint,
-        overprint: rulePaint.overprint,
-        style: gArea.rule.style,
-        widthMm: gArea.rule.weightMm,
-        preResolvedCssColor: ruleCssColor,
-      });
-      if (!ruleStroke.skip) {
-        const ruleEl = document.createElement("div");
-        ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
-          ? "rule"
-          : `rule-${gArea.colLeftMm}`;
-        ruleEl.style.position = "absolute";
-        ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
-        ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
-        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleStroke.cssColor}`;
-        syncDomOverprintAttr(ruleEl, ruleStroke.overprintActive);
-        ruleEl.style.pointerEvents = "none";
-        host.appendChild(ruleEl);
+      if (!rulePaint.skip) {
+        const ruleCssColor = resolveCssColorName(rulePaint.colorName, rulePaint.tint);
+        const ruleStroke = resolveDomRuleStrokePaint(overprintHost, {
+          colorName: rulePaint.colorName,
+          tint: rulePaint.tint,
+          overprint: rulePaint.overprint,
+          style: gArea.rule.style,
+          widthMm: gArea.rule.weightMm,
+          preResolvedCssColor: ruleCssColor,
+        });
+        if (!ruleStroke.skip) {
+          const ruleEl = document.createElement("div");
+          ruleEl.dataset[datasetAttr] = datasetAttr === "tableFootnoteArea"
+            ? "rule"
+            : `rule-${gArea.colLeftMm}`;
+          ruleEl.style.position = "absolute";
+          ruleEl.style.left = `${originMm.left + gArea.rule.xMm}mm`;
+          ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
+          ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+          ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleStroke.cssColor}`;
+          syncDomOverprintAttr(ruleEl, ruleStroke.overprintActive);
+          ruleEl.style.pointerEvents = "none";
+          host.appendChild(ruleEl);
+        }
       }
     }
     for (const gBlock of gArea.blocks) {
@@ -206,12 +208,10 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           overprint: fillPaint.overprint,
           preResolvedCssColor: fillCssColor,
         });
-        const ol =
-          ist?.outline ??
-          fnEffText.outline ??
-          fallbackTextStyle?.outline ??
-          fallbackInheritStyle?.outline ??
-          0;
+        const ol = firstFinite(
+          [ist?.outline, fnEffText.outline, fallbackTextStyle?.outline, fallbackInheritStyle?.outline],
+          0,
+        );
         let outlineOverprint = false;
         const outlineStrokeMm = computePositiveOutlineStrokeMm(ol, fs);
         if (outlineStrokeMm !== undefined) {

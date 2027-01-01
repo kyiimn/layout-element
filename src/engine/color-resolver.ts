@@ -183,6 +183,14 @@ export const hasValidBaseSwatchPayload = (swatch: BaseColorSwatch): boolean => {
   return false;
 };
 
+/**
+ * Base 스와치가 유효한 페이로드 또는 Lab→CMYK 폴백 페이로드를 갖는지 판정하는 SSOT.
+ * (`P36-T05`/`P33-T11` 교차 패리티 및 `isSpot`/`isValidMixedInkSpotComponent`/`resolveSpotAction`/`getPrintColorSpec` 4-API 단일화)
+ */
+export const hasResolvableBaseSwatchPayload = (swatch: BaseColorSwatch): boolean =>
+  hasValidBaseSwatchPayload(swatch) ||
+  (safeReadProp(swatch, "colorModel") === "lab" && hasValidCmyk(safeReadProp(swatch, "cmyk")));
+
 const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
 const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
   "bookId",
@@ -253,14 +261,31 @@ const serializeInkManagerForKey = (value: unknown, seen: Set<object>): unknown =
   if (seen.has(value as object)) return "[Circular]";
   seen.add(value as object);
   try {
-    if (Array.isArray(value)) {
-      return value.map((elem) => serializeInkManagerForKey(elem, seen));
+    if (safeIsArray(value)) {
+      const out: unknown[] = [];
+      let len = 0;
+      try {
+        len = value.length;
+      } catch {
+        return [];
+      }
+      for (let i = 0; i < len; i += 1) {
+        if (!safeHasOwn(value, String(i))) {
+          out.push(null);
+          continue;
+        }
+        const elem = safeReadProp(value, String(i));
+        out.push(serializeInkManagerForKey(elem, seen));
+      }
+      return out;
     }
     if (isPlainObjectRecord(value)) {
       const out: Record<string, unknown> = {};
-      for (const key of Object.keys(value).sort()) {
+      for (const key of safeObjectKeys(value).sort()) {
         if (isPrototypePollutionKey(key)) continue;
-        out[key] = serializeInkManagerForKey(value[key], seen);
+        const propVal = safeReadProp(value, key);
+        if (propVal === undefined && !safeHasOwn(value, key)) continue;
+        out[key] = serializeInkManagerForKey(propVal, seen);
       }
       return out;
     }
@@ -280,7 +305,12 @@ const serializeInkManagerForKey = (value: unknown, seen: Set<object>): unknown =
  */
 export const getInkManagerKey = (config: InkManagerConfig | undefined): string => {
   if (config === undefined) return "undefined";
-  return JSON.stringify(serializeInkManagerForKey(config, new Set()));
+  try {
+    const serialized = JSON.stringify(serializeInkManagerForKey(config, new Set()));
+    return typeof serialized === "string" ? serialized : "invalid";
+  } catch {
+    return "invalid";
+  }
 };
 
 /**
@@ -816,10 +846,9 @@ export const isCustomSpotBaseSwatch = (
   if (normalizeSpotColorantName(effectiveSpotName) === null) return false;
   if (options?.requireValidPayload !== false) {
     const hasPayload =
-      hasValidBaseSwatchPayload(entry) ||
-      (options?.allowLabCmykFallback === true &&
-        entry.colorModel === "lab" &&
-        hasValidCmyk(entry.cmyk));
+      options?.allowLabCmykFallback === false
+        ? hasValidBaseSwatchPayload(entry)
+        : hasResolvableBaseSwatchPayload(entry);
     if (!hasPayload) return false;
   }
   return true;
@@ -854,7 +883,7 @@ export const isNormalizedCustomSpotBase = (
 ): entry is BaseColorSwatch =>
   isCustomSpotBaseSwatch(entry, keyName, {
     requireValidPayload: true,
-    allowLabCmykFallback: false,
+    allowLabCmykFallback: true,
     requireTrimmedKey: false,
   });
 
@@ -1118,12 +1147,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
   let normalizedLab: { l: number; a: number; b: number } | undefined;
   if (rawLab !== undefined) {
     const cleanedLab = safePickPlainObject(rawLab, ALLOWED_LAB_KEYS);
-    if (
-      cleanedLab === undefined ||
-      typeof cleanedLab.l !== "number" || !Number.isFinite(cleanedLab.l) || cleanedLab.l < 0 || cleanedLab.l > 100 ||
-      typeof cleanedLab.a !== "number" || !Number.isFinite(cleanedLab.a) || cleanedLab.a < -128 || cleanedLab.a > 127 ||
-      typeof cleanedLab.b !== "number" || !Number.isFinite(cleanedLab.b) || cleanedLab.b < -128 || cleanedLab.b > 127
-    ) {
+    if (!hasValidLab(cleanedLab)) {
       throw new RangeError("Base swatch lab must contain finite l (0–100) and a, b (-128–127) values");
     }
     normalizedLab = {
@@ -1461,7 +1485,7 @@ export class ColorResolver {
   private _defaultColor: CMYKColor = { ...DEFAULT_COLOR_CMYK };
   private _ready = false;
   private _revision = 0;
-  private _deviceNSourceKeyByColorant: Map<MutableDeviceNColorant, string[]> = new Map();
+  private _deviceNSourceKeyByColorant: Map<MutableDeviceNColorant, string[]> | undefined = undefined;
 
   /**
    * 색상 셋으로 초기화한다.
@@ -2018,15 +2042,19 @@ export class ColorResolver {
    */
   getPrintColorSpec(name: string, options: PrintColorSpecOptions = {}): PrintColorSpec {
     this._assertReadyName(name, "getPrintColorSpec");
-    const spec = this._resolvePrintSpec(name, options);
-    if (options.applyInkManagerOverrides === true && options.inkManager) {
-      return this._applyInkManagerOverridesToSpec(
-        spec,
-        options,
-        this._resolveUltimateBaseSwatchKey(name) ?? this._canonicalizeLookupName(name),
-      );
+    try {
+      const spec = this._resolvePrintSpec(name, options);
+      if (options.applyInkManagerOverrides === true && options.inkManager) {
+        return this._applyInkManagerOverridesToSpec(
+          spec,
+          options,
+          this._resolveUltimateBaseSwatchKey(name) ?? this._canonicalizeLookupName(name),
+        );
+      }
+      return spec;
+    } finally {
+      this._deviceNSourceKeyByColorant = undefined;
     }
-    return spec;
   }
 
   private _applyInkManagerOverridesToSpec(
@@ -2525,7 +2553,7 @@ export class ColorResolver {
         pushColorant(col);
         continue;
       }
-      const recordedSourceKeys = this._deviceNSourceKeyByColorant.get(col);
+      const recordedSourceKeys = this._deviceNSourceKeyByColorant?.get(col);
       const sourceKeys = recordedSourceKeys && recordedSourceKeys.length > 0
         ? recordedSourceKeys
         : [findCanonicalSpotSwatchEntry(col.name)?.key ?? col.name];
@@ -2706,10 +2734,7 @@ export class ColorResolver {
       // P33-T11/P34-T04 교차 패키지 패리티: core `color-swatch-graph`와 동일하게
       // 손상된 lab라도 유효한 cmyk 폴백 페이로드가 있으면 spot 스펙으로 해석한다
       // (G-P75-06 `cross-package-ssot-parity` 152/152 계약).
-      const hasValidSpotPayload =
-        hasValidBaseSwatchPayload(swatch) ||
-        (swatch.colorModel === "lab" && hasValidCmyk(swatch.cmyk));
-      if (!hasValidSpotPayload) {
+      if (!hasResolvableBaseSwatchPayload(swatch)) {
         return this._resolveProcessSpec(this._defaultColor, effectiveTint, options, true);
       }
       // isSpot() 계약과 4-API 패리티: 앞뒤 공백이 있는 비정규화 키는 별색 판정을 차단한다.

@@ -4,7 +4,7 @@ import type { CursorPosition } from "@/types/edit/cursor.type";
 import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
-import { applyTransform, inverseTransform } from "@/engine/affine-transform";
+import { applyTransform, inverseTransform, isTranslationOnly } from "@/engine/affine-transform";
 
 export type { CursorPlacement };
 
@@ -421,8 +421,7 @@ export class TextEditCoordinateMapper {
     // identity 게이트 — 회전 없으면 기존 좌표 그대로 (무영향).
     const pageEl = this._findPageElement();
     const ownTransform = engine.absTransform;
-    const rotated = !!ownTransform
-      && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9);
+    const rotated = ownTransform !== undefined && !isTranslationOnly(ownTransform);
     const inverted = ownTransform && rotated ? inverseTransform(ownTransform) : null;
     let sMm: { x: number; y: number };
     if (inverted) {

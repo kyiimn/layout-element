@@ -428,6 +428,7 @@ export function buildTextFramePrintPostData(
   decorations.push(...footprintParts.decorations);
   footnoteRules.push(...footprintParts.rules);
 
+  const rotation = rotationFieldOf(engine.absTransform);
   return [{
     data: textFrameData,
     rect: transformPrintRect(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
@@ -435,7 +436,7 @@ export function buildTextFramePrintPostData(
     decorations,
     ...(columnRules.length > 0 ? { columnRules } : {}),
     ...(footnoteRules.length > 0 ? { footnoteRules } : {}),
-    ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
+    ...(rotation ? { rotation } : {}),
   }];
 }
 

@@ -35,12 +35,15 @@ import {
 import {
   applyTransform,
   identityTransform,
+  inverseRotateDelta,
   isTranslationOnly,
+  rotateDelta,
   rotationAboutCenterTransform,
   rotationFieldOf,
   transformSegment,
   type AbsTransform,
 } from "./affine-transform";
+import { mergeFrameLayoutFromMaster } from "./master-ops";
 import { synchronizeBookDocument } from "./book-sync";
 import { renameColorInDocumentData } from "./color-references";
 import { normalizeDocumentData } from "./document-normalize";
@@ -999,6 +1002,93 @@ describe("Patch 75 public contract matrix (P75-M-A ~ P75-M-L)", () => {
       expect(refreshSpy).toHaveBeenCalledTimes(1);
       expect(tfEngine._layoutCache?.inkManagerKey).not.toBe(keyBefore);
     });
+
+    it("P1B-01: borderStyle 'none' omits both borderColorSpec and legacy color in PrintPostData", () => {
+      const colorEng = ColorRegistryEngineImpl.create();
+      colorEng.init({ ...createDefaultSystemSwatches(), SpotA: spot("SpotA") });
+      const fontEng = FontLoaderEngineImpl.create();
+      const pageData = {
+        id: "p-border-none",
+        pageNumber: 1,
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          {
+            id: "f-border-none",
+            type: "frame",
+            position: "absolute",
+            left: 10,
+            top: 10,
+            width: 40,
+            height: 20,
+            borderTopWidth: 1,
+            borderRightWidth: 1,
+            borderBottomWidth: 1,
+            borderLeftWidth: 1,
+            borderStyle: "none",
+            borderColor: "SpotA",
+            borderTint: 80,
+          },
+        ],
+      };
+      const pe = PageEngine.create(pageData as never, fontEng, colorEng, 96 / 25.4);
+      pe.layout(pageData.children as never);
+      const framePost = pe.printPostData.find((item) => item.data.id === "f-border-none") as
+        | { borders?: Array<{ borderColorSpec?: unknown; color?: unknown }> }
+        | undefined;
+      expect(framePost).toBeDefined();
+      for (const b of framePost?.borders ?? []) {
+        expect(b.borderColorSpec).toBeUndefined();
+        expect(b.color).toBeUndefined();
+      }
+    });
+
+    it("P1B-03: mergeFrameLayoutFromMaster inherits colorize* atomically only when local colorizeColor is absent", () => {
+      const masterFrame = {
+        id: "m-img",
+        type: "frame" as const,
+        position: "absolute" as const,
+        left: 0,
+        top: 0,
+        width: 30,
+        height: 30,
+        children: {
+          id: "m-img-child",
+          type: "image" as const,
+          url: "master.png",
+          colorizeColor: "MasterSpot",
+          colorizeTint: 50,
+          colorizeOverprint: true,
+        },
+      };
+      const localWithoutColorize = {
+        id: "l-img-1",
+        type: "frame" as const,
+        position: "absolute" as const,
+        left: 0,
+        top: 0,
+        width: 30,
+        height: 30,
+        children: {
+          id: "l-img-child-1",
+          type: "image" as const,
+          url: "local.png",
+        },
+      };
+      const mergedInherit = mergeFrameLayoutFromMaster(localWithoutColorize as never, masterFrame as never);
+      const inheritedImg = mergedInherit.children as {
+        colorizeColor?: string;
+        colorizeTint?: number;
+        colorizeOverprint?: boolean;
+      };
+      expect(inheritedImg.colorizeColor).toBe("MasterSpot");
+      expect(inheritedImg.colorizeTint).toBe(50);
+      expect(inheritedImg.colorizeOverprint).toBe(true);
+    });
   });
 
   describe("P75-M-L: AST gates + React wrapper compile/import (WU-P75-20)", () => {
@@ -1053,6 +1143,159 @@ describe("Patch 75 public contract matrix (P75-M-A ~ P75-M-L)", () => {
         const occurrences = cellSrc.split(prop).length - 1;
         expect(occurrences).toBeGreaterThanOrEqual(3);
       }
+    });
+  });
+
+  describe("Patch 75.1 contract verification matrix (P75.1-M-A..F)", () => {
+    it("P75.1-M-A: isTranslationOnly, inverseRotateDelta, rotateDelta treat 180deg and Y-flip as non-translation", () => {
+      const t180 = rotationAboutCenterTransform(180, 50, 50);
+      expect(isTranslationOnly(t180)).toBe(false);
+      const inv180 = inverseRotateDelta(t180, 10, 20);
+      expect(inv180.dx).toBeCloseTo(-10, 6);
+      expect(inv180.dy).toBeCloseTo(-20, 6);
+      const fwd180 = rotateDelta(t180, 10, 20);
+      expect(fwd180.dx).toBeCloseTo(-10, 6);
+      expect(fwd180.dy).toBeCloseTo(-20, 6);
+
+      const flipY: AbsTransform = { a: 1, b: 0, c: 0, d: -1, e: 0, f: 100 };
+      expect(isTranslationOnly(flipY)).toBe(false);
+      expect(inverseRotateDelta(flipY, 10, 20)).toEqual({ dx: 10, dy: -20 });
+      expect(rotateDelta(flipY, 10, 20)).toEqual({ dx: 10, dy: -20 });
+    });
+
+    it("P75.1-M-C: invalid Lab + valid CMYK spot swatch is consistent across all 4 APIs, invalid CMYK is blocked", () => {
+      const badLabGoodCmyk: ColorSwatchEntry = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 120, a: -200, b: 0 },
+        cmyk: { c: 0, m: 255, y: 0, k: 0 },
+        spotName: "BadLabGoodCmyk",
+      };
+      const badLabBadCmyk: ColorSwatchEntry = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "lab",
+        lab: { l: 120, a: -200, b: 0 },
+        cmyk: { c: -10, m: 300, y: 0, k: 0 },
+        spotName: "BadLabBadCmyk",
+      };
+      const outOfRangeCmyk: ColorSwatchEntry = {
+        kind: "base",
+        colorType: "spot",
+        colorModel: "cmyk",
+        cmyk: { c: -50, m: 999, y: 0, k: 0 },
+        spotName: "OutOfRange",
+      };
+      const colors: CMYKColorSet = {
+        BadLabGoodCmyk: badLabGoodCmyk,
+        BadLabBadCmyk: badLabBadCmyk,
+        OutOfRange: outOfRangeCmyk,
+        SourceSpot: spot("SourceSpot"),
+      };
+      const resolver = new ColorResolver();
+      resolver.init(colors);
+
+      // Invalid Lab + Valid CMYK: 4-API 모두 일관되게 유효 별색으로 판정
+      expect(resolver.isSpot("BadLabGoodCmyk")).toBe(true);
+      expect(isValidMixedInkSpotComponent(colors, "BadLabGoodCmyk")).toBe(true);
+      expect(resolver.getPrintColorSpec("BadLabGoodCmyk").kind).toBe("spot");
+      const aliasAllowed = resolver.getPrintColorSpec("SourceSpot", {
+        applyInkManagerOverrides: true,
+        inkManager: { inks: { SourceSpot: { aliasTo: "BadLabGoodCmyk" } } },
+      });
+      expect(aliasAllowed.kind).toBe("spot");
+      if (aliasAllowed.kind === "spot") {
+        expect(aliasAllowed.spotName).toBe("BadLabGoodCmyk");
+      }
+
+      // Invalid Lab + Invalid CMYK & Out-of-range CMYK: 4-API 모두 차단
+      for (const badName of ["BadLabBadCmyk", "OutOfRange"]) {
+        expect(resolver.isSpot(badName)).toBe(false);
+        expect(isValidMixedInkSpotComponent(colors, badName)).toBe(false);
+        expect(resolver.getPrintColorSpec(badName).kind).toBe("process");
+        const aliasBlocked = resolver.getPrintColorSpec("SourceSpot", {
+          applyInkManagerOverrides: true,
+          inkManager: { inks: { SourceSpot: { aliasTo: badName } } },
+        });
+        expect(aliasBlocked.kind).toBe("spot");
+        if (aliasBlocked.kind === "spot") {
+          expect(aliasBlocked.spotName).toBe("SourceSpot");
+        }
+      }
+    });
+
+    it("P75.1-M-D: getInkManagerKey never throws and always returns string for hostile inputs", () => {
+      const throwingGetterObj = {
+        get inks(): unknown {
+          throw new Error("boom");
+        },
+      };
+      const throwingProxy = new Proxy({}, {
+        get() {
+          throw new Error("proxy boom");
+        },
+      });
+      const circular: Record<string, unknown> = { a: 1 };
+      circular.self = circular;
+
+      for (const hostile of [
+        throwingGetterObj,
+        throwingProxy,
+        new Map([["a", 1]]),
+        new Date(0),
+        circular,
+      ]) {
+        let key: unknown;
+        expect(() => {
+          key = getInkManagerKey(hostile as never);
+        }).not.toThrow();
+        expect(typeof key).toBe("string");
+      }
+    });
+
+    it("P75.1-M-E: mergeFrameLayoutFromMaster does not mix master colorizeTint/Overprint when local colorizeColor is set", () => {
+      const masterFrame = {
+        id: "m-img",
+        type: "frame" as const,
+        position: "absolute" as const,
+        left: 0,
+        top: 0,
+        width: 30,
+        height: 30,
+        children: {
+          id: "m-img-child",
+          type: "image" as const,
+          url: "master.png",
+          colorizeColor: "MasterSpot",
+          colorizeTint: 50,
+          colorizeOverprint: true,
+        },
+      };
+      const localWithColorize = {
+        id: "l-img",
+        type: "frame" as const,
+        position: "absolute" as const,
+        left: 0,
+        top: 0,
+        width: 30,
+        height: 30,
+        children: {
+          id: "l-img-child",
+          type: "image" as const,
+          url: "local.png",
+          colorizeColor: "LocalSpot",
+        },
+      };
+      const merged = mergeFrameLayoutFromMaster(localWithColorize as never, masterFrame as never);
+      const mergedImg = merged.children as {
+        colorizeColor?: string;
+        colorizeTint?: number;
+        colorizeOverprint?: boolean;
+      };
+      expect(mergedImg.colorizeColor).toBe("LocalSpot");
+      expect(mergedImg.colorizeTint).toBeUndefined();
+      expect(mergedImg.colorizeOverprint).toBeUndefined();
     });
   });
 });

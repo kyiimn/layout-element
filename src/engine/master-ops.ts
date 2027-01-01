@@ -1141,8 +1141,10 @@ export const mergeFrameLayoutFromMaster = (
       for (const field of SYNCED_IMAGE_FIELDS) {
         syncOptionalImageField(mergedImg, masterImg, field);
       }
-      for (const field of SYNCED_IMAGE_COLORIZE_FIELDS) {
-        if (mergedImg[field] === undefined) {
+      const hasLocalColorize =
+        typeof mergedImg.colorizeColor === "string" && mergedImg.colorizeColor.trim().length > 0;
+      if (!hasLocalColorize) {
+        for (const field of SYNCED_IMAGE_COLORIZE_FIELDS) {
           syncOptionalImageField(mergedImg, masterImg, field);
         }
       }

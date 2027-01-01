@@ -260,8 +260,8 @@ export function inverseRotateDelta(
   dx: number,
   dy: number,
 ): { dx: number; dy: number } {
-  // `a > 0`는 180°(선형부 −I)를 항등으로 오판하지 않게 한다 (리뷰 A-1).
-  if (!t || (t.a > 0 && Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
+  // `isTranslationOnly`는 180°(선형부 −I)와 Y축 반전(d <= 0)을 항등으로 오판하지 않게 한다 (리뷰 A-1).
+  if (!t || isTranslationOnly(t)) {
     return { dx, dy };
   }
   return { dx: t.a * dx + t.b * dy, dy: t.c * dx + t.d * dy };
@@ -292,8 +292,8 @@ export function rotateDelta(
   dx: number,
   dy: number,
 ): { dx: number; dy: number } {
-  // `a > 0`는 180°(선형부 −I)를 항등으로 오판하지 않게 한다 (리뷰 A-1).
-  if (!t || (t.a > 0 && Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
+  // `isTranslationOnly`는 180°(선형부 −I)와 Y축 반전(d <= 0)을 항등으로 오판하지 않게 한다 (리뷰 A-1).
+  if (!t || isTranslationOnly(t)) {
     return { dx, dy };
   }
   return { dx: t.a * dx + t.c * dy, dy: t.b * dx + t.d * dy };

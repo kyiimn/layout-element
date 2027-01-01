@@ -23,6 +23,7 @@
  */
 
 import {
+  computePositiveOutlineStrokeMm,
   isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   isSkippableTextOutlineColorName,
@@ -118,7 +119,8 @@ const resolveCanvasGlyphPaint = (
 
   const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
   const fontSizeMm = cmd.fontSizeMm;
-  const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
+  const outlineEm = inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0;
+  const ol = computePositiveOutlineStrokeMm(outlineEm, fontSizeMm) ?? 0;
   const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
     ? resolveCanvasPaintCss(colorRegistry, paintedColor)
     : 'transparent';
@@ -677,7 +679,8 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const unitsPerEm = parsedFont.unitsPerEm > 0 ? parsedFont.unitsPerEm : 1000;
     const fontSizePx = fontSizeMm * ppm;
-    const glyphScaleX = (fontSizePx / unitsPerEm) * wr * 0.88;
+    const glyphScaleY = fontSizePx / unitsPerEm;
+    const glyphScaleX = glyphScaleY * wr * 0.88;
 
     ctx.save();
     if (hasFill) ctx.fillStyle = cssColor;
@@ -692,12 +695,12 @@ export class LayoutCanvasElement extends HTMLElement {
       ctx.transform(1, 0, -skew, 1, 0, 0);
     }
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
-    ctx.scale(glyphScaleX, fontSizePx / unitsPerEm);
+    ctx.scale(glyphScaleX, glyphScaleY);
     if (hasOutline && outlinePaint !== null) {
       ctx.strokeStyle = resolveCanvasPaintCss(colorRegistry, outlinePaint);
-      // P1C-01: scale 이후 stroke이므로 목표 px 두께를 scale 역수로 환산한다.
-      // 미환산 시 `_paintChar`(ol * 2 * ppm)와 글리프 외곽선 픽셀 폭이 어긋난다.
-      ctx.lineWidth = glyphScaleX > 0 ? (outlineMm * 2 * ppm) / glyphScaleX : outlineMm * 2 * ppm;
+      // _paintChar(ctx.scale(wr * 0.88, 1) + lineWidth = outlineMm * 2 * ppm)와
+      // 가로/세로 양축 픽셀 폭을 1:1 일치시키기 위해 fontSizePx/unitsPerEm(glyphScaleY)로 역보정한다.
+      ctx.lineWidth = glyphScaleY > 0 ? (outlineMm * 2 * ppm) / glyphScaleY : outlineMm * 2 * ppm;
       ctx.stroke(path);
     }
     if (hasFill) {
@@ -715,7 +718,7 @@ export class LayoutCanvasElement extends HTMLElement {
         // lineWidth는 scale 좌표계(unitsPerEm)에서 해석된다 — scale 이후 stroke이므로
         // 목표 px 두께를 scale 역수로 환산한다. 환산 없이 px를 그대로 넣으면
         // scale 0.015로 실질 소멸한다 (실측: 잉크 0 증가).
-        ctx.lineWidth = syntheticBoldPx / glyphScaleX;
+        ctx.lineWidth = glyphScaleX > 0 ? syntheticBoldPx / glyphScaleX : syntheticBoldPx;
         ctx.lineJoin = 'round';
         ctx.stroke(path);
       }

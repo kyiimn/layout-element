@@ -54,7 +54,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride, areStructuredValuesEqual } from "@/engine/style-resolver";
-import { applyTransform, inverseTransform } from "@/engine/affine-transform";
+import { applyTransform, inverseTransform, isTranslationOnly } from "@/engine/affine-transform";
 import { canonicalizeVariablePlaceholder, resolveVariableContextValue } from "@/engine/master-resolver";
 import { deleteRangeFromRunMap, expandRangeOutsideAtomicTokens, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, runMapFromContent, snapOffsetOutsideAtomicToken, spliceParagraphBlocks } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
@@ -8586,8 +8586,7 @@ export class EditManager {
     const scale = this.scale || 1;
     const absRect = engine.data.parentAbsRect;
     const ownTransform = engine.absTransform;
-    const rotated = ownTransform !== undefined
-      && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9);
+    const rotated = ownTransform !== undefined && !isTranslationOnly(ownTransform);
     let sMm: { x: number; y: number };
     if (rotated && ownTransform !== undefined) {
       let pageEl: LayoutPageElement | null = null;

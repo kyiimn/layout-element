@@ -13,7 +13,11 @@ import {
 } from "@/utils/css-color";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { TextEditController } from "@/edit/text-edit-controller";
+import { TextEditCoordinateMapper } from "@/edit/text-edit-coordinate-mapper";
+import { EditManager } from "@/edit/edit-manager";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
+import { rotationAboutCenterTransform } from "@/engine/affine-transform";
+import * as cssColorUtils from "@/utils/css-color";
 import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutPageElement } from "./page.element";
@@ -4429,9 +4433,11 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
       const makeCtx = (): {
         ctx: CanvasRenderingContext2D;
         scaleX: number[];
+        scaleY: number[];
         strokeLineWidths: number[];
       } => {
         const scaleX: number[] = [];
+        const scaleY: number[] = [];
         const strokeLineWidths: number[] = [];
         const state = { lineWidth: 0, fillStyle: "", strokeStyle: "", lineJoin: "" };
         const ctx = {
@@ -4448,13 +4454,13 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
           translate: () => {},
           transform: () => {},
           setLineDash: () => {},
-          scale: (x: number) => { scaleX.push(x); },
+          scale: (x: number, y: number) => { scaleX.push(x); scaleY.push(y); },
           fill: () => {},
           stroke: () => { strokeLineWidths.push(state.lineWidth); },
           fillText: () => {},
           strokeText: () => { strokeLineWidths.push(state.lineWidth); },
         } as unknown as CanvasRenderingContext2D;
-        return { ctx, scaleX, strokeLineWidths };
+        return { ctx, scaleX, scaleY, strokeLineWidths };
       };
       const engine = {
         widthRatio: 1,
@@ -4485,26 +4491,40 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
       const canvas = new LayoutCanvasElement() as unknown as PaintHarness;
       const registry = ColorRegistry.getInstance();
       const ppm = 96 / 25.4;
-      const glyph = makeCtx();
-      canvas._paintCharGlyph(glyph.ctx, cmd, engine, registry, ppm, 0, fontLoader);
-      const text = makeCtx();
-      canvas._paintChar(text.ctx, cmd, engine, registry, ppm, 0, fontLoader);
-
       const outlineMm = 0.05 * 4;
       const expectedPx = outlineMm * 2 * ppm;
       const fontSizePx = 4 * ppm;
-      const expectedScaleX = (fontSizePx / 1000) * 1 * 0.88;
-      expect(glyph.scaleX[0]).toBeCloseTo(expectedScaleX, 6);
-      expect(glyph.strokeLineWidths).toHaveLength(1);
-      expect(text.strokeLineWidths).toHaveLength(1);
-      // glyph 모드 lineWidth는 unitsPerEm scale 좌표계이므로 scale 역보정되어야
-      // fillText 모드와 동등한 실제 픽셀 폭(expectedPx)을 만든다.
-      expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(expectedPx, 6);
-      expect(text.strokeLineWidths[0]).toBeCloseTo(expectedPx, 6);
-      expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(
-        text.strokeLineWidths[0]!,
-        6,
-      );
+      const expectedScaleY = fontSizePx / 1000;
+
+      for (const wr of [1, 0.5]) {
+        const wrEngine = {
+          ...engine,
+          widthRatio: wr,
+        };
+        const glyph = makeCtx();
+        canvas._paintCharGlyph(glyph.ctx, cmd, wrEngine, registry, ppm, 0, fontLoader);
+        const text = makeCtx();
+        canvas._paintChar(text.ctx, cmd, wrEngine, registry, ppm, 0, fontLoader);
+
+        const expectedScaleX = expectedScaleY * wr * 0.88;
+        expect(glyph.scaleX[0]).toBeCloseTo(expectedScaleX, 6);
+        expect(glyph.scaleY[0]).toBeCloseTo(expectedScaleY, 6);
+        expect(glyph.strokeLineWidths).toHaveLength(1);
+        expect(text.strokeLineWidths).toHaveLength(1);
+        // P75.1-M-B: 세로 획(glyphScaleY) = outlineMm * 2 * ppm,
+        // 가로 획(glyphScaleX) = (outlineMm * 2 * ppm) * wr * 0.88 로 _paintChar와 양축 일치.
+        expect(glyph.strokeLineWidths[0]! * expectedScaleY).toBeCloseTo(expectedPx, 6);
+        expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(expectedPx * wr * 0.88, 6);
+        expect(text.strokeLineWidths[0]).toBeCloseTo(expectedPx, 6);
+        expect(glyph.strokeLineWidths[0]! * expectedScaleY).toBeCloseTo(
+          text.strokeLineWidths[0]!,
+          6,
+        );
+        expect(glyph.strokeLineWidths[0]! * expectedScaleX).toBeCloseTo(
+          text.strokeLineWidths[0]! * text.scaleX[0]!,
+          6,
+        );
+      }
     } finally {
       if (prevPath2D === undefined) {
         vi.unstubAllGlobals();
@@ -4707,6 +4727,111 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
       expect(tf.shadowRoot?.querySelectorAll('[data-column-rules] [data-overprint="true"]') ?? []).toHaveLength(0);
     } finally {
       docEl.remove();
+    }
+  });
+
+  it("P75.1-M-A: 180deg rotated text frame executes inverseTransform in TextEditCoordinateMapper and EditManager", () => {
+    const ppm = 4;
+    const t180 = rotationAboutCenterTransform(180, 50, 50);
+    // 로컬 (10, 20)이 180도 회전 후 페이지 좌표 (90, 80)에 매핑된다.
+    const pageLeft = 100;
+    const pageTop = 200;
+    const clientX = pageLeft + 90 * ppm;
+    const clientY = pageTop + 80 * ppm;
+
+    const pageEl = document.createElement("x-layout-page") as LayoutPageElement;
+    pageEl.getBoundingClientRect = () =>
+      ({ left: pageLeft, top: pageTop, right: pageLeft + 100 * ppm, bottom: pageTop + 100 * ppm, width: 100 * ppm, height: 100 * ppm, x: pageLeft, y: pageTop, toJSON: () => ({}) }) as DOMRect;
+
+    const getOffsetFromPoint = vi.fn((xMm: number, yMm: number) => ({
+      textOffset: 3,
+      xMm,
+      yMm,
+    }));
+    const tfEl = document.createElement("x-layout-text-frame") as LayoutTextFrameElement;
+    tfEl.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    Object.defineProperty(tfEl, "engine", {
+      configurable: true,
+      value: {
+        absTransform: t180,
+        data: { parentAbsRect: { absLeft: 0, absTop: 0 } },
+        getOffsetFromPoint,
+        getStoryOffsetAtPoint: (xMm: number, yMm: number) => ({
+          sMm: { x: xMm, y: yMm },
+          storyOffset: 3,
+        }),
+      },
+    });
+    pageEl.appendChild(tfEl);
+    document.body.appendChild(pageEl);
+
+    try {
+      const mapper = new TextEditCoordinateMapper(tfEl, { scale: 1 } as unknown as EditManager);
+      const mapped = mapper.getCharOffsetFromPoint(clientX, clientY);
+      expect(mapped).toEqual({ textOffset: 3 });
+      expect(getOffsetFromPoint).toHaveBeenCalledTimes(1);
+      expect(getOffsetFromPoint.mock.calls[0]![0]).toBeCloseTo(10, 5);
+      expect(getOffsetFromPoint.mock.calls[0]![1]).toBeCloseTo(20, 5);
+
+      const managerProbe = {
+        scale: 1,
+        _pageEl: pageEl,
+      } as unknown as {
+        _resolveStoryPointAtOffset: (
+          textFrame: LayoutTextFrameElement,
+          cx: number,
+          cy: number,
+        ) => { sMm: { x: number; y: number }; storyOffset: number } | undefined;
+      };
+      const resolved = (EditManager.prototype as unknown as typeof managerProbe)._resolveStoryPointAtOffset.call(
+        managerProbe,
+        tfEl,
+        clientX,
+        clientY,
+      );
+      expect(resolved).toBeDefined();
+      expect(resolved!.sMm.x).toBeCloseTo(10, 5);
+      expect(resolved!.sMm.y).toBeCloseTo(20, 5);
+    } finally {
+      pageEl.remove();
+    }
+  });
+
+  it("P75.1-M-F: renderFootnoteAreasToDom skips resolveCssColorName when rulePaint.skip is true", () => {
+    const host = document.createElement("div");
+    const spy = vi.spyOn(cssColorUtils, "resolveCssColorName");
+    try {
+      renderFootnoteAreasToDom({
+        host,
+        areas: [
+          {
+            colLeftMm: 0,
+            colWidthMm: 40,
+            rule: {
+              xMm: 0,
+              yMm: 0,
+              widthMm: 30,
+              weightMm: 0.5,
+              style: "solid",
+              colorName: "[None]",
+              tint: 100,
+              overprint: false,
+            },
+            blocks: [],
+          },
+        ] as never,
+        fnEffText: {},
+        fallbackTextStyle: {},
+        datasetAttr: "footnoteArea",
+        originMm: { left: 0, top: 0 },
+        glyphTopRelativeToBlock: false,
+        blockInteractive: false,
+      });
+      expect(spy).not.toHaveBeenCalled();
+      expect(host.children).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
