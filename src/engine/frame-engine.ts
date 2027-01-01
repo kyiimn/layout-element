@@ -14,7 +14,7 @@
 import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
-import { resolveOptionalPrintCmyk, resolveOptionalPrintColorSpec } from "./color-resolver";
+import { isPositiveFiniteNumber, resolveOptionalPrintCmyk, resolveOptionalPrintColorSpec } from "./color-resolver";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -961,9 +961,9 @@ export class FrameEngine {
     return this._data.shape === 'line';
   }
 
-  /** 직선 스타일 (정규화된 raw 값, omit-when-default). */
+  /** 직선 스타일 (정규화된 raw 값, omit-when-default). 방어적 복사본을 반환한다. */
   get lineStyle(): FrameLineStyle | undefined {
-    return this._data.lineStyle;
+    return this._data.lineStyle ? { ...this._data.lineStyle } : undefined;
   }
 
   /** 직선 스타일 (모든 필드가 기본값으로 해석된 값). */
@@ -1811,11 +1811,11 @@ export class FrameEngine {
     const hasVisibleBorder =
       (this._data.borderStyle as string) !== "none" &&
       (this._data.shape === "ellipse"
-        ? this.effectiveEllipseStrokeWidthMm > 0
-        : (this._data.borderTopWidth ?? 0) > 0 ||
-          (this._data.borderRightWidth ?? 0) > 0 ||
-          (this._data.borderBottomWidth ?? 0) > 0 ||
-          (this._data.borderLeftWidth ?? 0) > 0);
+        ? isPositiveFiniteNumber(this.effectiveEllipseStrokeWidthMm)
+        : isPositiveFiniteNumber(this._data.borderTopWidth) ||
+          isPositiveFiniteNumber(this._data.borderRightWidth) ||
+          isPositiveFiniteNumber(this._data.borderBottomWidth) ||
+          isPositiveFiniteNumber(this._data.borderLeftWidth));
     const borderColorSpec = hasVisibleBorder
       ? resolveOptionalPrintColorSpec(colorRegistry, rawBorder, {
           ...(this._data.borderTint !== undefined ? { tint: this._data.borderTint } : {}),

@@ -14,6 +14,7 @@
 
 import type { TextInlineStyle, TextPartData, TextLineData } from "@/types";
 import { clampTintPercent } from "./tint";
+import { isSkippableShapePaintColorName } from "./color-resolver";
 
 /**
  * 두 인라인 스타일이 필드 단위로 동일한지 비교한다.
@@ -122,7 +123,7 @@ export function firstNonEmpty(...values: (string | undefined)[]): string {
  * 비어 있지 않은(공백만 있는 문자열 제외) 첫 색상명을 반환한다.
  *
  * @param candidates - 우선순위 순 색상명 목록
- * @returns trim된 첫 비어 있지 않은 색상명 또는 undefined
+ * @returns 원본을 보존한 첫 비어 있지 않은 색상명 또는 undefined
  * @throws 없음
  */
 export const firstNonEmptyColorName = (
@@ -130,10 +131,31 @@ export const firstNonEmptyColorName = (
 ): string | undefined => {
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      return candidate.trim();
+      return candidate;
     }
   }
   return undefined;
+};
+
+export interface FootnoteRuleColorDecision {
+  readonly explicitRuleColor: string | undefined;
+  readonly resolvedRuleColor: string;
+  readonly skipRule: boolean;
+}
+
+/**
+ * Print/Canvas 공용 각주 구분선 색상·스킵 판정 SSOT.
+ */
+export const resolveFootnoteRuleColorDecision = (
+  rawRuleColorName: string | undefined | null,
+  fallbackColorName: string,
+): FootnoteRuleColorDecision => {
+  const explicitRuleColor = firstNonEmptyColorName(rawRuleColorName);
+  const resolvedRuleColor = explicitRuleColor ?? fallbackColorName;
+  const skipRule =
+    (explicitRuleColor !== undefined && isSkippableShapePaintColorName(explicitRuleColor)) ||
+    (resolvedRuleColor.trim() !== '' && isSkippableShapePaintColorName(resolvedRuleColor));
+  return { explicitRuleColor, resolvedRuleColor, skipRule };
 };
 
 /**

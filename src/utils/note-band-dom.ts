@@ -1,7 +1,7 @@
-import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-color-inheritance";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle, type TextStyle } from "@/types/style";
+import { SYSTEM_SWATCH_BLACK, type InheritStyle, type TextStyle } from "@/types/style";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import { FontLoader } from "@/resource";
 import {
   isTextFillOverprintActive,
@@ -151,7 +151,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           deco.colorOverprint,
           inheritedDefaultPaint,
         );
-        if (decoPaint.name.trim() === SYSTEM_SWATCH_NONE) continue;
+        if (decoPaint.name.trim() !== "" && isSkippableShapePaintColorName(decoPaint.name)) continue;
         const decoCssColor = resolveCssColorName(decoPaint.name, decoPaint.tint);
         if (decoCssColor === "transparent") continue;
         const decoEl = document.createElement("div");
@@ -184,7 +184,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           "color",
           fallbackInheritStyle,
         );
-        const hasFill = fillPaint.name.trim() !== SYSTEM_SWATCH_NONE;
+        const hasFill = !(fillPaint.name.trim() !== "" && isSkippableShapePaintColorName(fillPaint.name));
         const fillCssColor = hasFill
           ? resolveCssColorName(fillPaint.name, fillPaint.tint)
           : "transparent";
@@ -196,7 +196,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           fallbackInheritStyle?.outline ??
           0;
         let outlineOverprint = false;
-        if (ol > 0 && fs > 0) {
+        if (isPositiveFiniteNumber(ol) && isPositiveFiniteNumber(fs)) {
           const outlinePaint = resolveTextRunPaint(
             ist,
             fnEffText,
@@ -204,7 +204,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             "outline",
             fallbackInheritStyle,
           );
-          if (outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE) {
+          if (!(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))) {
             const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
             const outlineCssColor = resolveOptionalCssColor(outlineKey, outlinePaint.tint);
             if (outlineCssColor !== undefined && outlineCssColor !== "transparent") {

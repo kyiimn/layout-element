@@ -20,7 +20,10 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeObjectEntries,
+  safeObjectKeys,
   safeReadAliasTo,
+  safeReadProp,
   safeShallowClonePlainRecord,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
@@ -40,8 +43,10 @@ export const INVALID_ALIAS_TARGETS: ReadonlySet<string> = FORBIDDEN_ALIAS_TARGET
  * Returns true when two ink/swatch names refer to the same canonical plate
  * under NFC + trim + lowercase normalization.
  */
-export const isSameInkPlate = (a: string, b: string): boolean =>
-  normalizeSpotPlateKey(a) === normalizeSpotPlateKey(b);
+export const isSameInkPlate = (a: string, b: string): boolean => {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return normalizeSpotPlateKey(a) === normalizeSpotPlateKey(b);
+};
 
 /**
  * Validates whether a custom swatch entry defined in `doc.colors` is eligible
@@ -116,9 +121,9 @@ export const breakInkAliasCycles = (inks: Record<string, SpotInkOverride>): void
   if (!isPlainObjectRecord(inks)) return;
   const plateToKey = new Map<string, string>();
   const validKeys: string[] = [];
-  for (const key of Object.keys(inks)) {
+  for (const key of safeObjectKeys(inks)) {
     if (isForbiddenSwatchKey(key) || !isValidInkManagerKey(key)) continue;
-    if (!isPlainObjectRecord(inks[key])) continue;
+    if (!isPlainObjectRecord(safeReadProp(inks, key))) continue;
     validKeys.push(key);
     const plate = normalizeSpotPlateKey(key);
     const prevKey = plateToKey.get(plate);
@@ -227,7 +232,8 @@ export const remapInkOverridesMap = (
     return entry;
   };
 
-  for (const [origKey, rawVal] of Object.entries(inks)) {
+  if (!isPlainObjectRecord(inks)) return result;
+  for (const [origKey, rawVal] of safeObjectEntries(inks)) {
     const mappedKey = origKey !== "" ? remapKey(origKey) : origKey;
     if (isForbiddenSwatchKey(origKey) || isForbiddenSwatchKey(mappedKey)) continue;
     if (options.isKeyAllowed && !options.isKeyAllowed(origKey, mappedKey)) continue;

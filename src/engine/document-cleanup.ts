@@ -42,29 +42,54 @@ const scanInlineContent = (
   }
 };
 
-const scanTable = (table: TableData | undefined, refs: ReferencedInlineIds): void => {
-  if (!table || typeof table !== "object" || !Array.isArray(table.children)) return;
-  for (const row of table.children) {
-    if (!row || typeof row !== "object" || !Array.isArray(row.children)) continue;
-    for (const cell of row.children) {
-      if (!cell || typeof cell !== "object" || !Array.isArray(cell.children)) continue;
-      scanFrames(cell.children, refs);
+import { MAX_RECURSION_DEPTH, safeReadProp, safeShallowClonePlainRecord } from "./color-resolver";
+
+const scanTable = (
+  table: TableData | undefined,
+  refs: ReferencedInlineIds,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): void => {
+  if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
+  visited.add(table);
+  const rows = safeReadProp(table, "children");
+  if (!Array.isArray(rows)) return;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (!(i in rows)) continue;
+    const row = rows[i];
+    if (!row || typeof row !== "object") continue;
+    const cells = safeReadProp(row, "children");
+    if (!Array.isArray(cells)) continue;
+    for (let j = 0; j < cells.length; j += 1) {
+      if (!(j in cells)) continue;
+      const cell = cells[j];
+      if (!cell || typeof cell !== "object") continue;
+      const frames = safeReadProp(cell, "children");
+      if (Array.isArray(frames)) scanFrames(frames as FrameData[], refs, visited, depth + 1);
     }
   }
 };
 
-const scanFrames = (frames: readonly FrameData[] | undefined, refs: ReferencedInlineIds): void => {
-  if (!Array.isArray(frames)) return;
-  for (const frame of frames) {
-    if (!frame || typeof frame !== "object") continue;
-    const ch = frame.children;
+const scanFrames = (
+  frames: readonly FrameData[] | undefined,
+  refs: ReferencedInlineIds,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): void => {
+  if (!Array.isArray(frames) || depth > MAX_RECURSION_DEPTH) return;
+  for (let i = 0; i < frames.length; i += 1) {
+    if (!(i in frames)) continue;
+    const frame = frames[i];
+    if (!frame || typeof frame !== "object" || visited.has(frame)) continue;
+    visited.add(frame);
+    const ch = safeReadProp(frame, "children");
     if (!ch || typeof ch !== "object") continue;
     if (Array.isArray(ch)) {
-      scanFrames(ch, refs);
-    } else if (ch.type === "text-frame") {
-      scanInlineContent(ch.content, refs);
-    } else if (ch.type === "table") {
-      scanTable(ch, refs);
+      scanFrames(ch as FrameData[], refs, visited, depth + 1);
+    } else if (safeReadProp(ch, "type") === "text-frame") {
+      scanInlineContent(safeReadProp(ch, "content") as string | (string | TextInlineData)[] | undefined, refs);
+    } else if (safeReadProp(ch, "type") === "table") {
+      scanTable(ch as TableData, refs, visited, depth + 1);
     }
   }
 };
@@ -94,6 +119,7 @@ export const collectReferencedInlineIdsFromFrames = (
  */
 export const collectReferencedInlineIds = (doc: LongDocCleanupDocument): ReferencedInlineIds => {
   const refs = createEmptyReferencedInlineIds();
+  if (!doc || typeof doc !== "object") return refs;
 
   if (Array.isArray(doc.pages)) {
     for (const page of doc.pages) {
@@ -192,7 +218,7 @@ export const pruneOrphanedLongDocEntries = <T extends LongDocCleanupDocument>(do
     return doc;
   }
 
-  const next = { ...doc } as LongDocCleanupDocument & Record<string, unknown>;
+  const next = (safeShallowClonePlainRecord(doc, "skip") ?? {}) as LongDocCleanupDocument & Record<string, unknown>;
   if (fnRes.next !== undefined) next.footnotes = fnRes.next;
   else delete next.footnotes;
 

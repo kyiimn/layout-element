@@ -17,6 +17,7 @@ import {
 import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import {
   DEFAULT_COLOR_CMYK,
+  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveOptionalPrintCmyk,
   resolveOptionalPrintColorSpec,
@@ -198,7 +199,9 @@ export class TableCellEngine {
     this._dirty = true;
   }
 
-  get cellDiagonals(): TableCellData['diagonals'] { return this._cellData?.diagonals; }
+  get cellDiagonals(): TableCellData['diagonals'] {
+    return this._cellData?.diagonals ? [...this._cellData.diagonals] : undefined;
+  }
   set cellDiagonals(value: TableCellData['diagonals']) {
     if (this._cellData?.diagonals === value) return;
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
@@ -1144,7 +1147,7 @@ export class TableEngine {
         if (
           cellData?.diagonals &&
           cellData.diagonals.length > 0 &&
-          diagWidth > 0 &&
+          isPositiveFiniteNumber(diagWidth) &&
           rawDiagonalColor !== undefined &&
           !isSkippableShapePaintColorName(rawDiagonalColor)
         ) {

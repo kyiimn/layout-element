@@ -34,6 +34,8 @@ import {
   MAX_DEVICEN_CHANNELS,
   PDF_PROCESS_COLORANT_NAMES,
   SYSTEM_SWATCH_NAMES,
+  SYSTEM_SWATCH_NONE,
+  SYSTEM_SWATCH_PAPER,
 } from "@/types";
 import { mapDense } from "./dense-array";
 import { collectPlacedSpotPlateKeys } from "./document-normalize";
@@ -45,9 +47,13 @@ import {
   isReservedSpotColorantName,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
+  MAX_RECURSION_DEPTH,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
+  safeObjectEntries,
+  safeObjectKeys,
+  safeReadProp,
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
@@ -247,8 +253,11 @@ const visitTableCell = (
   cell: TableCellData,
   mapper: NameMapper,
   onImage?: (image: ImageData) => void,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
 ): void => {
-  if (!cell || typeof cell !== "object") return;
+  if (!cell || typeof cell !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(cell)) return;
+  visited.add(cell);
   if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
     const next = mapper(cell.backgroundColor);
     if (next !== cell.backgroundColor) cell.backgroundColor = next;
@@ -257,9 +266,10 @@ const visitTableCell = (
     const next = mapper(cell.diagonalColor);
     if (next !== cell.diagonalColor) cell.diagonalColor = next;
   }
-  if (Array.isArray(cell.children)) {
-    for (const child of cell.children) {
-      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+  const children = safeReadProp(cell, "children");
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
     }
   }
 };
@@ -273,8 +283,15 @@ const visitTableCell = (
  * @returns 없음
  * @throws 없음
  */
-const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
-  if (!table || typeof table !== "object") return;
+const visitTable = (
+  table: TableData,
+  mapper: NameMapper,
+  onImage?: (image: ImageData) => void,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): void => {
+  if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
+  visited.add(table);
   if (table.borders && typeof table.borders === "object") {
     for (const matrix of [table.borders.h, table.borders.v]) {
       if (!Array.isArray(matrix)) continue;
@@ -290,11 +307,14 @@ const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: Imag
       }
     }
   }
-  if (Array.isArray(table.children)) {
-    for (const row of table.children) {
-      if (!row || typeof row !== "object" || !Array.isArray(row.children)) continue;
-      for (const cell of row.children) {
-        if (cell && typeof cell === "object") visitTableCell(cell, mapper, onImage);
+  const rows = safeReadProp(table, "children");
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const cells = safeReadProp(row, "children");
+      if (!Array.isArray(cells)) continue;
+      for (const cell of cells) {
+        if (cell && typeof cell === "object") visitTableCell(cell as TableCellData, mapper, onImage, visited, depth + 1);
       }
     }
   }
@@ -309,8 +329,15 @@ const visitTable = (table: TableData, mapper: NameMapper, onImage?: (image: Imag
  * @returns 없음
  * @throws 없음
  */
-const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
-  if (!frame || typeof frame !== "object") return;
+const visitFrame = (
+  frame: FrameData,
+  mapper: NameMapper,
+  onImage?: (image: ImageData) => void,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): void => {
+  if (!frame || typeof frame !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(frame)) return;
+  visited.add(frame);
   if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
     const next = mapper(frame.backgroundColor);
     if (next !== frame.backgroundColor) frame.backgroundColor = next;
@@ -323,11 +350,11 @@ const visitFrame = (frame: FrameData, mapper: NameMapper, onImage?: (image: Imag
     const next = mapper(frame.lineStyle.strokeColor);
     if (next !== frame.lineStyle.strokeColor) frame.lineStyle.strokeColor = next;
   }
-  const children = frame.children;
+  const children = safeReadProp(frame, "children") as FrameData["children"];
   if (!children) return;
   if (Array.isArray(children)) {
     for (const child of children) {
-      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+      if (child && typeof child === "object") visitFrame(child, mapper, onImage, visited, depth + 1);
     }
     return;
   }
@@ -1015,9 +1042,9 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
   const targetNormalized =
     rawTarget !== undefined ? tryNormalizeSwatchEntry(rawTarget) : undefined;
   const targetSystemRole =
-    targetName === "[None]"
+    targetName === SYSTEM_SWATCH_NONE
       ? "none"
-      : targetName === "[Paper]"
+      : targetName === SYSTEM_SWATCH_PAPER
         ? "paper"
         : targetNormalized?.kind === "base"
           ? targetNormalized.systemRole
@@ -1067,8 +1094,8 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
             grandParentNorm.systemRole !== "paper") ||
             (grandParentNorm === undefined &&
               SYSTEM_SWATCH_NAMES.has(grandParentName) &&
-              grandParentName !== "[None]" &&
-              grandParentName !== "[Paper]"));
+              grandParentName !== SYSTEM_SWATCH_NONE &&
+              grandParentName !== SYSTEM_SWATCH_PAPER));
         if (grandParentValid) {
           const composedTint = roundTintTo4(
             clampTintPercent(
@@ -1466,6 +1493,7 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
   if (name === "" || isForbiddenSwatchKey(name)) {
     return 0;
   }
+  if (!doc || typeof doc !== "object") return 0;
   let count = 0;
   const placedSpotNames = new Set<string>();
   visitDocumentColorSlots(
@@ -1506,8 +1534,9 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
  * @throws 없음
  */
 export const findUnusedSwatches = (doc: DocumentData): string[] => {
-  const colors = doc.colors;
-  if (!colors) return [];
+  if (!doc || typeof doc !== "object") return [];
+  const colors = safeReadProp(doc, "colors");
+  if (!isPlainObjectRecord(colors)) return [];
   const used = new Set<string>();
   const placedSpotNames = new Set<string>();
   visitDocumentColorSlots(
@@ -1523,11 +1552,11 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
     false,
   );
 
-  return Object.keys(colors).filter((name) => {
+  return safeObjectKeys(colors).filter((name) => {
     if (isForbiddenSwatchKey(name)) return false;
     if (SYSTEM_SWATCH_NAMES.has(name)) return false;
     if (used.has(name)) return false;
-    const raw = colors[name];
+    const raw = safeReadProp(colors, name) as ColorSwatchEntry | undefined;
     if (raw === undefined) return true;
     const normalized = tryNormalizeSwatchEntry(raw);
     if (normalized === undefined) return true;
@@ -1552,7 +1581,7 @@ export const findUnusedSwatches = (doc: DocumentData): string[] => {
  * @throws 없음
  */
 export const listDocumentSwatchKeys = (doc: DocumentData): string[] =>
-  doc.colors ? Object.keys(doc.colors) : [];
+  doc && typeof doc === "object" ? safeObjectKeys(safeReadProp(doc, "colors")) : [];
 
 /**
  * 레거시 CMYK 엔트리 여부를 재노출하는 타입 가드 래퍼.
@@ -1573,9 +1602,9 @@ export const isLegacySwatchEntry = (entry: ColorSwatchEntry): boolean => isLegac
 export const collectSwatchInternalReferences = (set: CMYKColorSet | undefined): Set<string> => {
   const refs = new Set<string>();
   if (!set || !isPlainObjectRecord(set)) return refs;
-  for (const [key, entry] of Object.entries(set)) {
+  for (const [key, entry] of safeObjectEntries(set)) {
     if (isForbiddenSwatchKey(key) || entry === undefined) continue;
-    const normalized = tryNormalizeSwatchEntry(entry);
+    const normalized = tryNormalizeSwatchEntry(entry as ColorSwatchEntry);
     if (normalized === undefined) continue;
     if (normalized.kind === "tint") {
       if (normalized.parentName !== "" && !isForbiddenSwatchKey(normalized.parentName)) {
@@ -1603,11 +1632,11 @@ export const normalizeColorSetEntries = (
   set: CMYKColorSet | undefined,
 ): Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> => {
   const result: Record<string, BaseColorSwatch | import("@/types").TintColorSwatch | MixedInkColorSwatch> = {};
-  if (!set) return result;
-  for (const [key, entry] of Object.entries(set)) {
+  if (!set || !isPlainObjectRecord(set)) return result;
+  for (const [key, entry] of safeObjectEntries(set)) {
     if (isForbiddenSwatchKey(key)) continue;
     if (entry === undefined) continue;
-    const normalized = tryNormalizeSwatchEntry(entry);
+    const normalized = tryNormalizeSwatchEntry(entry as ColorSwatchEntry);
     if (normalized === undefined) continue;
     result[key] = normalized;
   }

@@ -5839,12 +5839,199 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         declaredTextStyle: {},
         effectiveTextStyle: {},
         baseLineHeight: 4,
-        footnoteAreaResults: [],
+        footnoteAreaResults: [
+          {
+            rule: { enabled: true, weightMm: 0.2, widthMm: 30, style: "solid", color: "[None]" },
+            ruleY: 1,
+            blocks: [{ footnoteId: "fn1", noteIndex: 0, lines: [] }],
+          },
+        ],
         data: { footnoteContext: undefined },
         resolveFootnoteEffectiveStyles: () => ({ textStyle: {}, paragraphStyle: {} }),
       };
       const drawList = buildTextFrameDrawList(fakeDrawEngine as never);
       expect(drawList.footnoteRules ?? []).toHaveLength(0);
+    });
+  });
+
+  describe("Patch 71 — Public Contract Matrix (P71-M-A..F)", () => {
+    it("P71-M-A (Family A): Print and Canvas footnote rules agree on non-empty glyphAreas across skip/keep/non-positive weight", async () => {
+      const { buildFootnotePrintParts } = await import("./paragraph-print");
+      const { buildTextFrameDrawList } = await import("./paragraph-canvas");
+      const { isPositiveFiniteNumber } = await import("./color-resolver");
+
+      expect(isPositiveFiniteNumber(0)).toBe(false);
+      expect(isPositiveFiniteNumber(-1)).toBe(false);
+      expect(isPositiveFiniteNumber(Number.NaN)).toBe(false);
+      expect(isPositiveFiniteNumber(Number.POSITIVE_INFINITY)).toBe(false);
+      expect(isPositiveFiniteNumber(0.25)).toBe(true);
+
+      const resolver = new ColorResolver();
+      resolver.init({
+        SpotRed: makeSpot("SpotRed"),
+      });
+
+      const makeRuleArea = (ruleColor: string, weightMm = 0.2) => ({
+        columnIndex: 0,
+        xMm: 0,
+        yMm: 10,
+        widthMm: 50,
+        heightMm: 10,
+        rule: { widthMm: 30, weightMm, colorName: ruleColor, yOffsetMm: 1 },
+        blocks: [],
+      });
+
+      const makeDrawEngine = (ruleColor: string, weightMm = 0.2) => ({
+        columnContents: [],
+        columnWidths: [],
+        gaps: [],
+        inheritStyle: {},
+        declaredTextStyle: {},
+        effectiveTextStyle: {},
+        baseLineHeight: 4,
+        footnoteAreaResults: [
+          {
+            rule: { enabled: true, weightMm, widthMm: 30, style: "solid", color: ruleColor },
+            ruleY: 1,
+            blocks: [{ footnoteId: "fn1", noteIndex: 0, lines: [] }],
+          },
+        ],
+        data: { footnoteContext: undefined },
+        resolveFootnoteEffectiveStyles: () => ({ textStyle: {}, paragraphStyle: {} }),
+      });
+
+      for (const color of ["[None]", " [None] ", "default", " default ", "SpotRed", ""]) {
+        const printParts = buildFootnotePrintParts({
+          glyphAreas: [makeRuleArea(color)] as never,
+          absLeftMm: 0,
+          absTopMm: 0,
+          absTransform: undefined,
+          colorRegistry: resolver as never,
+          fontLoader: { getFontFamily: () => "sans-serif" },
+          fnEffText: {},
+          frameEffectiveText: {},
+          widthRatio: 1,
+          spaceRatio: 0.5,
+        });
+        const drawList = buildTextFrameDrawList(makeDrawEngine(color) as never);
+        const shouldSkip = color.trim() === "[None]" || color.trim() === "default";
+        expect(printParts.rules.length, `print ${JSON.stringify(color)}`).toBe(shouldSkip ? 0 : 1);
+        expect((drawList.footnoteRules ?? []).length, `canvas ${JSON.stringify(color)}`).toBe(
+          shouldSkip ? 0 : 1,
+        );
+      }
+
+      // Non-positive / NaN / Infinity rule weights are skipped in both Print & Canvas
+      for (const badWeight of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const printParts = buildFootnotePrintParts({
+          glyphAreas: [makeRuleArea("SpotRed", badWeight)] as never,
+          absLeftMm: 0,
+          absTopMm: 0,
+          absTransform: undefined,
+          colorRegistry: resolver as never,
+          fontLoader: { getFontFamily: () => "sans-serif" },
+          fnEffText: {},
+          frameEffectiveText: {},
+          widthRatio: 1,
+          spaceRatio: 0.5,
+        });
+        const drawList = buildTextFrameDrawList(makeDrawEngine("SpotRed", badWeight) as never);
+        expect(printParts.rules, `print bad weight ${badWeight}`).toHaveLength(0);
+        expect(drawList.footnoteRules ?? [], `canvas bad weight ${badWeight}`).toHaveLength(0);
+      }
+    });
+
+    it("P71-M-B (Family B): safeObjectKeys/safeObjectEntries/safeReadProp and non-string guards never throw", async () => {
+      const { safeObjectKeys, safeObjectEntries, safeReadProp, normalizeSpotPlateKey } = await import(
+        "./color-resolver"
+      );
+      const { isSameInkPlate } = await import("./ink-alias");
+
+      expect(safeObjectKeys(null)).toEqual([]);
+      expect(safeObjectEntries(undefined)).toEqual([]);
+      const throwingObj: Record<string, unknown> = {};
+      Object.defineProperty(throwingObj, "boom", {
+        enumerable: true,
+        get() {
+          throw new Error("getter-boom");
+        },
+      });
+      expect(safeReadProp(throwingObj, "boom")).toBeUndefined();
+      expect(() => safeObjectEntries(throwingObj)).not.toThrow();
+      expect(normalizeSpotPlateKey(123 as never)).toBe("");
+      expect(isSameInkPlate(null as never, "SpotA")).toBe(false);
+    });
+
+    it("P71-M-C (Family C): iterative assertNoColorSwatchCycle handles deep non-cyclic swatch chains without RangeError", async () => {
+      const { synchronizeBookDocument } = await import("./book-sync");
+      const deepColors: Record<string, unknown> = {
+        BaseSpot: makeSpot("BaseSpot"),
+      };
+      let prev = "BaseSpot";
+      for (let i = 0; i < 400; i += 1) {
+        const next = `Tint_${i}`;
+        deepColors[next] = { kind: "tint", parentName: prev, tint: 90 };
+        prev = next;
+      }
+      const source = makeMinimalDoc({ id: "src-deep", colors: deepColors as never });
+      const target = makeMinimalDoc({ id: "tgt-deep", colors: {} });
+      expect(() => synchronizeBookDocument(source, target, { colors: true })).not.toThrow();
+    });
+
+    it("P71-M-D (Family D): line-geometry guards invalid stepDeg, negative arrowScale, and wraps rotation 180 to -180", async () => {
+      const {
+        computeArrowheadGeometry,
+        computeTrimmedLineSegmentMm,
+        constrainLineEndpointByAngle,
+        endpointsToLineFrameRect,
+      } = await import("./line-geometry");
+
+      expect(computeTrimmedLineSegmentMm(Number.NaN, 1, 1)).toBeNull();
+      expect(computeTrimmedLineSegmentMm(0, 0, 0)).toBeNull();
+      const snapped = constrainLineEndpointByAngle({ x: 0, y: 0 }, { x: 10, y: 0 }, 0);
+      expect(Number.isFinite(snapped.point.x)).toBe(true);
+      expect(Number.isFinite(snapped.point.y)).toBe(true);
+      const arrow = computeArrowheadGeometry("triangle", 0.5, -2, 10, 0, 1);
+      expect(arrow).not.toBeNull();
+      expect(arrow!.trimMm).toBeGreaterThan(0);
+      const rect = endpointsToLineFrameRect({ x: 10, y: 0 }, { x: 0, y: 0 }, 0.5);
+      expect(rect.rotation).toBe(-180);
+    });
+
+    it("P71-M-E (Family E): PageEngine/DocumentEngine/FrameEngine return defensive copies", async () => {
+      const { FrameEngine } = await import("./frame-engine");
+      const frameEng = FrameEngine.create(
+        {
+          id: "f-line-copy",
+          x: 0,
+          y: 0,
+          width: 50,
+          height: 1,
+          shape: "line",
+          lineStyle: { strokeWidth: 0.5, strokeColor: "Black" },
+        } as never,
+        {} as never,
+      );
+      const copy = frameEng.lineStyle;
+      if (copy) {
+        copy.strokeWidth = 99;
+      }
+      expect(frameEng.lineStyle?.strokeWidth).toBe(0.5);
+    });
+
+    it("P71-M-F (Family F): document-cleanup and color-references survive cyclic frame structures without stack overflow", async () => {
+      const { collectReferencedInlineIds } = await import("./document-cleanup");
+      const { countSwatchReferences } = await import("./color-references");
+      const emptyRefs = collectReferencedInlineIds(null as never);
+      expect(emptyRefs.footnoteIds.size).toBe(0);
+      expect(emptyRefs.endnoteIds.size).toBe(0);
+      const cyclicFrame: Record<string, unknown> = { type: "frame", id: "cyc" };
+      cyclicFrame.children = [cyclicFrame];
+      const cyclicDoc = makeMinimalDoc({
+        id: "cyc-doc",
+        pages: [{ width: 210, height: 297, columns: 1, gap: 0, children: [cyclicFrame] } as never],
+      });
+      expect(() => countSwatchReferences(cyclicDoc, "SpotA")).not.toThrow();
     });
   });
 });

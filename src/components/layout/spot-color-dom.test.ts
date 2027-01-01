@@ -2904,4 +2904,25 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
       spy.mockRestore();
     }
   });
+
+  it("P71-M-G (Family E): ImageElement.placedSpotInks getter returns a defensive clone", () => {
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.placedSpotInks = [
+      {
+        spotName: "SpotP69",
+        alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        sourceFormat: "pdf",
+      },
+    ];
+    const read1 = img.placedSpotInks!;
+    read1[0]!.spotName = "MUTATED";
+    read1.push({
+      spotName: "EXTRA",
+      alternate: { model: "cmyk", cmyk: { c: 0, m: 0, y: 0, k: 255 } },
+      sourceFormat: "pdf",
+    });
+    const read2 = img.placedSpotInks!;
+    expect(read2).toHaveLength(1);
+    expect(read2[0]!.spotName).toBe("SpotP69");
+  });
 });

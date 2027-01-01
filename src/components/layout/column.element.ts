@@ -11,7 +11,9 @@ import {
 } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE, type InheritStyle } from "@/types";
+import { SYSTEM_SWATCH_BLACK, type InheritStyle } from "@/types";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import { firstNonEmptyColorName } from "@/engine/paragraph-text-utils";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -490,7 +492,7 @@ export class LayoutColumnElement extends HTMLElement {
       // 빈 문자열이 유입된 방어 경로에서도 transparent가 되지 않도록 currentColor를 명시 지정한다.
       const needBg = rect.color !== '' ? rect.color : 'currentColor';
       if (decoEl.style.backgroundColor !== needBg) decoEl.style.backgroundColor = needBg;
-      decoEl.style.display = (rect.colorName?.trim() === SYSTEM_SWATCH_NONE || rect.color === 'transparent') ? 'none' : '';
+      decoEl.style.display = (isSkippableShapePaintColorName(rect.colorName) || rect.color === 'transparent') ? 'none' : '';
     }
 
     for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -770,13 +772,13 @@ export class LayoutColumnElement extends HTMLElement {
     const fs = inlineStyle?.fontSize ?? this.model?.fontSize ?? 0;
     const fillCss = resolveOptionalCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== '' ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
-    const outlineCss = outlineEm > 0 && fs > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
+    const outlineCss = isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs) && !isSkippableShapePaintColorName(outlineKey)
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
     const outlineOverprintActive =
-      outlineEm > 0 &&
-      fs > 0 &&
+      isPositiveFiniteNumber(outlineEm) &&
+      isPositiveFiniteNumber(fs) &&
       outlineCss !== undefined &&
       isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
 
@@ -811,24 +813,24 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.style.display = 'inline-block';
       charEl.style.height = `${inlineStyle.fontSize}mm`;
     }
-    const hasExplicitOutlineColor = Boolean(
-      inlineStyle.outlineColor?.trim() ||
-        declared?.outlineColor?.trim() ||
-        inherit.outlineColor?.trim(),
-    );
+    const hasExplicitOutlineColor = firstNonEmptyColorName(
+      inlineStyle.outlineColor,
+      declared?.outlineColor,
+      inherit.outlineColor,
+    ) !== undefined;
     const hasOutlineOverride =
       inlineStyle.outline !== undefined ||
       inlineStyle.outlineColor !== undefined ||
       inlineStyle.outlineColorTint !== undefined ||
       inlineStyle.outlineColorOverprint !== undefined ||
       (!hasExplicitOutlineColor &&
-        outlineEm > 0 &&
+        isPositiveFiniteNumber(outlineEm) &&
         (inlineStyle.color !== undefined ||
           inlineStyle.colorTint !== undefined ||
           inlineStyle.colorOverprint !== undefined));
     if (hasOutlineOverride) {
       charEl.style.webkitTextStroke =
-        outlineEm > 0 && fs > 0 && outlineCss !== undefined && outlineCss !== 'transparent'
+        isPositiveFiniteNumber(outlineEm) && isPositiveFiniteNumber(fs) && outlineCss !== undefined && outlineCss !== 'transparent'
           ? `${outlineEm * fs}mm ${outlineCss}`
           : '';
     }

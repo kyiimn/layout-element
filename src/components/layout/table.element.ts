@@ -7,7 +7,7 @@ import {
   InheritStyle,
   SYSTEM_SWATCH_BLACK,
 } from "@/types";
-import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import {
   GridResolution,
   TableEngine,
@@ -619,8 +619,9 @@ export class LayoutTableElement extends HTMLElement {
       const rawSegColor = typeof seg.color === "string" ? seg.color : "";
       const trimmedSegColor = rawSegColor.trim();
       if (trimmedSegColor !== "" && isSkippableShapePaintColorName(rawSegColor)) continue;
+      if (!isPositiveFiniteNumber(seg.width) || !isPositiveFiniteNumber(ppm)) continue;
       const widthPx = Math.ceil(seg.width * ppm);
-      if (widthPx <= 0) continue;
+      if (!isPositiveFiniteNumber(widthPx)) continue;
       // 빈 문자열만 암묵 [Black] 기본값, 커스텀 스와치는 미트림 원본을 유지(WU-P58-04 exact-match)
       const effectiveSegColor = trimmedSegColor !== "" ? rawSegColor : SYSTEM_SWATCH_BLACK;
       const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);

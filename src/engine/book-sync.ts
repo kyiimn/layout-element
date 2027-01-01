@@ -327,37 +327,74 @@ const planNamedStyles = (
  * // Error: Book sync color cycle detected involving swatch "TintA"
  * ```
  */
+const toDenseNonNullArray = <T>(raw: unknown): T[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!(i in raw)) continue;
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      continue;
+    }
+    if (item !== null && item !== undefined) {
+      out.push(item as T);
+    }
+  }
+  return out;
+};
+
 const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
   const state = new Map<string, 1 | 2>();
-  const visit = (name: string): void => {
-    const mark = state.get(name);
-    if (mark === 2) return;
-    if (mark === 1) {
-      throw new Error(`Book sync color cycle detected involving swatch "${name}"`);
-    }
+  const getParents = (name: string): string[] => {
     const entry = colors[name];
-    if (entry === undefined) return;
+    if (entry === undefined) return [];
     const normalized = tryNormalizeSwatchEntry(entry);
-    if (normalized === undefined) {
-      state.set(name, 2);
-      return;
+    if (normalized === undefined) return [];
+    if (normalized.kind === "tint") {
+      return typeof normalized.parentName === "string" ? [normalized.parentName] : [];
     }
-    const parents: string[] =
-      normalized.kind === "tint"
-        ? (typeof normalized.parentName === "string" ? [normalized.parentName] : [])
-        : normalized.kind === "mixed-ink" && Array.isArray(normalized.components)
-          ? normalized.components
-              .filter((comp) => isPlainObjectRecord(comp) && comp.type === "spot" && typeof comp.name === "string")
-              .map((comp) => comp.name)
-          : [];
-    state.set(name, 1);
-    for (const parent of parents) {
-      if (parent === "" || !Object.prototype.hasOwnProperty.call(colors, parent)) continue;
-      visit(parent);
+    if (normalized.kind === "mixed-ink" && Array.isArray(normalized.components)) {
+      const out: string[] = [];
+      for (let i = 0; i < normalized.components.length; i += 1) {
+        if (!(i in normalized.components)) continue;
+        const comp = normalized.components[i];
+        if (isPlainObjectRecord(comp) && comp.type === "spot" && typeof comp.name === "string") {
+          out.push(comp.name);
+        }
+      }
+      return out;
     }
-    state.set(name, 2);
+    return [];
   };
-  for (const name of Object.keys(colors)) visit(name);
+
+  // 반복적 명시적 스택 DFS: 15,000+ 비순환 체인에서도 RangeError 스택 오버플로 없음
+  for (const startName of Object.keys(colors)) {
+    if (state.get(startName) === 2) continue;
+    const stack: Array<{ name: string; parents: string[]; idx: number }> = [];
+    const pushNode = (name: string): void => {
+      const mark = state.get(name);
+      if (mark === 2) return;
+      if (mark === 1) {
+        throw new Error(`Book sync color cycle detected involving swatch "${name}"`);
+      }
+      state.set(name, 1);
+      stack.push({ name, parents: getParents(name), idx: 0 });
+    };
+    pushNode(startName);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      if (top.idx >= top.parents.length) {
+        state.set(top.name, 2);
+        stack.pop();
+        continue;
+      }
+      const parent = top.parents[top.idx++]!;
+      if (parent === "" || !Object.prototype.hasOwnProperty.call(colors, parent)) continue;
+      pushNode(parent);
+    }
+  }
 };
 
 /**
@@ -1401,10 +1438,11 @@ export const synchronizeBook = (
     return { book, documents: new Map(), changedDocumentIds: [], reports: [] };
   }
 
+  const safeDocs = toDenseNonNullArray<BookData["documents"][number]>(book?.documents);
   const candidateIds =
     targetDocIds !== undefined
-      ? [...targetDocIds]
-      : mapDense(book.documents, (d) => d.id).filter((id) => id !== sourceId);
+      ? (Array.isArray(targetDocIds) ? [...targetDocIds] : [])
+      : safeDocs.map((d) => d.id).filter((id) => id !== sourceId);
 
   const documents = new Map<string, DocumentData>();
   const changedDocumentIds: string[] = [];

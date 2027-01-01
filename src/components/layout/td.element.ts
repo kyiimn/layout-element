@@ -1,4 +1,5 @@
 import { GridCalculatorEngine, TableCellEngine, DEFAULT_BORDER_FACE } from "@/engine";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import { ColorRegistry } from "@/resource";
 import {
   TableCellData,
@@ -6,7 +7,6 @@ import {
   FrameBorderStyle,
   BorderFace,
   InheritStyle,
-  SYSTEM_SWATCH_NONE,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
 import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
@@ -687,7 +687,7 @@ export class LayoutTableCellElement extends HTMLElement {
   private _syncHostOverprintAttribute(): void {
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const diagCss = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent';
-    const hasDiagWidth = (this._diagonalWidth ?? 0) > 0;
+    const hasDiagWidth = isPositiveFiniteNumber(this._diagonalWidth);
     const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint);
     const diagActive =
       Boolean(this._diagonals?.length) &&
@@ -706,8 +706,8 @@ export class LayoutTableCellElement extends HTMLElement {
 
     if (!this._diagonals || this._diagonals.length === 0) return;
 
-    if (!this._diagonalColor || this._diagonalColor.trim() === SYSTEM_SWATCH_NONE) return;
-    if ((this._diagonalWidth ?? 0) <= 0) return;
+    if (!this._diagonalColor || isSkippableShapePaintColorName(this._diagonalColor)) return;
+    if (!isPositiveFiniteNumber(this._diagonalWidth)) return;
 
     const ppm = this._getPpm();
     const width = this._cellEngine?.width ?? this._width;

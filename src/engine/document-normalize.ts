@@ -53,6 +53,7 @@ import {
   isPrototypePollutionKey,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
+  MAX_RECURSION_DEPTH,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
@@ -849,9 +850,22 @@ export const collectPlacedSpotPlateKeys = (
   }
 };
 
-const areSafeAltValuesEqual = (a: unknown, b: unknown): boolean => {
+const areSafeAltValuesEqual = (
+  a: unknown,
+  b: unknown,
+  seen: WeakMap<object, WeakSet<object>> = new WeakMap(),
+  depth = 0,
+): boolean => {
   if (Object.is(a, b)) return true;
+  if (depth > MAX_RECURSION_DEPTH) return false;
   if (!isPlainObjectRecord(a) || !isPlainObjectRecord(b)) return false;
+  let seenForA = seen.get(a);
+  if (seenForA?.has(b)) return true;
+  if (!seenForA) {
+    seenForA = new WeakSet<object>();
+    seen.set(a, seenForA);
+  }
+  seenForA.add(b);
   let aKeys: string[];
   let bKeys: string[];
   try {
@@ -862,14 +876,16 @@ const areSafeAltValuesEqual = (a: unknown, b: unknown): boolean => {
   }
   if (aKeys.length !== bKeys.length) return false;
   for (const k of bKeys) {
+    if (!Object.prototype.hasOwnProperty.call(a, k)) return false;
     let av: unknown;
+    let bv: unknown;
     try {
       av = a[k];
+      bv = b[k];
     } catch {
       return false;
     }
-    if (!Object.prototype.hasOwnProperty.call(a, k)) return false;
-    if (!areSafeAltValuesEqual(av, b[k])) return false;
+    if (!areSafeAltValuesEqual(av, bv, seen, depth + 1)) return false;
   }
   return true;
 };
@@ -892,8 +908,16 @@ export const arePlacedSpotInksEqual = (
     if (!isPlainObjectRecord(a)) return false;
     try {
       if (a.spotName !== b.spotName) return false;
-      if (a.sourceFormat !== b.sourceFormat) return false;
-      if (a.solidity !== b.solidity) return false;
+      if (b.sourceFormat !== undefined) {
+        if (a.sourceFormat !== b.sourceFormat) return false;
+      } else if (a.sourceFormat !== undefined || Object.prototype.hasOwnProperty.call(a, "sourceFormat")) {
+        return false;
+      }
+      if (b.solidity !== undefined) {
+        if (!Object.is(a.solidity, b.solidity)) return false;
+      } else if (a.solidity !== undefined || Object.prototype.hasOwnProperty.call(a, "solidity")) {
+        return false;
+      }
       const aAlt = a.alternate;
       if (b.alternate !== undefined) {
         if (!areSafeAltValuesEqual(aAlt, b.alternate)) return false;

@@ -13,6 +13,7 @@
 
 import type { BorderFace, TableBorders } from "@/types";
 import type { FrameBorderStyle } from "@/types";
+import { isPositiveFiniteNumber } from "./color-resolver";
 
 /** 기본 면 값 (그리지 않음). */
 export const DEFAULT_BORDER_FACE: BorderFace = {
@@ -378,7 +379,7 @@ export class TableBorderStore {
       const y = rowHeights.slice(0, line).reduce((a, b) => a + b, 0);
       for (let col = 0; col < colCount; col++) {
         const face = this.getHFace(line, col);
-        if (face.width <= 0) continue;
+        if (!isPositiveFiniteNumber(face.width)) continue;
         const x = colWidths.slice(0, col).reduce((a, b) => a + b, 0);
         const length = colWidths[col] ?? 0;
         segments.push({
@@ -402,7 +403,7 @@ export class TableBorderStore {
       const length = rowHeights[row] ?? 0;
       for (let line = 0; line <= colCount; line++) {
         const face = this.getVFace(row, line);
-        if (face.width <= 0) continue;
+        if (!isPositiveFiniteNumber(face.width)) continue;
         const x = colWidths.slice(0, line).reduce((a, b) => a + b, 0);
         segments.push({
           key: `v-${row}-${line}`,

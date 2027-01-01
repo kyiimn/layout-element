@@ -823,7 +823,7 @@ export class LayoutCanvasElement extends HTMLElement {
     bleedMm: number,
   ): void {
     const trimmed = cmd.colorName.trim();
-    if (trimmed === SYSTEM_SWATCH_NONE) return;
+    if (trimmed !== '' && isSkippableShapePaintColorName(cmd.colorName)) return;
     const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed !== '' ? cmd.colorName : '', cmd.colorTint);
     if (!cssColor || cssColor === 'transparent') return;
     ctx.save();

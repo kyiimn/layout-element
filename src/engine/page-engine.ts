@@ -965,17 +965,28 @@ export class PageEngine {
    * 하위 엔진 생성 시 전달용.
    */
   get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine; inkManager?: import("@/types").InkManagerConfig } {
+    const inkManager = this.inkManager;
     return {
       ppm: this._ppm,
       fontLoader: this._fontLoader,
       colorRegistry: this._colorRegistry,
-      ...(this.docDefaults.inkManager !== undefined ? { inkManager: this.docDefaults.inkManager } : {}),
+      ...(inkManager !== undefined ? { inkManager } : {}),
     };
   }
 
-  /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). */
+  /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). 방어적 얕은 복사본을 반환한다. */
   get inkManager(): import("@/types").InkManagerConfig | undefined {
-    return this.docDefaults.inkManager;
+    const raw = this.docDefaults.inkManager;
+    if (!raw || typeof raw !== "object") return undefined;
+    const inks = raw.inks
+      ? Object.fromEntries(
+          Object.entries(raw.inks).map(([k, v]) => [k, v && typeof v === "object" ? { ...v } : v]),
+        )
+      : undefined;
+    return {
+      ...raw,
+      ...(inks !== undefined ? { inks } : {}),
+    };
   }
 
   /**

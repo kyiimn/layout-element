@@ -543,11 +543,28 @@ export class DocumentEngine {
   }
 
   get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine; inkManager?: import("@/types").InkManagerConfig } {
+    const raw = this._data.inkManager;
+    const inkManager =
+      raw && typeof raw === "object"
+        ? {
+            ...raw,
+            ...(raw.inks
+              ? {
+                  inks: Object.fromEntries(
+                    Object.entries(raw.inks).map(([k, v]) => [
+                      k,
+                      v && typeof v === "object" ? { ...v } : v,
+                    ]),
+                  ),
+                }
+              : {}),
+          }
+        : undefined;
     return {
       ppm: this._ppm,
       fontLoader: this._fontLoader,
       colorRegistry: this._colorRegistry,
-      ...(this._data.inkManager !== undefined ? { inkManager: this._data.inkManager } : {}),
+      ...(inkManager !== undefined ? { inkManager } : {}),
     };
   }
 

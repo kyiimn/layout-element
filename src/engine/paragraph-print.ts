@@ -15,6 +15,7 @@
 
 import {
   DEFAULT_COLOR_CMYK,
+  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveTextPrintCmyk,
   resolveTextPrintColorSpec,
@@ -41,7 +42,7 @@ import type {
   TextInlineData,
 } from "@/types";
 import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
-import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName, firstTint } from "./paragraph-text-utils";
+import { computeStripRange, firstDefinedBoolean, firstFinite, firstNonEmptyColorName, firstTint, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
 import { resolveTextRunPaint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
@@ -514,12 +515,9 @@ export function buildFootnotePrintParts(args: {
   const defaultFnStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? fallbackInheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
 
   for (const gArea of glyphAreas) {
-    if (gArea.rule !== null && gArea.rule.weightMm > 0) {
-      const explicitRuleColor = firstNonEmptyColorName(gArea.rule.colorName);
-      const ruleColorName = explicitRuleColor ?? defaultFnColor;
-      const skipRule =
-        (explicitRuleColor !== undefined && isSkippableShapePaintColorName(explicitRuleColor)) ||
-        (ruleColorName !== '' && isSkippableShapePaintColorName(ruleColorName));
+    if (gArea.rule !== null && isPositiveFiniteNumber(gArea.rule.weightMm)) {
+      const { explicitRuleColor, resolvedRuleColor: ruleColorName, skipRule } =
+        resolveFootnoteRuleColorDecision(gArea.rule.colorName, defaultFnColor);
       if (!skipRule) {
         const ruleX = absLeftMm + gArea.rule.xMm;
         const ruleW = gArea.rule.widthMm;

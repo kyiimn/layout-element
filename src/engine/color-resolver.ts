@@ -193,7 +193,7 @@ export const resolveEffectiveSpotName = (spotName: unknown, fallbackName: string
   spotName !== undefined ? (typeof spotName === "string" ? spotName : undefined) : fallbackName;
 
 export const normalizeSpotPlateKey = (name: string): string =>
-  name.normalize("NFC").trim().toLowerCase();
+  (typeof name === "string" ? name : "").normalize("NFC").trim().toLowerCase();
 
 export const normalizeSpotColorantName = (raw: string | undefined): string | null => {
   if (typeof raw !== "string") return null;
@@ -257,6 +257,63 @@ export function safeReadAliasTo(entry: unknown): unknown {
  * - 특정 키 getter가 예외를 던지면 `onThrow === "abort"`일 때 `undefined`를 반환하고,
  *   `onThrow === "skip"`일 때는 해당 키만 건너뛴 사본을 반환한다.
  */
+export const MAX_RECURSION_DEPTH = 128;
+
+/**
+ * 유한한 양수(> 0)인지 판별하는 SSOT 가드.
+ * NaN, ±Infinity, 0, 음수, 비숫자를 모두 false로 차단한다.
+ * @throws 없음
+ */
+export const isPositiveFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * 객체의 own enumerable 키 목록을 throwing Proxy/getter로부터 안전하게 추출한다.
+ * @throws 없음
+ */
+export const safeObjectKeys = (record: unknown): string[] => {
+  if (!isPlainObjectRecord(record)) return [];
+  try {
+    return Object.keys(record);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * 객체의 own enumerable [key, value] 쌍을 개별 throwing getter를 건너뛰며 안전하게 추출한다.
+ * @throws 없음
+ */
+export const safeObjectEntries = (record: unknown): Array<[string, unknown]> => {
+  const keys = safeObjectKeys(record);
+  if (keys.length === 0) return [];
+  const src = record as Record<string, unknown>;
+  const out: Array<[string, unknown]> = [];
+  for (const key of keys) {
+    try {
+      out.push([key, src[key]]);
+    } catch {
+      // throwing getter 속성은 건너뜀
+    }
+  }
+  return out;
+};
+
+/**
+ * 단일 속성을 throwing getter로부터 안전하게 읽는다.
+ * @throws 없음
+ */
+export const safeReadProp = (record: unknown, key: string): unknown => {
+  if (record === null || record === undefined || typeof record !== "object") {
+    return undefined;
+  }
+  try {
+    return (record as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+};
+
 export function safeShallowClonePlainRecord(
   raw: unknown,
   onThrow: "abort" | "skip" = "abort",
@@ -517,9 +574,8 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
 export const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch | undefined => {
   try {
     return normalizeSwatchEntry(entry);
-  } catch (err) {
-    if (err instanceof RangeError) return undefined;
-    throw err;
+  } catch {
+    return undefined;
   }
 };
 
@@ -552,7 +608,7 @@ export const isValidMixedInkSpotComponent = (
   colors: CMYKColorSet | undefined,
   componentName: string,
 ): boolean => {
-  if (!colors) return false;
+  if (!colors || !isPlainObjectRecord(colors)) return false;
   if (
     typeof componentName !== "string" ||
     componentName.trim().length === 0 ||
@@ -563,9 +619,9 @@ export const isValidMixedInkSpotComponent = (
     return false;
   }
   if (!Object.prototype.hasOwnProperty.call(colors, componentName)) return false;
-  const raw = colors[componentName];
+  const raw = safeReadProp(colors, componentName);
   if (raw === undefined || raw === null || typeof raw !== "object") return false;
-  const entry = tryNormalizeSwatchEntry(raw);
+  const entry = tryNormalizeSwatchEntry(raw as ColorSwatchEntry);
   return isNormalizedCustomSpotBase(entry, componentName);
 };
 
@@ -1048,15 +1104,16 @@ const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
 const cloneSwatchSnapshot = (
   value: unknown,
   seen: WeakMap<object, unknown> = new WeakMap(),
+  depth = 0,
 ): unknown => {
-  if (value === null || typeof value !== "object") return value;
+  if (value === null || typeof value !== "object" || depth > MAX_RECURSION_DEPTH) return value;
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
     const arr = new Array<unknown>(value.length);
     seen.set(value, arr);
     for (let i = 0; i < value.length; i += 1) {
       if (i in value) {
-        arr[i] = cloneSwatchSnapshot(value[i], seen);
+        arr[i] = cloneSwatchSnapshot(value[i], seen, depth + 1);
       }
     }
     return arr;
@@ -1071,7 +1128,7 @@ const cloneSwatchSnapshot = (
       if ("value" in desc) {
         Object.defineProperty(out, pk, {
           ...desc,
-          value: cloneSwatchSnapshot(desc.value, seen),
+          value: cloneSwatchSnapshot(desc.value, seen, depth + 1),
         });
       } else {
         Object.defineProperty(out, pk, desc);
@@ -1112,7 +1169,7 @@ export class ColorResolver {
   init(colorSet: CMYKColorSet): void {
     if (isPlainObjectRecord(colorSet)) {
       const snapshot: CMYKColorSet = Object.create(null);
-      for (const [k, v] of Object.entries(colorSet)) {
+      for (const [k, v] of safeObjectEntries(colorSet)) {
         if (isForbiddenSwatchKey(k)) continue;
         snapshot[k] = cloneSwatchSnapshot(v) as ColorSwatchEntry;
       }
@@ -1383,7 +1440,7 @@ export class ColorResolver {
     if (name === SYSTEM_SWATCH_NONE || name === SYSTEM_SWATCH_PAPER) {
       return { c: 0, m: 0, y: 0, k: 0 };
     }
-    if (visited.has(name)) {
+    if (visited.has(name) || visited.size >= MAX_RECURSION_DEPTH) {
       return scaleCmykRounded(this._defaultColor, normalizeTint(scaleTint));
     }
     visited.add(name);
@@ -1478,7 +1535,7 @@ export class ColorResolver {
     localTint: number,
     visited: Set<string>,
   ): { r: number; g: number; b: number } {
-    if (visited.has(name)) {
+    if (visited.has(name) || visited.size >= MAX_RECURSION_DEPTH) {
       return applyTintToRgb(cmykToRgb(this._defaultColor), localTint);
     }
     visited.add(name);
@@ -1544,7 +1601,7 @@ export class ColorResolver {
       key: string;
     }>();
     if (rawInks) {
-      for (const [key, rawVal] of Object.entries(rawInks)) {
+      for (const [key, rawVal] of safeObjectEntries(rawInks)) {
         if (!isValidInkManagerKey(key) || !isPlainObjectRecord(rawVal)) {
           continue;
         }

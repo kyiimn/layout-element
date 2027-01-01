@@ -15,10 +15,10 @@
 
 import { DEFAULT_FONT_SIZE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
-import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
+import { computeStripRange, firstNonEmpty, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "./text-color-inheritance";
-import { isSkippableShapePaintColorName } from "./color-resolver";
+import { isPositiveFiniteNumber } from "./color-resolver";
 import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
@@ -663,19 +663,18 @@ export function buildTextFrameDrawList(
       )
     : undefined;
   for (const gArea of glyphAreas) {
-    if (gArea.rule !== null && gArea.rule.weightMm > 0) {
-      const rulePaint = resolveInheritedSlotPaint(
+    if (gArea.rule !== null && isPositiveFiniteNumber(gArea.rule.weightMm)) {
+      const { explicitRuleColor, skipRule } = resolveFootnoteRuleColorDecision(
         gArea.rule.colorName,
-        gArea.rule.tint,
-        gArea.rule.overprint,
-        fnDefaultPaint,
+        fnDefaultPaint?.name ?? '',
       );
-      const explicitRuleColor = gArea.rule.colorName;
-      const ruleColorName = rulePaint.name.trim();
-      const skipRule =
-        (explicitRuleColor !== undefined && isSkippableShapePaintColorName(explicitRuleColor)) ||
-        (ruleColorName !== '' && isSkippableShapePaintColorName(ruleColorName));
       if (!skipRule) {
+        const rulePaint = resolveInheritedSlotPaint(
+          explicitRuleColor,
+          gArea.rule.tint,
+          gArea.rule.overprint,
+          fnDefaultPaint,
+        );
         footnoteRules.push({
           kind: 'footnoteRule',
           xMm: gArea.rule.xMm,

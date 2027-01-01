@@ -23,7 +23,7 @@ import {
   MIN_LINE_STROKE_WIDTH_MM,
 } from "../constants";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
-import { normalizeReservedLookupName } from "./color-resolver";
+import { isPositiveFiniteNumber, normalizeReservedLookupName } from "./color-resolver";
 import type {
   FrameLineStyle,
   LineArrowhead,
@@ -212,7 +212,8 @@ export const endpointsToLineFrameRect = (
   const height = Math.max(LINE_MIN_FRAME_HEIGHT_MM, round3(safeStroke));
   const angleDeg =
     rawLen < 1e-6 ? 0 : normalizeLineAngleDeg((Math.atan2(dy, dx) * 180) / Math.PI);
-  const rotation = Math.abs(angleDeg) < 0.005 ? 0 : round2(angleDeg);
+  const rawRot = Math.abs(angleDeg) < 0.005 ? 0 : round2(angleDeg);
+  const rotation = rawRot >= 180 ? -180 : rawRot;
   const cx = (start.x + end.x) / 2;
   const cy = (start.y + end.y) / 2;
   return {
@@ -264,7 +265,8 @@ export const constrainLineEndpointByAngle = (
     };
   }
   const rawDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-  const snappedDeg = normalizeLineAngleDeg(Math.round(rawDeg / stepDeg) * stepDeg);
+  const safeStep = isPositiveFiniteNumber(stepDeg) ? stepDeg : LINE_SHIFT_ANGLE_STEP_DEG;
+  const snappedDeg = normalizeLineAngleDeg(Math.round(rawDeg / safeStep) * safeStep);
   const normMod = ((snappedDeg % 180) + 180) % 180;
 
   if (normMod === 0) {
@@ -360,8 +362,8 @@ export const computeArrowheadGeometry = (
       ? strokeWidthMm
       : DEFAULT_LINE_STROKE_WIDTH_MM;
   const safeScale =
-    typeof arrowScale === "number" && Number.isFinite(arrowScale)
-      ? arrowScale
+    typeof arrowScale === "number" && Number.isFinite(arrowScale) && arrowScale > 0
+      ? clamp(arrowScale, MIN_LINE_ARROW_SCALE, MAX_LINE_ARROW_SCALE)
       : DEFAULT_LINE_ARROW_SCALE;
   const t = Math.max(safeWidth, MIN_LINE_STROKE_WIDTH_MM);
   const s = dir;
@@ -457,6 +459,13 @@ export const computeTrimmedLineSegmentMm = (
   startTrimMm: number,
   endTrimMm: number,
 ): { x1: number; x2: number } | null => {
+  if (
+    !isPositiveFiniteNumber(widthMm) ||
+    !Number.isFinite(startTrimMm) ||
+    !Number.isFinite(endTrimMm)
+  ) {
+    return null;
+  }
   const x1 = startTrimMm;
   const x2 = widthMm - endTrimMm;
   if (x2 <= x1 + 1e-4) return null;

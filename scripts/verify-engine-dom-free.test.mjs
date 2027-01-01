@@ -153,6 +153,19 @@ const mustFail = [
   'export class C { g = globalThis; }',
   "import { x } from '../components/layout/frame.element'; export const y = x;",
   "export { resolveCssColorName } from '../utils/css-color';",
+  // P71-M-I (WU-P71-11): +10 blocked cases (specifier ?/#, require, dynamic exec alias, push taint, Reflect.apply(Reflect.get), let builtin alias)
+  "import { x } from '../utils/css-color?raw'; export const y = x;",
+  "import { x } from '../utils/css-color#frag'; export const y = x;",
+  "export const m = require('../utils/css-color');",
+  "export const m = globalThis.require('../components/layout/frame.element');",
+  "export const r = createRequire(import.meta.url);",
+  "export const bm = process.getBuiltinModule('node:fs');",
+  "const e = eval; export const x = e('1');",
+  "const f = Function; export const x = new f('return 1');",
+  "const arr: unknown[] = []; arr.push(globalThis); for (const g of arr) { void (g as any)['document']; }",
+  "export const v = Reflect.apply(Reflect.get, null, [globalThis, 'document']);",
+  "const base = { g: globalThis }; const { g } = { ...base }; export const d = g.document;",
+  "let O = Object; export const k = O.values({ a: globalThis });",
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -212,6 +225,8 @@ const mustPass = [
   "export const p = new Proxy({ a: 1 }, { get: (t, k) => (t as Record<PropertyKey, unknown>)[k] });",
   "import type { FrameData } from '../components/layout/frame.element'; export type F = FrameData;",
   "import { clampTintPercent } from './tint'; export const t = clampTintPercent(50);",
+  // P71-M-I (WU-P71-11): +1 allowed case (image-decoder.ts:57 g.require('pngjs'))
+  "const g = globalThis as { require?: (id: string) => unknown }; export const png = g.require?.('pngjs');",
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

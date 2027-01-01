@@ -1,6 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii, SYSTEM_SWATCH_NONE } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
@@ -1001,7 +1002,7 @@ export class LayoutFrameElement extends HTMLElement {
     const trimmed = this.borderColor?.trim() ?? '';
     if (
       !trimmed ||
-      trimmed === SYSTEM_SWATCH_NONE ||
+      isSkippableShapePaintColorName(this.borderColor) ||
       (this._borderStyle as string) === 'none'
     ) {
       return false;
@@ -1042,10 +1043,10 @@ export class LayoutFrameElement extends HTMLElement {
         );
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint);
     const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
-    const hasBorder = this._hasVisibleBorderColor() && strokeMm > 0;
+    const hasBorder = this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
     const trimmedBg = this._backgroundColor?.trim() ?? '';
     const hasBackground = trimmedBg !== ''
-      && trimmedBg !== SYSTEM_SWATCH_NONE
+      && !isSkippableShapePaintColorName(this._backgroundColor)
       && bgCss !== undefined
       && bgCss !== 'transparent';
 
@@ -1219,7 +1220,10 @@ export class LayoutFrameElement extends HTMLElement {
     const endPrim = computeArrowheadGeometry(resolved.endArrow, resolved.strokeWidth, resolved.arrowScale, wMm, cy, 1);
     const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
 
-    const lineVisible = resolved.strokeWidth > 0 && resolved.strokeColor.trim() !== SYSTEM_SWATCH_NONE && cssColor !== 'transparent';
+    const lineVisible =
+      isPositiveFiniteNumber(resolved.strokeWidth) &&
+      !isSkippableShapePaintColorName(resolved.strokeColor) &&
+      cssColor !== 'transparent';
     const lineOverprint = lineVisible && isVisibleColorOverprint(resolved.strokeColor, resolved.strokeOverprint, cssColor, resolved.strokeTint);
 
     // 3. 선 본체 스트로크
@@ -1391,11 +1395,9 @@ export class LayoutFrameElement extends HTMLElement {
         borderWidth: '0',
       };
 
-      const isPositiveFiniteWidth = (w: number): boolean =>
-        typeof w === 'number' && Number.isFinite(w) && w > 0;
       const directions: Array<{ dir: string; width: number; outerStyle: Partial<CSSStyleDeclaration>; innerStyle: Partial<CSSStyleDeclaration> }> = [];
 
-      if (isPositiveFiniteWidth(this.borderTopWidth)) {
+      if (isPositiveFiniteNumber(this.borderTopWidth)) {
         directions.push({
           dir: 'top',
           width: this.borderTopWidth,
@@ -1403,7 +1405,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderTopWidth: '100px', height: '0', width: '100%' },
         });
       }
-      if (isPositiveFiniteWidth(this.borderBottomWidth)) {
+      if (isPositiveFiniteNumber(this.borderBottomWidth)) {
         directions.push({
           dir: 'bottom',
           width: this.borderBottomWidth,
@@ -1411,7 +1413,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderBottomWidth: '100px', height: '0', width: '100%' },
         });
       }
-      if (isPositiveFiniteWidth(this.borderLeftWidth)) {
+      if (isPositiveFiniteNumber(this.borderLeftWidth)) {
         directions.push({
           dir: 'left',
           width: this.borderLeftWidth,
@@ -1419,7 +1421,7 @@ export class LayoutFrameElement extends HTMLElement {
           innerStyle: { ...borderInsideStyle, borderLeftWidth: '100px', height: '100%', width: '0' },
         });
       }
-      if (isPositiveFiniteWidth(this.borderRightWidth)) {
+      if (isPositiveFiniteNumber(this.borderRightWidth)) {
         directions.push({
           dir: 'right',
           width: this.borderRightWidth,
@@ -1591,8 +1593,11 @@ export class LayoutFrameElement extends HTMLElement {
 
     // 직선 경로와 동일하게 면 두께가 전부 0이면 테두리 없음 취급한다 —
     // `border` 속성 유무가 placeholder 외곽선 CSS(:not([border]))의 입력이다.
-    const hasAnyBorderWidth = this.borderTopWidth > 0 || this.borderRightWidth > 0
-      || this.borderBottomWidth > 0 || this.borderLeftWidth > 0;
+    const hasAnyBorderWidth =
+      isPositiveFiniteNumber(this.borderTopWidth) ||
+      isPositiveFiniteNumber(this.borderRightWidth) ||
+      isPositiveFiniteNumber(this.borderBottomWidth) ||
+      isPositiveFiniteNumber(this.borderLeftWidth);
     if (!this._hasVisibleBorderColor() || !this.borderColor || !hasAnyBorderWidth) {
       this.removeAttribute('border');
       if (this._roundedBorderEl) {
@@ -1603,6 +1608,8 @@ export class LayoutFrameElement extends HTMLElement {
     }
 
     this.setAttribute('border', '');
+    const pxWidth = (w: number): string =>
+      isPositiveFiniteNumber(w) && isPositiveFiniteNumber(ppm) ? `${Math.ceil(w * ppm)}px` : '0px';
     const overlayStyle: Partial<CSSStyleDeclaration> = {
       position: 'absolute',
       inset: '0',
@@ -1612,10 +1619,10 @@ export class LayoutFrameElement extends HTMLElement {
       borderRadius: toCssBorderRadiusMm(effectiveRadii),
       borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
       borderColor: resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent',
-      borderTopWidth: `${Math.ceil(this.borderTopWidth * ppm)}px`,
-      borderRightWidth: `${Math.ceil(this.borderRightWidth * ppm)}px`,
-      borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
-      borderLeftWidth: `${Math.ceil(this.borderLeftWidth * ppm)}px`,
+      borderTopWidth: pxWidth(this.borderTopWidth),
+      borderRightWidth: pxWidth(this.borderRightWidth),
+      borderBottomWidth: pxWidth(this.borderBottomWidth),
+      borderLeftWidth: pxWidth(this.borderLeftWidth),
     };
     const roundedBorderOverprint = isVisibleColorOverprint(this.borderColor, this._borderOverprint, overlayStyle.borderColor, this._borderTint);
 
@@ -2168,10 +2175,10 @@ export class LayoutFrameElement extends HTMLElement {
     const backgroundNone = resolvedBgCss === 'transparent';
     const hasVisibleBorder =
       (this._borderStyle as string) !== 'none' &&
-      ((this._borderTopWidth ?? 0) > 0 ||
-        (this._borderBottomWidth ?? 0) > 0 ||
-        (this._borderLeftWidth ?? 0) > 0 ||
-        (this._borderRightWidth ?? 0) > 0);
+      (isPositiveFiniteNumber(this._borderTopWidth) ||
+        isPositiveFiniteNumber(this._borderBottomWidth) ||
+        isPositiveFiniteNumber(this._borderLeftWidth) ||
+        isPositiveFiniteNumber(this._borderRightWidth));
     const resolvedLineForOp = this._shape === 'line'
       ? resolveLineStyle(this._lineStyle)
       : undefined;
@@ -2181,7 +2188,7 @@ export class LayoutFrameElement extends HTMLElement {
       resolveShapePaintCssColor(this._borderColor, this._borderTint) ?? 'transparent';
     const hasActiveHostOverprint =
       this._shape === 'line'
-        ? ((resolvedLineForOp?.strokeWidth ?? 0) > 0 && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))
+        ? (isPositiveFiniteNumber(resolvedLineForOp?.strokeWidth) && isVisibleColorOverprint(resolvedLineForOp?.strokeColor, resolvedLineForOp?.strokeOverprint, resolvedLineCssForOp, resolvedLineForOp?.strokeTint))
         : (!backgroundNone && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, resolvedBgCss, this._backgroundTint))
           || (hasVisibleBorder && this._hasVisibleBorderColor() && isVisibleColorOverprint(this._borderColor, this._borderOverprint, resolvedBorderCssForOp, this._borderTint));
     if (hasActiveHostOverprint) {

@@ -986,7 +986,9 @@ export class LayoutImageElement extends HTMLElement {
     this.render();
   }
 
-  get placedSpotInks(): PlacedSpotInkInfo[] | undefined { return this._placedSpotInks; }
+  get placedSpotInks(): PlacedSpotInkInfo[] | undefined {
+    return normalizePlacedSpotInks(this._placedSpotInks);
+  }
   set placedSpotInks(value: PlacedSpotInkInfo[] | undefined) {
     const next = normalizePlacedSpotInks(value);
     if (arePlacedSpotInksEqual(this._placedSpotInks, next)) return;

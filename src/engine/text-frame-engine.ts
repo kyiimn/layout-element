@@ -11,8 +11,8 @@ import {
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
-import { isPrototypePollutionKey, normalizeReservedLookupName } from "./color-resolver";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
+import { isPositiveFiniteNumber, isPrototypePollutionKey, isSkippableShapePaintColorName, normalizeReservedLookupName } from "./color-resolver";
+import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -5624,7 +5624,7 @@ export class TextFrameEngine {
     outlineEm: number,
     fontSizeMm: number,
   ): string | undefined {
-    if (!(outlineEm > 0)) return undefined;
+    if (!isPositiveFiniteNumber(outlineEm) || !isPositiveFiniteNumber(fontSizeMm)) return undefined;
     const { name: rawOutlineName, tint: outlineTint } = resolveTextRunPaintColor(
       inlineStyle,
       this.declaredTextStyle,
@@ -5632,7 +5632,7 @@ export class TextFrameEngine {
       "outline",
     );
     const trimmedOutline = rawOutlineName.trim();
-    if (trimmedOutline === SYSTEM_SWATCH_NONE) return undefined;
+    if (trimmedOutline !== "" && isSkippableShapePaintColorName(rawOutlineName)) return undefined;
     const effectiveOutlineKey = trimmedOutline !== "" ? rawOutlineName : SYSTEM_SWATCH_BLACK;
     const outlineCssColor = this._resources.colorRegistry.getCSSColor(effectiveOutlineKey, outlineTint);
     if (!outlineCssColor || outlineCssColor === "transparent") return undefined;
