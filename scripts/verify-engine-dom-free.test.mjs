@@ -29,7 +29,7 @@ function runCheck(code) {
   }
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2.2: Blocked cases (191 total)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3: Blocked cases (201 total)
 const mustFail = [
   'const r = /\\/*/; export const g = globalThis["document"]; const e = "*/";',
   'export const g = globalThis[("document")];',
@@ -231,6 +231,17 @@ const mustFail = [
   "const bag = { e: eval }; const { e } = bag; e('1');",
   "const { e } = Object.assign({}, { e: eval }); e('1');",
   "const { g } = Object.assign({}, { g: globalThis }); export const d = g.document;",
+  // P71.3-M-I (WU-P71.3-07): +10 blocked import-equals/HOF/string-dataflow cases
+  'import comp = require("../components/layout/frame.element");',
+  "const arr = [globalThis]; arr.map((x = globalThis.document) => x);",
+  "const arr = [1]; arr.forEach(function () { void this.navigator; }, globalThis);",
+  "const arr = [1]; arr.reduce((acc, x) => acc.document, globalThis);",
+  "const arr = [globalThis]; arr.map(({ g }) => g.navigator);",
+  'let k = "doc" + "ument"; globalThis[k];',
+  'export const d = globalThis[cond ? "doc" + "ument" : "navigator"];',
+  'const p = ["doc", "ument"]; export const d = globalThis[p.join("")];',
+  "const box = { g: globalThis }; for (const g of Object.values(box)) { void g.document; }",
+  'const arr = [globalThis]; let g: any; [g] = arr; export const u = (() => import.meta)().resolve("../utils/css-color"); export const d = g.document;',
 ];
 for (const snippet of mustFail) {
   const res = runCheck(snippet);
@@ -239,7 +250,7 @@ for (const snippet of mustFail) {
   assert.match(res.stderr, /FAIL: src\/engine\/ 에서 DOM 참조/, `Expected violation stderr for: ${snippet}`);
 }
 
-// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.2.2: Allowed cases (51 total, 0 false positives)
+// P63.1-M-F + P63.2-M-A + P64-M-E + P65-M-G + P66-M-E + P67-M-F + P68-M-G + P69..P71.3: Allowed cases (55 total, 0 false positives)
 const mustPass = [
   "export type DocMap = { document: number };",
   "export const obj = { document: 1 };",
@@ -300,6 +311,11 @@ const mustPass = [
   "const a = { x: 1 }; const b = { ...Object.assign({}, a) }; export const n = b.x;",
   "const a = { x: 1 }; const b = { ...a, x: 2, ...a }; export const n = b.x;",
   "const { x } = Object.assign({}, { x: 1 }); export const n = x;",
+  // P71.3-M-I (WU-P71.3-07): +4 allowed items/type-key/object-key/string-reassignment counter-cases
+  "export const n = (x: { items?: number[] }) => x.items;",
+  "type MyEl = { Element: string };",
+  "export const o = { offsetWidth: 10 };",
+  'let k = "doc" + "ument"; k = "safe"; export const d = globalThis[k];',
 ];
 for (const snippet of mustPass) {
   const res = runCheck(snippet);

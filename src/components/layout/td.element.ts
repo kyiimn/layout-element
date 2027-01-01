@@ -9,7 +9,7 @@ import {
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor, resolveDomOverprintOptions, computePositivePxFromMm, isEffectiveOpacityVisible } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -274,6 +274,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get backgroundOpacity(): number | undefined { return this._backgroundOpacity; }
   set backgroundOpacity(value: number | undefined) {
     this._backgroundOpacity = value;
+    this._syncHostOverprintAttribute();
     if (this.isConnected) this.layout();
   }
 
@@ -685,14 +686,15 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   private _syncHostOverprintAttribute(): void {
+    const overprintOpts = resolveDomOverprintOptions(this);
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const diagCss = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint) ?? 'transparent';
-    const hasDiagWidth = isPositiveFiniteNumber(this._diagonalWidth);
-    const bgActive = isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint);
+    const hasDiagWidth = computePositivePxFromMm(this._diagonalWidth, this._getPpm()) !== undefined;
+    const bgActive = isEffectiveOpacityVisible(this._backgroundOpacity) && isVisibleColorOverprint(this._backgroundColor, this._backgroundOverprint, bgCss, this._backgroundTint, overprintOpts);
     const diagActive =
       Boolean(this._diagonals?.length) &&
       hasDiagWidth &&
-      isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss, this._diagonalTint);
+      isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, diagCss, this._diagonalTint, overprintOpts);
     if (bgActive || diagActive) {
       this.setAttribute('data-overprint', 'true');
     } else {
@@ -707,28 +709,31 @@ export class LayoutTableCellElement extends HTMLElement {
     if (!this._diagonals || this._diagonals.length === 0) return;
 
     if (!this._diagonalColor || isSkippableShapePaintColorName(this._diagonalColor)) return;
-    if (!isPositiveFiniteNumber(this._diagonalWidth)) return;
 
     const ppm = this._getPpm();
+    const widthPxBorder = computePositivePxFromMm(this._diagonalWidth, ppm);
+    if (widthPxBorder === undefined) return;
     const width = this._cellEngine?.width ?? this._width;
     const height = this._cellEngine?.height ?? this._height;
     const widthPx = width * ppm;
     const heightPx = height * ppm;
+    if (!isPositiveFiniteNumber(widthPx) || !isPositiveFiniteNumber(heightPx)) return;
 
     const cssColor = resolveShapePaintCssColor(this._diagonalColor, this._diagonalTint);
     if (!cssColor || cssColor === 'transparent') return;
-    const widthPxBorder = Math.max(1, Math.ceil(this._diagonalWidth * ppm));
+
+    const lengthPx = Math.sqrt(widthPx * widthPx + heightPx * heightPx);
+    if (!isPositiveFiniteNumber(lengthPx)) return;
+    const angleRad = Math.atan2(heightPx, widthPx);
+    const overprintOpts = resolveDomOverprintOptions(this);
 
     for (const dir of this._diagonals) {
       const div = document.createElement('div');
       div.classList.add('diagonal');
-      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, cssColor, this._diagonalTint)) div.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(this._diagonalColor, this._diagonalOverprint, cssColor, this._diagonalTint, overprintOpts)) div.setAttribute('data-overprint', 'true');
       div.style.position = 'absolute';
       div.style.pointerEvents = 'none';
       div.style.zIndex = String(Z_INDEX_TABLE_DIAGONAL);
-
-      const lengthPx = Math.sqrt(widthPx * widthPx + heightPx * heightPx);
-      const angleRad = Math.atan2(heightPx, widthPx);
 
       if (dir === 'tl-br') {
         div.style.width = `${lengthPx}px`;

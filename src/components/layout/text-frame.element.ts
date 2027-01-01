@@ -16,7 +16,7 @@ import {
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, isTextFillOverprintActive, isVisibleColorOverprint, resolveCssColorName, resolveTextFillCssColor, resolveDomOverprintOptions } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -463,7 +463,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       );
     }
-    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss, colorTint)) this.setAttribute('data-overprint', 'true');
+    if (isTextFillOverprintActive(color, colorOverprint, hostColorCss, colorTint, resolveDomOverprintOptions(this))) this.setAttribute('data-overprint', 'true');
     else this.removeAttribute('data-overprint');
 
     this._renderColumnRules();
@@ -510,7 +510,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       const cssColor = resolveCssColorName(resolvedRuleColor, resolvedTint);
       if (cssColor === 'transparent') continue;
       const line = document.createElement('div');
-      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor, resolvedTint)) line.setAttribute('data-overprint', 'true');
+      if (isVisibleColorOverprint(resolvedRuleColor, resolvedOverprint, cssColor, resolvedTint, resolveDomOverprintOptions(this))) line.setAttribute('data-overprint', 'true');
       Object.assign(line.style, {
         position: 'absolute',
         left: `${seg.x}mm`,

@@ -410,14 +410,18 @@ const visitNoteItem = (note: NoteItemData, mapper: NameMapper): void => {
  */
 const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
   if (typeof options !== "object" || options === null) return;
-  const record = options as Record<string, unknown>;
   for (const key of ["rule", "ruleAbove", "continuationRuleAbove"] as const) {
-    const rule = record[key];
-    if (typeof rule === "object" && rule !== null && typeof (rule as { color?: unknown }).color === "string") {
-      const color = (rule as { color: string }).color;
-      if (color !== "") {
-        const next = mapper(color);
-        if (next !== color) (rule as { color: string }).color = next;
+    const rule = safeReadProp(options, key);
+    if (typeof rule !== "object" || rule === null) continue;
+    const color = safeReadProp(rule, "color");
+    if (typeof color === "string" && color !== "") {
+      const next = mapper(color);
+      if (next !== color && !Object.isFrozen(rule)) {
+        try {
+          (rule as { color: string }).color = next;
+        } catch {
+          // read-only / throwing setter 방어
+        }
       }
     }
   }

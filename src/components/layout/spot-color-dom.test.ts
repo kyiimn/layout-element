@@ -17,7 +17,7 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { LayoutFrameElement } from "./frame.element";
 import type { LayoutPageElement } from "./page.element";
 import type { LayoutTableCellElement } from "./td.element";
-import type { LayoutImageElement } from "./image.element";
+import { LayoutImageElement } from "./image.element";
 import { updateLockupBoxOverlay, type LockupBoxMember } from "@/utils/lockup-box";
 import { createSvgRect } from "@/utils/guide-overlay";
 import { ensureDomShims } from "./dom-test-shims";
@@ -3188,5 +3188,306 @@ describe("Patch 71.2.1 — Outline Stroke Overflow Parity (P71.2.1-M-D)", () => 
     expect(colEl.style.webkitTextStroke).toBe("");
     expect(colEl.style.webkitTextStroke ?? "").not.toContain("Infinitymm");
     expect(colEl.hasAttribute("data-overprint")).toBe(false);
+  });
+});
+
+describe("Patch 71.3 — DOM Overprint, Opacity & Overflow Matrix (P71.3-M-C..E)", () => {
+  beforeEach(() => {
+    ensureDomShims(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("P71.3-M-C: inkManager overrides clear DOM data-overprint across frame/td/table/text-frame/column/note-band and restore when unset", async () => {
+    const docEl = await mountDocument();
+    const tf = docEl.querySelector("#tf-dom") as unknown as {
+      renderMode?: "dom" | "canvas";
+      flushRender?: () => void;
+      querySelector(selector: string): Element | null;
+      _model: { computeColumnRuleSegments: () => Array<Record<string, unknown>> };
+      _renderColumnRules: () => void;
+      _shadowRoot: ShadowRoot;
+    };
+    const origSegs = tf._model.computeColumnRuleSegments;
+    try {
+      const zeroSpot = {
+        kind: "base" as const,
+        colorType: "spot" as const,
+        colorModel: "cmyk" as const,
+        cmyk: { c: 0, m: 0, y: 0, k: 0 },
+        spotName: "ZeroSpot",
+      };
+      await ColorRegistry.getInstance().init({ ...colorSet, ZeroSpot: zeroSpot });
+      const inkManager = { inks: { ZeroSpot: { convertToProcess: true } } };
+      expect(docEl.inkManager).toBeUndefined();
+
+      const frame = docEl.querySelector("#f-dom") as LayoutFrameElement;
+      frame.backgroundColor = "ZeroSpot";
+      frame.backgroundTint = 100;
+      frame.backgroundOverprint = true;
+      frame.borderOverprint = undefined;
+      frame.layout();
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+
+      const td = docEl.querySelector("#td-dom") as LayoutTableCellElement;
+      td.diagonals = undefined;
+      td.backgroundOverprint = true;
+      td.backgroundTint = 100;
+      td.backgroundColor = "ZeroSpot";
+      expect(td.getAttribute("data-overprint")).toBe("true");
+
+      const table = docEl.querySelector("#table-dom") as unknown as {
+        _renderBorderLayer: (svg: SVGSVGElement, segments: Array<Record<string, unknown>>) => void;
+      };
+      const borderSegments = [{
+        direction: "horizontal",
+        lineIndex: 0,
+        x: 0,
+        y: 0,
+        length: 50,
+        width: 1,
+        color: "ZeroSpot",
+        tint: 100,
+        overprint: true,
+        style: "solid",
+      }];
+      const makeBorderSvg = () => {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        table._renderBorderLayer(svg, borderSegments);
+        return svg;
+      };
+      expect(makeBorderSvg().querySelector("line")?.getAttribute("data-overprint")).toBe("true");
+
+      tf._model.computeColumnRuleSegments = () => [
+        { x: 10, y1: 0, y2: 10, width: 1, style: "solid", color: "ZeroSpot", tint: 100, overprint: true },
+      ];
+      tf._renderColumnRules();
+      expect(tf._shadowRoot.querySelector("[data-column-rules] > div")?.getAttribute("data-overprint")).toBe("true");
+
+      tf.renderMode = "dom";
+      tf.flushRender?.();
+      const column = (tf.querySelector("x-layout-column") ??
+        tf._shadowRoot.querySelector("x-layout-column")) as unknown as {
+        _applyInlineOverrides(el: HTMLSpanElement, style: TextInlineStyle | undefined): void;
+      } | null;
+      if (!column) throw new Error("column element missing");
+      const columnSpan = document.createElement("span");
+      column._applyInlineOverrides(columnSpan, { color: "ZeroSpot", colorOverprint: true });
+      expect(columnSpan.getAttribute("data-overprint")).toBe("true");
+
+      const noteHost = document.createElement("div");
+      docEl.appendChild(noteHost);
+      const renderNote = () => renderFootnoteAreasToDom({
+        host: noteHost,
+        areas: [
+          {
+            colLeftMm: 0,
+            colWidthMm: 50,
+            rule: { xMm: 0, yMm: 0, widthMm: 20, weightMm: 1, style: "solid", colorName: "ZeroSpot", overprint: true },
+            blocks: [
+              {
+                footnoteId: "fn-p713",
+                yMm: 1,
+                heightMm: 5,
+                decos: [{ xMm: 0, yMm: 2, widthMm: 10, heightMm: 1, colorName: "ZeroSpot", colorOverprint: true }],
+                glyphs: [{
+                  char: "A",
+                  xMm: 0,
+                  yMm: 1,
+                  widthMm: 2,
+                  inlineStyle: { color: "ZeroSpot", colorOverprint: true },
+                }],
+              },
+            ],
+          },
+        ] as never,
+        datasetAttr: "footnoteArea",
+        fnEffText: { fontFamily: "sans-serif", fontSize: 4 },
+        glyphTopRelativeToBlock: true,
+      });
+      renderNote();
+      expect(noteHost.querySelector('[data-footnote-area^="rule"]')?.getAttribute("data-overprint")).toBe("true");
+      expect(noteHost.querySelectorAll('[data-overprint="true"]').length).toBeGreaterThan(0);
+
+      docEl.updateStyleResources(undefined, undefined, { inkManager: inkManager as never });
+      expect(docEl.inkManager).toBe(inkManager);
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      td.layout();
+      expect(td.hasAttribute("data-overprint")).toBe(false);
+      expect(makeBorderSvg().querySelector("line")?.hasAttribute("data-overprint") ?? false).toBe(false);
+      tf._renderColumnRules();
+      expect(tf._shadowRoot.querySelector("[data-column-rules] > div")?.hasAttribute("data-overprint") ?? false).toBe(false);
+      const columnSpan2 = document.createElement("span");
+      column._applyInlineOverrides(columnSpan2, { color: "ZeroSpot", colorOverprint: true });
+      expect(columnSpan2.hasAttribute("data-overprint")).toBe(false);
+      renderNote();
+      expect(noteHost.querySelectorAll('[data-overprint="true"]').length).toBe(0);
+
+      docEl.updateStyleResources(undefined, undefined, { inkManager: undefined });
+      expect(docEl.inkManager).toBeUndefined();
+      frame.layout();
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+      td.layout();
+      expect(td.getAttribute("data-overprint")).toBe("true");
+    } finally {
+      tf._model.computeColumnRuleSegments = origSegs;
+      await ColorRegistry.getInstance().init(colorSet);
+      docEl.remove();
+    }
+  });
+
+  it("P71.3-M-D: zero opacity/backgroundOpacity immediately clears and restores overprint across frame shapes, borders, and td", async () => {
+    const docEl = await mountDocument();
+    try {
+      const frame = docEl.querySelector("#f-dom") as LayoutFrameElement;
+      frame.backgroundColor = "SpotA";
+      frame.backgroundTint = 100;
+      frame.backgroundOverprint = true;
+      frame.borderOverprint = undefined;
+      frame.layout();
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+
+      frame.backgroundOpacity = 0;
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      frame.backgroundOpacity = 0.5;
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+      frame.backgroundOpacity = 1;
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+      frame.backgroundOpacity = undefined;
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+
+      frame.opacity = 0;
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      frame.opacity = 0.5;
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+      frame.opacity = undefined;
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+
+      frame.shape = "ellipse";
+      frame.opacity = 0;
+      frame.layout();
+      let ellipses = Array.from(frame.shadowRoot?.querySelectorAll("svg[data-ellipse-overlay] ellipse") ?? []);
+      expect(ellipses[0]?.hasAttribute("data-overprint") ?? false).toBe(false);
+      frame.opacity = 0.5;
+      frame.layout();
+      ellipses = Array.from(frame.shadowRoot?.querySelectorAll("svg[data-ellipse-overlay] ellipse") ?? []);
+      expect(ellipses[0]?.getAttribute("data-overprint")).toBe("true");
+
+      frame.shape = "rect";
+      frame.borderRadius = 4;
+      frame.backgroundColor = undefined;
+      frame.borderColor = "SpotB";
+      frame.borderOverprint = true;
+      frame.borderTopWidth = 1;
+      frame.borderStyle = "solid";
+      frame.layout();
+      let rounded = frame.shadowRoot?.querySelector('div[border="rounded"]');
+      expect(rounded?.getAttribute("data-overprint")).toBe("true");
+      frame.opacity = 0;
+      frame.layout();
+      rounded = frame.shadowRoot?.querySelector('div[border="rounded"]');
+      expect(rounded?.hasAttribute("data-overprint") ?? false).toBe(false);
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      frame.opacity = 0.5;
+      frame.layout();
+      rounded = frame.shadowRoot?.querySelector('div[border="rounded"]');
+      expect(rounded?.getAttribute("data-overprint")).toBe("true");
+
+      frame.shape = "line";
+      frame.lineStyle = { strokeColor: "SpotB", strokeWidth: 1, strokeOverprint: true };
+      frame.opacity = 0;
+      frame.layout();
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      const linesZero = Array.from(frame.shadowRoot?.querySelectorAll("svg[data-line-overlay] line") ?? []);
+      expect(linesZero.every((line) => !line.hasAttribute("data-overprint"))).toBe(true);
+      frame.opacity = 0.5;
+      frame.layout();
+      expect(frame.getAttribute("data-overprint")).toBe("true");
+
+      const td = docEl.querySelector("#td-dom") as LayoutTableCellElement;
+      td.diagonals = undefined;
+      td.backgroundOverprint = true;
+      td.backgroundTint = 100;
+      td.backgroundColor = "SpotA";
+      expect(td.getAttribute("data-overprint")).toBe("true");
+      td.backgroundOpacity = 0;
+      expect(td.hasAttribute("data-overprint")).toBe(false);
+      td.backgroundOpacity = 0.5;
+      expect(td.getAttribute("data-overprint")).toBe("true");
+      td.backgroundOpacity = 1;
+      expect(td.getAttribute("data-overprint")).toBe("true");
+      td.backgroundOpacity = undefined;
+      expect(td.getAttribute("data-overprint")).toBe("true");
+    } finally {
+      docEl.remove();
+    }
+  });
+
+  it("P71.3-M-E: overflow-safe px conversion and zero-size/overflow diagonal guards prevent Infinitypx/NaNpx and diagonal DOM", async () => {
+    const docEl = await mountDocument();
+    try {
+      const frame = docEl.querySelector("#f-dom") as LayoutFrameElement;
+      frame.backgroundColor = undefined;
+      frame.backgroundOverprint = undefined;
+      frame.borderColor = "SpotA";
+      frame.borderOverprint = true;
+      frame.borderStyle = "solid";
+      frame.borderRadius = 0;
+      frame.borderTopWidth = 1e308;
+      frame.borderBottomWidth = 1;
+      frame.borderLeftWidth = 1;
+      frame.borderRightWidth = 1;
+      frame.layout();
+      expect(frame.shadowRoot?.innerHTML ?? "").not.toContain("Infinitypx");
+      expect(frame.shadowRoot?.querySelector('div[border="top"]')).toBeNull();
+
+      const td = docEl.querySelector("#td-dom") as LayoutTableCellElement;
+      td.backgroundOverprint = undefined;
+      td.diagonals = ["tl-br"];
+      td.diagonalColor = "SpotA";
+      td.diagonalOverprint = true;
+      td.diagonalWidth = 1e308;
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+      expect(td.shadowRoot?.innerHTML ?? "").not.toContain("Infinitypx");
+      expect(td.hasAttribute("data-overprint")).toBe(false);
+
+      const engine = td.engine as unknown as { _width: number; _height: number } | undefined;
+      if (engine) engine._width = 0;
+      td.diagonalWidth = 0.5;
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+      if (engine) {
+        engine._width = 20;
+        engine._height = 0;
+      }
+      td.diagonalWidth = 0.4;
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(0);
+      expect(td.shadowRoot?.innerHTML ?? "").not.toContain("NaNpx");
+      if (engine) {
+        engine._width = 20;
+        engine._height = 10;
+      }
+      td.diagonalWidth = 0.5;
+      expect(td.shadowRoot?.querySelectorAll(".diagonal").length).toBe(1);
+      expect(td.shadowRoot?.innerHTML ?? "").not.toContain("NaNpx");
+
+      const imageCanvas = document.createElement("canvas");
+      const fakeImage = {
+        dpi: 254,
+        canvas: imageCanvas,
+        absWidth: 1e308,
+        absHeight: 1e308,
+      };
+      const drawImage = (LayoutImageElement.prototype as unknown as {
+        _drawImage: (ctx: CanvasRenderingContext2D, img: HTMLImageElement) => void;
+      })._drawImage;
+      expect(() => drawImage.call(fakeImage as never, {} as never, {} as never)).not.toThrow();
+      expect(imageCanvas.width).toBe(300);
+      expect(imageCanvas.height).toBe(150);
+    } finally {
+      docEl.remove();
+    }
   });
 });

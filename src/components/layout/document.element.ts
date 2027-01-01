@@ -140,6 +140,16 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 문서 레벨 Ink Manager 설정 (omit-when-undefined). */
   private _inkManager?: InkManagerConfig;
 
+  /**
+   * 문서 레벨 Ink Manager 설정을 읽기 전용으로 노출한다.
+   *
+   * @returns 현재 문서의 Ink Manager 설정 또는 `undefined`
+   * @throws 없음
+   */
+  get inkManager(): InkManagerConfig | undefined {
+    return this._inkManager;
+  }
+
   /** 명명된 목록 정의 레지스트리 (InDesign Define Lists 대응). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _lists?: ListDefinition[];
 

@@ -7,7 +7,7 @@ import {
   InheritStyle,
   SYSTEM_SWATCH_BLACK,
 } from "@/types";
-import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import {
   GridResolution,
   TableEngine,
@@ -27,6 +27,8 @@ import {
   resolveTextFramePpm,
   isVisibleColorOverprint,
   resolveShapePaintCssColor,
+  resolveDomOverprintOptions,
+  computePositivePxFromMm,
 } from "@/utils";
 import {
   resolveNoteHitFromClientPoint,
@@ -605,6 +607,7 @@ export class LayoutTableElement extends HTMLElement {
 
   private _renderBorderLayer(svg: SVGSVGElement, segments: BorderSegment[]): void {
     const ppm = this._getPpm();
+    const overprintOpts = resolveDomOverprintOptions(this);
     const grid = this._gridResolution;
     if (!grid) return;
     const rowCount = grid.rowCount;
@@ -619,9 +622,8 @@ export class LayoutTableElement extends HTMLElement {
       const rawSegColor = typeof seg.color === "string" ? seg.color : "";
       const trimmedSegColor = rawSegColor.trim();
       if (trimmedSegColor !== "" && isSkippableShapePaintColorName(rawSegColor)) continue;
-      if (!isPositiveFiniteNumber(seg.width) || !isPositiveFiniteNumber(ppm)) continue;
-      const widthPx = Math.ceil(seg.width * ppm);
-      if (!isPositiveFiniteNumber(widthPx)) continue;
+      const widthPx = computePositivePxFromMm(seg.width, ppm);
+      if (widthPx === undefined) continue;
       // 빈 문자열만 암묵 [Black] 기본값, 커스텀 스와치는 미트림 원본을 유지(WU-P58-04 exact-match)
       const effectiveSegColor = trimmedSegColor !== "" ? rawSegColor : SYSTEM_SWATCH_BLACK;
       const cssColor = resolveShapePaintCssColor(effectiveSegColor, seg.tint);
@@ -631,6 +633,7 @@ export class LayoutTableElement extends HTMLElement {
         seg.overprint,
         cssColor,
         seg.tint,
+        overprintOpts,
       );
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;

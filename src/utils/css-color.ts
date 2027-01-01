@@ -19,6 +19,39 @@ export type DomOverprintOptions = {
   applyInkManagerOverrides?: boolean;
 };
 
+/**
+ * DOM 요소가 속한 상위 `<x-layout-document>`의 `inkManager` 설정을 조회해
+ * DOM 오버프린트 판정용 `DomOverprintOptions`를 반환한다.
+ * 문서에 `inkManager`가 없거나 미연결 요소이면 `undefined`를 반환한다.
+ *
+ * @param el - 조회를 시작할 DOM 요소 (없거나 메서드 미지원 시 안전 폴백)
+ * @returns `inkManager`가 설정된 경우의 `DomOverprintOptions`, 아니면 `undefined`
+ * @throws 없음
+ */
+export const resolveDomOverprintOptions = (
+  el?: Element | null,
+): DomOverprintOptions | undefined => {
+  if (!el || typeof el.closest !== "function") return undefined;
+  const doc = el.closest("x-layout-document") as { inkManager?: InkManagerConfig } | null;
+  const inkManager = doc?.inkManager;
+  if (!inkManager) return undefined;
+  return { inkManager, applyInkManagerOverrides: true };
+};
+
+/**
+ * 요소 또는 배경의 opacity가 시각적으로 가시적인지 판정한다.
+ * `undefined`는 기본 불투명(`1`)으로 간주해 `true`를 반환하고,
+ * `0` 이하 또는 비유한(`NaN`, `±Infinity`) 값은 `false`를 반환한다.
+ *
+ * @param opacity - 검사할 불투명도 값
+ * @returns 시각적으로 가시적이면 `true`, 완전 투명/무효 값이면 `false`
+ * @throws 없음
+ */
+export const isEffectiveOpacityVisible = (opacity: number | undefined): boolean => {
+  if (opacity === undefined) return true;
+  return Number.isFinite(opacity) && opacity > 0;
+};
+
 export const normalizeLookupColorName = (raw: string): string => {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();

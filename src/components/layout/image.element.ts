@@ -1,6 +1,6 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
-import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor } from "@/utils";
+import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, isVisibleColorOverprint, resolveShapePaintCssColor, resolveDomOverprintOptions, computePositivePxFromMm } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels, hexToRgb } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
@@ -228,6 +228,7 @@ export class LayoutImageElement extends HTMLElement {
         this._colorizeOverprint,
         colorizeCss,
         this._colorizeTint,
+        resolveDomOverprintOptions(this),
       )
     ) {
       this.setAttribute("data-overprint", "true");
@@ -507,8 +508,9 @@ export class LayoutImageElement extends HTMLElement {
     const ppm = this.dpi / 25.4;
     const canvas = this.canvas!;
 
-    const canvasW = Math.ceil(this.absWidth * ppm);
-    const canvasH = Math.ceil(this.absHeight * ppm);
+    const canvasW = computePositivePxFromMm(this.absWidth, ppm);
+    const canvasH = computePositivePxFromMm(this.absHeight, ppm);
+    if (canvasW === undefined || canvasH === undefined) return;
 
     if (canvas.width !== canvasW || canvas.height !== canvasH) {
       canvas.width = canvasW;

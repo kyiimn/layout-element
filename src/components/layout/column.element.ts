@@ -1,5 +1,5 @@
 import { resolveTextRunPaint } from "@/engine";
-import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
+import { isTextFillOverprintActive, resolveDomOverprintOptions, resolveOptionalCssColor, resolveTextFillCssColor } from "@/utils/css-color";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import {
@@ -462,6 +462,7 @@ export class LayoutColumnElement extends HTMLElement {
    * // → partEl.appendChild(deco div: left=2mm top=5.9mm width=12.3mm height=0.24mm background=#000000)
    */
   private _renderDecorationRects(partEl: HTMLDivElement, part: TextPartData): void {
+    const overprintOpts = resolveDomOverprintOptions(this);
     const rects = part.decorationRects;
     if (!rects || rects.length === 0) {
       for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-deco-key]'))) {
@@ -483,7 +484,7 @@ export class LayoutColumnElement extends HTMLElement {
         partEl.appendChild(decoEl);
       }
       const decoColorName = typeof rect.colorName === 'string' && rect.colorName.trim() === '' ? '' : rect.colorName;
-      if (isTextFillOverprintActive(decoColorName, rect.colorOverprint, rect.color, rect.colorTint)) decoEl.setAttribute('data-overprint', 'true');
+      if (isTextFillOverprintActive(decoColorName, rect.colorOverprint, rect.color, rect.colorTint, overprintOpts)) decoEl.setAttribute('data-overprint', 'true');
       else decoEl.removeAttribute('data-overprint');
       const needLeft = `${rect.x}mm`;
       const needTop = `${rect.y}mm`;
@@ -769,6 +770,7 @@ export class LayoutColumnElement extends HTMLElement {
    * ```
    */
   private _applyInlineOverrides(charEl: HTMLSpanElement, inlineStyle: TextInlineStyle | undefined): void {
+    const overprintOpts = resolveDomOverprintOptions(this);
     const declared = this.model?.declaredTextStyle;
     const inherit: Partial<InheritStyle> = this.model?.inheritStyle ?? {};
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
@@ -782,11 +784,11 @@ export class LayoutColumnElement extends HTMLElement {
     const outlineCss = hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
       ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
       : undefined;
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint, overprintOpts);
     const outlineOverprintActive =
       hasValidOutlineSize &&
       outlineCss !== undefined &&
-      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
+      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint, overprintOpts);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {

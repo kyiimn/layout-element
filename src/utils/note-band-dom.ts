@@ -12,6 +12,7 @@ import {
   isTextFillOverprintActive,
   isVisibleColorOverprint,
   resolveCssColorName,
+  resolveDomOverprintOptions,
   resolveOptionalCssColor,
 } from "@/utils";
 import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
@@ -76,6 +77,12 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
     "color",
     fallbackInheritStyle,
   );
+  const overprintHost = host instanceof Element
+    ? host
+    : (host as ShadowRoot).host instanceof Element
+      ? (host as ShadowRoot).host
+      : null;
+  const overprintOpts = resolveDomOverprintOptions(overprintHost);
 
   const selector = datasetAttr === "tableFootnoteArea"
     ? ":scope > div[data-table-footnote-area]"
@@ -117,7 +124,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           ruleEl.style.top = `${originMm.top + gArea.rule.yMm}mm`;
           ruleEl.style.width = `${gArea.rule.widthMm}mm`;
           ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${ruleCssColor}`;
-          if (isVisibleColorOverprint(ruleColorKey, rulePaint.overprint, ruleCssColor, rulePaint.tint)) {
+          if (isVisibleColorOverprint(ruleColorKey, rulePaint.overprint, ruleCssColor, rulePaint.tint, overprintOpts)) {
             ruleEl.setAttribute("data-overprint", "true");
           }
           ruleEl.style.pointerEvents = "none";
@@ -160,7 +167,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         const decoCssColor = resolveCssColorName(decoPaint.name, decoPaint.tint);
         if (decoCssColor === "transparent") continue;
         const decoEl = document.createElement("div");
-        if (isVisibleColorOverprint(decoPaint.name.trim() === "" ? SYSTEM_SWATCH_BLACK : decoPaint.name, decoPaint.overprint, decoCssColor, decoPaint.tint)) {
+        if (isVisibleColorOverprint(decoPaint.name.trim() === "" ? SYSTEM_SWATCH_BLACK : decoPaint.name, decoPaint.overprint, decoCssColor, decoPaint.tint, overprintOpts)) {
           decoEl.setAttribute("data-overprint", "true");
         }
         decoEl.style.position = "absolute";
@@ -220,12 +227,13 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
                 outlinePaint.overprint,
                 outlineCssColor,
                 outlinePaint.tint,
+                overprintOpts,
               );
             }
           }
         }
         if (
-          isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCssColor, fillPaint.tint) ||
+          isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCssColor, fillPaint.tint, overprintOpts) ||
           outlineOverprint
         ) {
           span.setAttribute("data-overprint", "true");

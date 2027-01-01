@@ -24,7 +24,7 @@ export class _LRU<K, V> {
    * @throws RangeError - capacity가 양의 정수가 아닐 때
    */
   constructor(capacity: number) {
-    if (capacity <= 0) {
+    if (!Number.isInteger(capacity) || capacity <= 0) {
       throw new RangeError("LRU capacity must be a positive integer");
     }
     this._capacity = capacity;

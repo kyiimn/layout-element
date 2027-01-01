@@ -71,8 +71,10 @@ import {
   remapDocumentColorNamesInPlace,
   renameColorInDocumentData,
   replaceColorInDocumentData,
+  visitDocumentColorSlots,
 } from "./color-references";
 import { pruneOrphanedLongDocEntries } from "./document-cleanup";
+import { _LRU } from "./lru-engine";
 import { DocumentEngine } from "./document-engine";
 import { PageEngine } from "./page-engine";
 import { TableCellEngine } from "./table-engine";
@@ -87,7 +89,7 @@ import { join } from "node:path";
 import { isLegacyDocumentData, normalizeDocumentData } from "./document-normalize";
 import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { ColorRegistry } from "@/resource";
-import { isTextFillOverprintActive, isVisibleColorOverprint, normalizeLookupColorName, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
+import { computePositivePxFromMm, isTextFillOverprintActive, isVisibleColorOverprint, normalizeLookupColorName, resolveCssColorName, resolveOptionalCssColor, resolveShapePaintCssColor, resolveTextFillCssColor } from "@/utils";
 import { isNodeJs } from "./image-decoder";
 import { mergeMasterCanvasData } from "./master-ops";
 import {
@@ -6616,6 +6618,83 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
       const merged2 = mergeColorsInDocumentData(doc2, ["PoisonSpot"], "SpotMerged");
       expect(merged2.colors?.SpotMerged).toBeDefined();
       expect(doc2.colors?.SpotMerged).toBeUndefined();
+    });
+  });
+
+  describe("Patch 71.3 — Public Contract Matrix (P71.3-M-A..B)", () => {
+    it("P71.3-M-A: _LRU rejects non-positive/non-integer capacities and computePositivePxFromMm rejects overflow/invalid inputs", () => {
+      for (const bad of [
+        Number.NaN,
+        1.5,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        -1,
+        0,
+      ]) {
+        expect(() => new _LRU<number, number>(bad)).toThrow(RangeError);
+      }
+
+      const lru = new _LRU<number, number>(2);
+      lru.set(1, 10);
+      lru.set(2, 20);
+      expect(lru.get(1)).toBe(10);
+      lru.set(3, 30);
+      expect(lru.get(2)).toBeUndefined();
+      expect(lru.get(3)).toBe(30);
+
+      expect(computePositivePxFromMm(1e308, 10)).toBeUndefined();
+      expect(computePositivePxFromMm(Number.NaN, 10)).toBeUndefined();
+      expect(computePositivePxFromMm(0, 10)).toBeUndefined();
+      expect(computePositivePxFromMm(1, 3.7795)).toBe(4);
+    });
+
+    it("P71.3-M-B: note options tolerate throwing rule getters and preserve frozen rules while renaming mutable continuation rules", () => {
+      const makeOptions = () => {
+        const options: Record<string, unknown> = {
+          ruleAbove: Object.freeze({ color: "SpotA" }),
+          continuationRuleAbove: { color: "SpotA" },
+        };
+        Object.defineProperty(options, "rule", {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error("rule boom");
+          },
+        });
+        return options;
+      };
+      const footnoteOptions = makeOptions();
+      const endnoteOptions = makeOptions();
+      const doc = makeMinimalDoc({
+        id: "p71-3-note-options",
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("PANTONE 185 C") },
+        footnoteOptions: footnoteOptions as never,
+        endnoteOptions: endnoteOptions as never,
+      });
+
+      expect(() => renameColorInDocumentData(doc, "SpotA", "SpotC")).not.toThrow();
+      const renamed = renameColorInDocumentData(doc, "SpotA", "SpotC");
+      expect((renamed.footnoteOptions as { continuationRuleAbove?: { color?: string } })?.continuationRuleAbove?.color).toBe("SpotC");
+      expect((renamed.endnoteOptions as { continuationRuleAbove?: { color?: string } })?.continuationRuleAbove?.color).toBe("SpotC");
+      expect((footnoteOptions.ruleAbove as { color: string }).color).toBe("SpotA");
+
+      expect(() => replaceColorInDocumentData(doc, "SpotA", "[None]")).not.toThrow();
+      const replaced = replaceColorInDocumentData(doc, "SpotA", "[None]");
+      expect((replaced.footnoteOptions as { continuationRuleAbove?: { color?: string } })?.continuationRuleAbove?.color).toBe("[None]");
+      expect((replaced.endnoteOptions as { continuationRuleAbove?: { color?: string } })?.continuationRuleAbove?.color).toBe("[None]");
+
+      const directFootnote = {
+        ruleAbove: Object.freeze({ color: "SpotA" }),
+        continuationRuleAbove: { color: "SpotA" },
+      };
+      const directDoc = makeMinimalDoc({
+        id: "p71-3-direct-note-options",
+        colors: { ...createDefaultSystemSwatches(), SpotA: makeSpot("PANTONE 185 C") },
+        footnoteOptions: directFootnote as never,
+      });
+      expect(() => visitDocumentColorSlots(directDoc, (name) => (name === "SpotA" ? "SpotC" : name))).not.toThrow();
+      expect(directFootnote.ruleAbove.color).toBe("SpotA");
+      expect(directFootnote.continuationRuleAbove.color).toBe("SpotC");
     });
   });
 });

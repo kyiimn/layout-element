@@ -1,5 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
+import { isTextFillOverprintActive, resolveDomOverprintOptions, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
   computePositiveOutlineStrokeMm,
@@ -2938,6 +2938,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._ensureCompositionOverlayEl();
     const overlay = this._compositionOverlayEl;
     if (!overlay) return;
+    const overprintOpts = resolveDomOverprintOptions(this._textFrame);
 
   const start = this._textInput.compositionStartOffset;
   const len = this._textInput.compositionData.length;
@@ -2983,13 +2984,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         const effectiveTint = rect.colorTint ?? tfStyle?.colorTint;
         const parentColorCss = resolveTextFillCssColor(rawParentColorName, effectiveTint);
         deco.style.backgroundColor = parentColorCss ?? 'currentColor';
-        if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, effectiveTint)) {
+        if (isTextFillOverprintActive(rawParentColorName, rect.colorOverprint, parentColorCss, effectiveTint, overprintOpts)) {
           deco.setAttribute('data-overprint', 'true');
         }
       } else {
         deco.style.backgroundColor = rect.color;
         const markerColorName = typeof rect.colorName === 'string' ? rect.colorName : '';
-        if (isTextFillOverprintActive(markerColorName, rect.colorOverprint, rect.color, rect.colorTint)) {
+        if (isTextFillOverprintActive(markerColorName, rect.colorOverprint, rect.color, rect.colorTint, overprintOpts)) {
           deco.setAttribute('data-overprint', 'true');
         }
       }
@@ -3398,6 +3399,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   ): void {
     const declared = model?.declaredTextStyle;
     const inherit: Partial<InheritStyle> = model?.inheritStyle ?? {};
+    const overprintOpts = resolveDomOverprintOptions(span);
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
     const outlinePaint = resolveTextRunPaint(inlineStyle, declared, inherit, "outline");
     const outlineEm = inlineStyle?.outline ?? declared?.outline ?? inherit.outline ?? 0;
@@ -3410,11 +3412,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       hasValidOutlineSize && !isSkippableTextOutlineColorName(outlinePaint.name)
         ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
         : undefined;
-    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
+    const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint, overprintOpts);
     const outlineOverprintActive =
       hasValidOutlineSize &&
       outlineCss !== undefined &&
-      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint);
+      isTextFillOverprintActive(outlineKey, outlinePaint.overprint, outlineCss, outlinePaint.tint, overprintOpts);
 
     if (!inlineStyle) {
       if (fillOverprintActive || outlineOverprintActive) {
@@ -3510,6 +3512,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const declared = model.declaredTextStyle;
     const inherit: Partial<InheritStyle> = model.inheritStyle ?? {};
     const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
+    const overprintOpts = resolveDomOverprintOptions(span);
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
     const fillPaint = resolveTextRunPaint(inlineStyle, declared, inherit, "color");
@@ -3575,7 +3578,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       }
       const needTop = `${y}mm`;
       const needHeight = `${thickness}mm`;
-      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, colorTint)) {
+      if (!isHiddenDeco && isTextFillOverprintActive(effectiveDecoColorName, colorOverprint, effectiveDecoCss, colorTint, overprintOpts)) {
         decoEl.setAttribute('data-overprint', 'true');
       } else {
         decoEl.removeAttribute('data-overprint');
