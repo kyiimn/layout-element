@@ -30,6 +30,7 @@ import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
 import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
 import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
+import { cloneInkManagerConfig } from "./color-resolver";
 import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
@@ -974,19 +975,9 @@ export class PageEngine {
     };
   }
 
-  /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). 방어적 얕은 복사본을 반환한다. */
+  /** 문서 Ink Manager 설정 (DocumentEngine이 docDefaults로 주입). 방어적 깊은 복사본을 반환한다. */
   get inkManager(): import("@/types").InkManagerConfig | undefined {
-    const raw = this.docDefaults.inkManager;
-    if (!raw || typeof raw !== "object") return undefined;
-    const inks = raw.inks
-      ? Object.fromEntries(
-          Object.entries(raw.inks).map(([k, v]) => [k, v && typeof v === "object" ? { ...v } : v]),
-        )
-      : undefined;
-    return {
-      ...raw,
-      ...(inks !== undefined ? { inks } : {}),
-    };
+    return cloneInkManagerConfig(this.docDefaults.inkManager);
   }
 
   /**

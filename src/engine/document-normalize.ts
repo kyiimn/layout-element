@@ -57,7 +57,10 @@ import {
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
   resolveEffectiveSpotName,
-  safeShallowClonePlainRecord,
+  safeDeepClonePlainValue,
+  safeObjectEntries,
+  safeObjectKeys,
+  safeReadProp,
   sanitizeSwatchForSerialization,
 } from "./color-resolver";
 import { visitDocumentColorSlots } from "./color-references";
@@ -172,9 +175,16 @@ const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined =>
 /**
  * NFC 키를 NFD 중복 키보다 우선 생존시키기 위해 안정 정렬한다.
  */
-const clonePlainFallback = (value: unknown, seen = new WeakMap<object, unknown>()): unknown => {
+const clonePlainFallback = (
+  value: unknown,
+  seen = new WeakMap<object, unknown>(),
+  depth = 0,
+): unknown => {
   if (value === null || typeof value !== "object") {
     return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+  }
+  if (depth > MAX_RECURSION_DEPTH) {
+    return Array.isArray(value) ? [] : {};
   }
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
@@ -182,19 +192,19 @@ const clonePlainFallback = (value: unknown, seen = new WeakMap<object, unknown>(
     seen.set(value, out);
     for (let i = 0; i < value.length; i += 1) {
       out[i] = Object.prototype.hasOwnProperty.call(value, i)
-        ? clonePlainFallback(value[i], seen)
+        ? clonePlainFallback(value[i], seen, depth + 1)
         : undefined;
     }
     return out;
   }
   const out: Record<string, unknown> = {};
   seen.set(value, out);
-  for (const key of Object.keys(value as Record<string, unknown>)) {
+  for (const key of safeObjectKeys(value)) {
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
     try {
       const v = (value as Record<string, unknown>)[key];
       if (typeof v === "function" || typeof v === "symbol") continue;
-      out[key] = clonePlainFallback(v, seen);
+      out[key] = clonePlainFallback(v, seen, depth + 1);
     } catch {
       // throwing getter는 안전하게 생략
     }
@@ -230,7 +240,7 @@ const normalizeColorSetWithRemap = (
 ): { colors: CMYKColorSet | undefined; dedupedSpotRemap: Map<string, string> } => {
   const dedupedSpotRemap = new Map<string, string>();
   if (!isPlainObjectRecord(raw)) return { colors: undefined, dedupedSpotRemap };
-  const entries = Object.entries(raw);
+  const entries = safeObjectEntries(raw);
   if (entries.length === 0) return { colors: undefined, dedupedSpotRemap };
   const orderedEntries = orderEntriesNfcFirst(entries);
   const result: CMYKColorSet = {};
@@ -319,8 +329,11 @@ const normalizeOutputMode = (raw: unknown): 'pages' | 'spreads' | undefined => {
 const normalizeMasterFrameTree = (
   children: FrameData[] | undefined,
   seenPrimary?: Set<'text' | 'image'>,
+  visited: WeakSet<object> = new WeakSet(),
+  depth = 0,
 ): FrameData[] | undefined => {
   if (!Array.isArray(children) || children.length === 0) return children;
+  if (depth > MAX_RECURSION_DEPTH) return [];
   let changed = false;
   const result: FrameData[] = [];
   for (const frame of children) {
@@ -328,6 +341,11 @@ const normalizeMasterFrameTree = (
       changed = true;
       continue;
     }
+    if (visited.has(frame)) {
+      changed = true;
+      continue;
+    }
+    visited.add(frame);
     if (frame._masterProjected === true) {
       changed = true;
       continue;
@@ -364,7 +382,7 @@ const normalizeMasterFrameTree = (
     }
 
     if (Array.isArray(frame.children)) {
-      const nextNested = normalizeMasterFrameTree(frame.children, seenPrimary);
+      const nextNested = normalizeMasterFrameTree(frame.children, seenPrimary, visited, depth + 1);
       if (nextNested !== frame.children) {
         ensureCloned().children = nextNested;
       }
@@ -807,7 +825,7 @@ export const normalizePlacedSpotInks = (
     }
     const cleaned: Record<string, unknown> = { spotName };
     const alternate = safeReadOwnProp(item, "alternate");
-    const safeAlt = safeShallowClonePlainRecord(alternate, "abort");
+    const safeAlt = safeDeepClonePlainValue(alternate, "abort");
     if (safeAlt !== undefined) {
       cleaned.alternate = safeAlt;
     }
@@ -969,7 +987,15 @@ const cleanImageColorDefaults = (image: ImageData): ImageData => {
  * @returns 정리된 셀 데이터 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
+const cleanTableCellColorDefaults = (
+  cell: TableCellData,
+  visited: WeakSet<object>,
+  depth: number,
+): TableCellData => {
+  if (!cell || typeof cell !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(cell)) {
+    return cell;
+  }
+  visited.add(cell);
   const out: Record<string, unknown> = { ...(cell as unknown as Record<string, unknown>) };
   let changed = false;
   for (const field of ["backgroundTint", "diagonalTint"] as const) {
@@ -995,7 +1021,7 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
   if (Array.isArray(cell.children)) {
     const { items: children, changed: childrenChanged } = mapDenseWithChange(
       cell.children,
-      cleanFrameColorDefaults,
+      (child) => cleanFrameColorDefaults(child, visited, depth + 1),
     );
     if (childrenChanged) {
       out.children = children;
@@ -1012,7 +1038,15 @@ const cleanTableCellColorDefaults = (cell: TableCellData): TableCellData => {
  * @returns 정리된 테이블 데이터 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const cleanTableColorDefaults = (table: TableData): TableData => {
+const cleanTableColorDefaults = (
+  table: TableData,
+  visited: WeakSet<object>,
+  depth: number,
+): TableData => {
+  if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) {
+    return table;
+  }
+  visited.add(table);
   let changed = false;
   let borders = table.borders;
   if (table.borders) {
@@ -1074,7 +1108,7 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
       if (!row || !Array.isArray(row.children)) return row;
       const { items: cells, changed: cellsChanged } = mapDenseWithChange(row.children, (cell) => {
         if (!cell || typeof cell !== "object") return cell;
-        return cleanTableCellColorDefaults(cell);
+        return cleanTableCellColorDefaults(cell, visited, depth + 1);
       });
       if (!cellsChanged) return row;
       return { ...row, children: cells };
@@ -1099,8 +1133,15 @@ const cleanTableColorDefaults = (table: TableData): TableData => {
  * @returns 정리된 프레임 데이터 (변경 없으면 원본 참조)
  * @throws 없음
  */
-const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
-  if (!frame || typeof frame !== "object") return frame;
+const cleanFrameColorDefaults = (
+  frame: FrameData,
+  visited: WeakSet<object>,
+  depth: number,
+): FrameData => {
+  if (!frame || typeof frame !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(frame)) {
+    return frame;
+  }
+  visited.add(frame);
   const out: Record<string, unknown> = { ...(frame as unknown as Record<string, unknown>) };
   let changed = false;
   for (const field of ["backgroundTint", "borderTint"] as const) {
@@ -1143,7 +1184,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
     if (Array.isArray(children)) {
       const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
         children,
-        cleanFrameColorDefaults,
+        (child) => cleanFrameColorDefaults(child, visited, depth + 1),
       );
       if (childrenChanged) {
         out.children = nextChildren;
@@ -1169,7 +1210,7 @@ const cleanFrameColorDefaults = (frame: FrameData): FrameData => {
         changed = true;
       }
     } else if (children.type === "table") {
-      const cleaned = cleanTableColorDefaults(children);
+      const cleaned = cleanTableColorDefaults(children, visited, depth + 1);
       if (cleaned !== children) {
         out.children = cleaned;
         changed = true;
@@ -1303,7 +1344,7 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
   if (Array.isArray(page.children)) {
     const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
       page.children,
-      (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c) : c),
+      (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c, new WeakSet(), 0) : c),
     );
     if (childrenChanged) children = nextChildren;
   }
@@ -1426,7 +1467,7 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
   if (Array.isArray(base.tableStories)) {
     const { items: nextTableStories, changed } = mapDenseWithChange(base.tableStories, (story) => {
       if (!story || typeof story !== "object" || !story.table) return story;
-      const cleaned = cleanTableColorDefaults(story.table);
+      const cleaned = cleanTableColorDefaults(story.table, new WeakSet(), 0);
       if (cleaned === story.table) return story;
       return { ...story, table: cleaned };
     });
@@ -1583,14 +1624,21 @@ export const sanitizeSpotInkOverride = (
  */
 export const sanitizeInkManagerScalars = (
   raw: Partial<InkManagerConfig>,
-): Omit<InkManagerConfig, "inks"> => ({
-  ...(typeof raw.allSpotsToProcess === "boolean" && { allSpotsToProcess: raw.allSpotsToProcess }),
-  ...(typeof raw.useStandardLabValues === "boolean" && { useStandardLabValues: raw.useStandardLabValues }),
-  ...(typeof raw.overprintBlack100 === "boolean" && { overprintBlack100: raw.overprintBlack100 }),
-  ...((raw.defaultOverprintMode === 0 || raw.defaultOverprintMode === 1) && {
-    defaultOverprintMode: raw.defaultOverprintMode,
-  }),
-});
+): Omit<InkManagerConfig, "inks"> => {
+  if (!isPlainObjectRecord(raw)) return {};
+  const allSpotsToProcess = safeReadProp(raw, "allSpotsToProcess");
+  const useStandardLabValues = safeReadProp(raw, "useStandardLabValues");
+  const overprintBlack100 = safeReadProp(raw, "overprintBlack100");
+  const defaultOverprintMode = safeReadProp(raw, "defaultOverprintMode");
+  return {
+    ...(typeof allSpotsToProcess === "boolean" && { allSpotsToProcess }),
+    ...(typeof useStandardLabValues === "boolean" && { useStandardLabValues }),
+    ...(typeof overprintBlack100 === "boolean" && { overprintBlack100 }),
+    ...((defaultOverprintMode === 0 || defaultOverprintMode === 1) && {
+      defaultOverprintMode,
+    }),
+  };
+};
 
 /**
  * InkManagerConfig를 omit-when-undefined 규약으로 정규화한다.
@@ -1613,7 +1661,7 @@ const normalizeInkManager = (
       : undefined;
     const colorEntriesByPlate = new Map<string, { key: string; entry: CMYKColorSet[string] }>();
     if (colors !== undefined) {
-      for (const { name: cKey, entry: cEntry } of orderEntriesNfcFirst(Object.entries(colors))) {
+      for (const { name: cKey, entry: cEntry } of orderEntriesNfcFirst(safeObjectEntries(colors) as Array<[string, CMYKColorSet[string]]>)) {
         const pKey = normalizeSpotPlateKey(cKey);
         if (!colorEntriesByPlate.has(pKey)) {
           colorEntriesByPlate.set(pKey, { key: cKey, entry: cEntry });
@@ -1622,7 +1670,7 @@ const normalizeInkManager = (
     }
     const inks: NonNullable<InkManagerConfig["inks"]> = {};
     const seenInkPlates = new Set<string>();
-    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(Object.entries(candidate.inks))) {
+    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(safeObjectEntries(safeReadProp(candidate, "inks")))) {
       if (!isValidInkManagerKey(key)) continue;
       const sanitized = sanitizeSpotInkOverride(rawValue);
       if (sanitized === undefined) continue;
@@ -1762,7 +1810,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   const { colors: normalizedColors, dedupedSpotRemap } = normalizeColorSetWithRemap(rawWithoutSlotMode.colors);
   const droppedColorKeys = new Set<string>();
   if (rawColorsRecord !== undefined) {
-    for (const key of Object.keys(rawColorsRecord)) {
+    for (const key of safeObjectKeys(rawColorsRecord)) {
       if (
         !dedupedSpotRemap.has(key) &&
         (normalizedColors === undefined ||
@@ -1841,7 +1889,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             const firstFallback = typeof rawLevels[0] === "string" ? rawLevels[0] : "";
             const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
             const next: Record<string, unknown> = {};
-            for (const k of Object.keys(topic)) {
+            for (const k of safeObjectKeys(topic)) {
               if (k === "levels" || k === "sortBy" || isPrototypePollutionKey(k)) continue;
               const v = safeReadOwnProp(topic, k);
               if (v !== undefined) next[k] = v;

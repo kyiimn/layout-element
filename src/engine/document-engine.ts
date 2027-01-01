@@ -16,6 +16,7 @@
 
 import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData, type DataRecord, type BookDocumentRuntimeContext } from "@/types";
 import { createLogger } from "@/utils/logger";
+import { cloneInkManagerConfig } from "./color-resolver";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
 import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
@@ -543,23 +544,7 @@ export class DocumentEngine {
   }
 
   get resources(): { ppm: number; fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine; inkManager?: import("@/types").InkManagerConfig } {
-    const raw = this._data.inkManager;
-    const inkManager =
-      raw && typeof raw === "object"
-        ? {
-            ...raw,
-            ...(raw.inks
-              ? {
-                  inks: Object.fromEntries(
-                    Object.entries(raw.inks).map(([k, v]) => [
-                      k,
-                      v && typeof v === "object" ? { ...v } : v,
-                    ]),
-                  ),
-                }
-              : {}),
-          }
-        : undefined;
+    const inkManager = cloneInkManagerConfig(this._data.inkManager);
     return {
       ppm: this._ppm,
       fontLoader: this._fontLoader,

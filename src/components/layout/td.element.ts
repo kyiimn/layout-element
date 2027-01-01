@@ -537,7 +537,7 @@ export class LayoutTableCellElement extends HTMLElement {
     }
 
     const ppm = this._getPpm();
-    if (ppm <= 0) return;
+    if (!isPositiveFiniteNumber(ppm)) return;
 
     const fallback = this._ensureFallbackCellEngine(ppm);
     this._model = fallback.gridCalculator ?? undefined;
@@ -773,7 +773,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const height = this._cellEngine?.height ?? this._height;
     const widthPx = width * ppm;
     const heightPx = height * ppm;
-    if (widthPx <= 0 || heightPx <= 0) {
+    if (!isPositiveFiniteNumber(widthPx) || !isPositiveFiniteNumber(heightPx)) {
       this._guideSvgEl?.replaceChildren();
       return;
     }
@@ -823,7 +823,7 @@ export class LayoutTableCellElement extends HTMLElement {
     const shapes: SVGElement[] = [];
 
     const topFace = this._queryFace('top');
-    if (!topFace || topFace.width <= 0) {
+    if (!topFace || !isPositiveFiniteNumber(topFace.width)) {
       shapes.push(createSvgLine({
         x1: 0,
         y1: 0.5,
@@ -836,7 +836,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }));
     }
     const leftFace = this._queryFace('left');
-    if (!leftFace || leftFace.width <= 0) {
+    if (!leftFace || !isPositiveFiniteNumber(leftFace.width)) {
       shapes.push(createSvgLine({
         x1: 0.5,
         y1: 0,
@@ -849,7 +849,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }));
     }
     const rightFace = this._queryFace('right');
-    if (isLastCol && (!rightFace || rightFace.width <= 0)) {
+    if (isLastCol && (!rightFace || !isPositiveFiniteNumber(rightFace.width))) {
       const x = Math.max(0.5, widthPx - 0.5);
       shapes.push(createSvgLine({
         x1: x,
@@ -863,7 +863,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }));
     }
     const bottomFace = this._queryFace('bottom');
-    if (isLastRow && (!bottomFace || bottomFace.width <= 0)) {
+    if (isLastRow && (!bottomFace || !isPositiveFiniteNumber(bottomFace.width))) {
       const y = Math.max(0.5, heightPx - 0.5);
       shapes.push(createSvgLine({
         x1: 0,

@@ -1,7 +1,7 @@
 import type { InheritStyle, TextInlineStyle, TextStyle } from "@/types";
 import { clampTintPercent } from "./tint";
 import { firstDefinedBoolean } from "./paragraph-text-utils";
-import { isPrototypePollutionKey, normalizeReservedLookupName } from "./color-resolver";
+import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName } from "./color-resolver";
 
 const normalizeInheritedColorName = (raw: string | undefined): string => {
   if (typeof raw !== "string" || raw.trim() === "") return "";
@@ -355,5 +355,5 @@ export const resolveTextOutlineOverprintActive = (
   inlineStyle: TextInlineStyle | undefined,
   inherit: Partial<InheritStyle> = {},
 ): boolean =>
-  (inlineStyle?.outline ?? declaredOrEffective?.outline ?? inherit.outline ?? 0) > 0 &&
+  isPositiveFiniteNumber(inlineStyle?.outline ?? declaredOrEffective?.outline ?? inherit.outline ?? 0) &&
   resolveTextOutlineOverprint(inlineStyle, declaredOrEffective, inherit) === true;

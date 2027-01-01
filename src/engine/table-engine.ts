@@ -200,13 +200,18 @@ export class TableCellEngine {
   }
 
   get cellDiagonals(): TableCellData['diagonals'] {
-    return this._cellData?.diagonals ? [...this._cellData.diagonals] : undefined;
+    return this._cellData?.diagonals
+      ? this._cellData.diagonals.map((d) => (d && typeof d === "object" ? { ...(d as Record<string, unknown>) } : d)) as TableCellData['diagonals']
+      : undefined;
   }
   set cellDiagonals(value: TableCellData['diagonals']) {
     if (this._cellData?.diagonals === value) return;
     const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
-    if (value !== undefined) next.diagonals = [...value];
-    else delete next.diagonals;
+    if (value !== undefined) {
+      next.diagonals = value.map((d) => (d && typeof d === "object" ? { ...(d as Record<string, unknown>) } : d)) as TableCellData['diagonals'];
+    } else {
+      delete next.diagonals;
+    }
     this._cellData = next;
     this._dirty = true;
   }

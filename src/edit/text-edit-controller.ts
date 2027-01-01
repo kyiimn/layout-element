@@ -1,6 +1,7 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import { isTextFillOverprintActive, resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-color";
-import { SYSTEM_SWATCH_BLACK, SYSTEM_SWATCH_NONE } from "@/types";
+import { SYSTEM_SWATCH_BLACK } from "@/types";
+import { isPositiveFiniteNumber, isSkippableShapePaintColorName } from "@/engine/color-resolver";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
@@ -3398,9 +3399,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const fs = inlineStyle?.fontSize ?? model?.fontSize ?? 0;
     const fillCss = resolveTextFillCssColor(fillPaint.name, fillPaint.tint);
     const outlineKey = outlinePaint.name.trim() !== "" ? outlinePaint.name : SYSTEM_SWATCH_BLACK;
-    const outlineCss = outlineEm > 0 && fs > 0 && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
-      ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
-      : undefined;
+    const outlineCss =
+      isPositiveFiniteNumber(outlineEm) &&
+      isPositiveFiniteNumber(fs) &&
+      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+        ? resolveOptionalCssColor(outlineKey, outlinePaint.tint)
+        : undefined;
     const fillOverprintActive = isTextFillOverprintActive(fillPaint.name, fillPaint.overprint, fillCss, fillPaint.tint);
     const outlineOverprintActive =
       outlineEm > 0 &&
@@ -3554,7 +3558,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         ? (effectiveDecoCss ?? 'currentColor')
         : (resolvedCss ?? '');
       const isHiddenDeco =
-        effectiveDecoColorName.trim() === SYSTEM_SWATCH_NONE || effectiveDecoCss === 'transparent';
+        isSkippableShapePaintColorName(effectiveDecoColorName) || effectiveDecoCss === 'transparent';
       let decoEl = existing;
       if (!decoEl) {
         decoEl = document.createElement('div');

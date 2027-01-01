@@ -204,12 +204,34 @@ export const remapInkOverridesMap = (
   const nonSurviving: Array<[string, string, Record<string, unknown>]> = [];
   const invalidSurvivingFallback: Array<[string, Record<string, unknown>]> = [];
 
-  const transformEntry = (
-    mappedKey: string,
+  const readPlainRecordOnce = (
     rawValue: unknown,
-  ): Record<string, unknown> | undefined => {
-    const entry = safeShallowClonePlainRecord(rawValue, "abort");
-    if (entry === undefined) return undefined;
+  ): { record: Record<string, unknown>; hadThrow: boolean } | undefined => {
+    if (!isPlainObjectRecord(rawValue)) return undefined;
+    let keys: string[];
+    try {
+      keys = Object.keys(rawValue);
+    } catch {
+      return undefined;
+    }
+    const record: Record<string, unknown> = {};
+    let hadThrow = false;
+    for (const key of keys) {
+      if (isForbiddenSwatchKey(key)) continue;
+      try {
+        record[key] = rawValue[key];
+      } catch {
+        hadThrow = true;
+      }
+    }
+    return { record, hadThrow };
+  };
+
+  const transformSnapshot = (
+    mappedKey: string,
+    snapshot: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const entry: Record<string, unknown> = { ...snapshot };
     if (typeof entry.aliasTo === "string") {
       if (entry.aliasTo.trim() === "") {
         delete entry.aliasTo;
@@ -238,14 +260,17 @@ export const remapInkOverridesMap = (
     if (isForbiddenSwatchKey(origKey) || isForbiddenSwatchKey(mappedKey)) continue;
     if (options.isKeyAllowed && !options.isKeyAllowed(origKey, mappedKey)) continue;
 
-    const transformed = transformEntry(mappedKey, rawVal);
+    // 단일 읽기 패스: rawVal의 각 getter는 최대 1회만 호출된다.
+    const snap = readPlainRecordOnce(rawVal);
+    const transformed = snap && !snap.hadThrow ? transformSnapshot(mappedKey, snap.record) : undefined;
     if (origKey === mappedKey) {
       if (transformed !== undefined && options.isEntryValid(mappedKey, transformed)) {
         result[mappedKey] = transformed as SpotInkOverride;
       } else if (options.preserveInvalidSurvivingFallback) {
-        const fallbackVal = transformed ?? safeShallowClonePlainRecord(rawVal, "skip");
-        if (fallbackVal !== undefined) {
-          invalidSurvivingFallback.push([mappedKey, fallbackVal]);
+        if (transformed !== undefined) {
+          invalidSurvivingFallback.push([mappedKey, transformed]);
+        } else if (snap !== undefined) {
+          invalidSurvivingFallback.push([mappedKey, snap.record]);
         } else if (!isPlainObjectRecord(rawVal)) {
           invalidSurvivingFallback.push([mappedKey, rawVal as Record<string, unknown>]);
         }

@@ -42,7 +42,14 @@ import {
 } from "./color-references";
 import { compareSpotPlateKeys, remapInkOverridesMap } from "./ink-alias";
 import { mapDense, mapDenseWithChange } from "./dense-array";
-import { isValidMixedInkSpotComponent, normalizeSpotPlateKey, sanitizeSwatchForSerialization } from "./color-resolver";
+import {
+  isValidMixedInkSpotComponent,
+  normalizeSpotPlateKey,
+  safeObjectEntries,
+  safeObjectKeys,
+  safeReadProp,
+  sanitizeSwatchForSerialization,
+} from "./color-resolver";
 import {
   cleanMasterColorDefaults,
   cleanNoteOptionsColorDefaults,
@@ -120,7 +127,7 @@ import {
 const clone = <T>(value: T): T => structuredClone(value);
 
 const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
-  if (cfg.inks !== undefined && Object.keys(cfg.inks).length === 0) {
+  if (cfg.inks !== undefined && safeObjectKeys(cfg.inks).length === 0) {
     const rest: InkManagerConfig = { ...cfg };
     delete rest.inks;
     return rest;
@@ -130,8 +137,8 @@ const normalizeEmptyInks = (cfg: InkManagerConfig): InkManagerConfig => {
 
 const pruneEmptyInkEntries = (inks: Record<string, SpotInkOverride>): boolean => {
   let removed = false;
-  for (const [inkName, entry] of Object.entries(inks)) {
-    if (Object.keys(entry).length === 0) {
+  for (const [inkName, entry] of safeObjectEntries(inks)) {
+    if (safeObjectKeys(entry).length === 0) {
       delete inks[inkName];
       removed = true;
     }
@@ -346,9 +353,11 @@ const toDenseNonNullArray = <T>(raw: unknown): T[] => {
 };
 
 const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
+  const colorKeys = safeObjectKeys(colors);
+  const ownColorKeys = new Set<string>(colorKeys);
   const state = new Map<string, 1 | 2>();
   const getParents = (name: string): string[] => {
-    const entry = colors[name];
+    const entry = safeReadProp(colors, name) as ColorSwatchEntry | undefined;
     if (entry === undefined) return [];
     const normalized = tryNormalizeSwatchEntry(entry);
     if (normalized === undefined) return [];
@@ -370,7 +379,7 @@ const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
   };
 
   // 반복적 명시적 스택 DFS: 15,000+ 비순환 체인에서도 RangeError 스택 오버플로 없음
-  for (const startName of Object.keys(colors)) {
+  for (const startName of colorKeys) {
     if (state.get(startName) === 2) continue;
     const stack: Array<{ name: string; parents: string[]; idx: number }> = [];
     const pushNode = (name: string): void => {
@@ -391,7 +400,7 @@ const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
         continue;
       }
       const parent = top.parents[top.idx++]!;
-      if (parent === "" || !Object.prototype.hasOwnProperty.call(colors, parent)) continue;
+      if (parent === "" || !ownColorKeys.has(parent)) continue;
       pushNode(parent);
     }
   }
@@ -432,14 +441,14 @@ const planColors = (
   nfcRemapMap?: ReadonlyMap<string, string>;
 } => {
   if (options.colors === false || !source) return { events: [], next: target };
-  const names = Object.keys(source);
+  const names = safeObjectKeys(source);
   if (names.length === 0) return { events: [], next: target };
   const events: BookSyncPlanEvent[] = [];
   const next: CMYKColorSet = {};
   if (target) {
-    for (const [key, value] of Object.entries(target)) {
+    for (const [key, value] of safeObjectEntries(target)) {
       if (isForbiddenSwatchKey(key)) continue;
-      next[key] = clone(value);
+      next[key] = clone(value as ColorSwatchEntry);
     }
   }
   const remapSwatchColorRefs = (
@@ -832,7 +841,7 @@ const buildValidColorNames = (colors: CMYKColorSet | undefined): Set<string> =>
   new Set<string>([
     ...Array.from(SYSTEM_SWATCH_NAMES).filter((name) => !INVALID_ALIAS_TARGETS.has(name)),
     ...PDF_PROCESS_COLORANT_NAMES,
-    ...Object.entries(colors ?? {})
+    ...safeObjectEntries(colors ?? {})
       .filter(([name, value]) => isValidCustomSpotAliasSwatch(name, value))
       .map(([name]) => name),
   ]);
@@ -865,7 +874,7 @@ const planInkManager = (
     ? new Set(Array.from(validColorNames, (k) => normalizeSpotPlateKey(k)))
     : undefined;
   const definedPlateKeys = definedColors
-    ? new Set(Object.keys(definedColors).map((k) => normalizeSpotPlateKey(k)))
+    ? new Set(safeObjectKeys(definedColors).map((k) => normalizeSpotPlateKey(k)))
     : undefined;
   const isInvalidatedInkKey = (inkName: string): boolean => {
     const pKey = normalizeSpotPlateKey(inkName);
@@ -873,7 +882,7 @@ const planInkManager = (
   };
 
   const mergedByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
-  for (const [inkName, rawValue] of Object.entries(
+  for (const [inkName, rawValue] of safeObjectEntries(
     isPlainObjectRecord(target?.inks) ? target.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) {
@@ -899,7 +908,7 @@ const planInkManager = (
     }
   }
   const sourceByPlate = new Map<string, { key: string; entry: SpotInkOverride }>();
-  for (const [inkName, rawValue] of Object.entries(
+  for (const [inkName, rawValue] of safeObjectEntries(
     isPlainObjectRecord(source?.inks) ? source.inks : {},
   )) {
     if (!isValidInkManagerKey(inkName) || isInvalidatedInkKey(inkName)) continue;

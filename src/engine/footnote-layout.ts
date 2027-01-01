@@ -21,6 +21,7 @@ import type {
   TextStyle,
 } from "../types";
 import { createLogger } from "../utils/logger";
+import { isPositiveFiniteNumber } from "./color-resolver";
 import { FrameEngine } from "./frame-engine";
 import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
@@ -1470,7 +1471,7 @@ const collectFootnoteGlyphAreasCore = (
     if (!fnArea || fnArea.blocks.length === 0) {
       continue;
     }
-    const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled && fnArea.rule.weightMm > 0
+    const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled && isPositiveFiniteNumber(fnArea.rule.weightMm)
       ? {
           xMm: colLeftMm + (fnArea.rule.leftIndentMm ?? 0),
           yMm: fnArea.ruleY,

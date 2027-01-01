@@ -22,7 +22,11 @@
  * @file src/components/layout/canvas.element.ts
  */
 
-import { isSkippableShapePaintColorName } from "@/engine/color-resolver";
+import {
+  isPositiveFiniteNumber,
+  isSkippableShapePaintColorName,
+  normalizeReservedLookupName,
+} from "@/engine/color-resolver";
 import { TextFrameEngine, resolveTextRunPaintColor } from "@/engine";
 import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
@@ -578,14 +582,17 @@ export class LayoutCanvasElement extends HTMLElement {
     const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const fontSizeMm = cmd.fontSizeMm;
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const rawFillCss = paintedColor.name.trim() !== SYSTEM_SWATCH_NONE
+    const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
       ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
     const hasFill = rawFillCss !== 'transparent';
-    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const rawOutlineCss = ol > 0 && outlinePaint !== null && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
-      ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
-      : 'transparent';
+    const outlinePaint = isPositiveFiniteNumber(ol) ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
+    const rawOutlineCss =
+      isPositiveFiniteNumber(ol) &&
+      outlinePaint !== null &&
+      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+        ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
+        : 'transparent';
     const hasOutline = rawOutlineCss !== 'transparent';
     if (!hasFill && !hasOutline) return;
     const cssColor = rawFillCss;
@@ -687,14 +694,17 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const paintedColor = resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "color");
     const ol = (inline?.outline ?? ts.outline ?? fallbackStyle?.outline ?? inherit.outline ?? 0) * fontSizeMm;
-    const rawFillCss = paintedColor.name.trim() !== SYSTEM_SWATCH_NONE
+    const rawFillCss = normalizeReservedLookupName(paintedColor.name) !== SYSTEM_SWATCH_NONE
       ? resolveCanvasPaintCss(colorRegistry, paintedColor)
       : 'transparent';
     const hasFill = rawFillCss !== 'transparent';
-    const outlinePaint = ol > 0 ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
-    const rawOutlineCss = ol > 0 && outlinePaint !== null && outlinePaint.name.trim() !== SYSTEM_SWATCH_NONE
-      ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
-      : 'transparent';
+    const outlinePaint = isPositiveFiniteNumber(ol) ? resolveCanvasRunPaint(inline, ts, fallbackStyle, inherit, "outline") : null;
+    const rawOutlineCss =
+      isPositiveFiniteNumber(ol) &&
+      outlinePaint !== null &&
+      !(outlinePaint.name.trim() !== "" && isSkippableShapePaintColorName(outlinePaint.name))
+        ? resolveCanvasPaintCss(colorRegistry, outlinePaint)
+        : 'transparent';
     const hasOutline = rawOutlineCss !== 'transparent';
     if (!hasFill && !hasOutline) return;
     const cssColor = rawFillCss;
@@ -796,7 +806,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ppm: number,
     bleedMm: number,
   ): void {
-    if (!(cmd.weightMm > 0)) return;
+    if (!isPositiveFiniteNumber(cmd.weightMm)) return;
     const trimmed = cmd.colorName.trim();
     if (trimmed !== '' && isSkippableShapePaintColorName(cmd.colorName)) return;
     const cssColor = resolveCanvasColorSafe(colorRegistry, trimmed !== '' ? cmd.colorName : '', cmd.tint);

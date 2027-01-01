@@ -302,7 +302,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (!this.isConnected || !this.parentModel) return;
 
     const ppm = this._getPpm();
-    if (ppm <= 0) return;
+    if (!isPositiveFiniteNumber(ppm)) return;
 
     const parentEngine = this._findParentEngine();
     if (!parentEngine) return;
@@ -1158,7 +1158,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (this._shape !== 'line') return;
 
     const ppm = this._getPpm();
-    if (ppm <= 0) return;
+    if (!isPositiveFiniteNumber(ppm)) return;
 
     this.removeAttribute('border');
     for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
@@ -1170,7 +1170,7 @@ export class LayoutFrameElement extends HTMLElement {
 
     const wMm = this.absWidth;
     const hMm = this.absHeight;
-    if (wMm <= 0 || hMm <= 0) {
+    if (!isPositiveFiniteNumber(wMm) || !isPositiveFiniteNumber(hMm)) {
       if (this._lineOverlayEl) {
         this._lineOverlayEl.remove();
         this._lineOverlayEl = null;
@@ -1446,7 +1446,7 @@ export class LayoutFrameElement extends HTMLElement {
 
       const resolvedDirBorderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint);
       for (const { dir, width, outerStyle, innerStyle } of directions) {
-        const dirOverprint = this._hasVisibleBorderColor() && width > 0 && isVisibleColorOverprint(this.borderColor, this._borderOverprint, resolvedDirBorderCss, this._borderTint);
+        const dirOverprint = this._hasVisibleBorderColor() && isPositiveFiniteNumber(width) && isVisibleColorOverprint(this.borderColor, this._borderOverprint, resolvedDirBorderCss, this._borderTint);
         if (this._borderEls[dir] && this._borderEls[dir]!.isConnected) {
           const border = this._borderEls[dir]!;
           Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(border.style, outerStyle);
@@ -1496,7 +1496,7 @@ export class LayoutFrameElement extends HTMLElement {
     const ppm = this._getPpm();
     const widthPx = this.absWidth * ppm;
     const heightPx = this.absHeight * ppm;
-    if (widthPx <= 0 || heightPx <= 0) {
+    if (!isPositiveFiniteNumber(widthPx) || !isPositiveFiniteNumber(heightPx)) {
       this._guideSvgEl?.replaceChildren();
       return;
     }
@@ -1608,8 +1608,11 @@ export class LayoutFrameElement extends HTMLElement {
     }
 
     this.setAttribute('border', '');
-    const pxWidth = (w: number): string =>
-      isPositiveFiniteNumber(w) && isPositiveFiniteNumber(ppm) ? `${Math.ceil(w * ppm)}px` : '0px';
+    const pxWidth = (w: number): string => {
+      if (!isPositiveFiniteNumber(w) || !isPositiveFiniteNumber(ppm)) return '0px';
+      const px = Math.ceil(w * ppm);
+      return isPositiveFiniteNumber(px) ? `${px}px` : '0px';
+    };
     const overlayStyle: Partial<CSSStyleDeclaration> = {
       position: 'absolute',
       inset: '0',

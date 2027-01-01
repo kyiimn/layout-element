@@ -2925,4 +2925,31 @@ describe("Patch 69 — Public Contract Matrix (P69-M-A..D)", () => {
     expect(read2).toHaveLength(1);
     expect(read2[0]!.spotName).toBe("SpotP69");
   });
+
+  it("P71.1-M-E (Class 2): ImageElement.placedSpotInks getter deep-clones nested alternate.cmyk", () => {
+    const img = document.createElement("x-layout-image") as LayoutImageElement;
+    img.placedSpotInks = [
+      {
+        spotName: "SpotP69",
+        alternate: { model: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        sourceFormat: "pdf",
+      },
+    ];
+    const read1 = img.placedSpotInks!;
+    if (read1[0]?.alternate?.model === "cmyk") {
+      read1[0].alternate.cmyk.m = 999;
+    }
+    const read2 = img.placedSpotInks!;
+    expect(read2[0]?.alternate?.model === "cmyk" ? read2[0].alternate.cmyk.m : undefined).toBe(255);
+  });
+
+  it("P71.1-M-F (Class 4B): FrameElement _renderRoundedBorder never emits Infinitypx on huge border width", () => {
+    const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
+    frame.borderTopWidth = 1e308;
+    frame.borderRadius = 2;
+    frame.borderColor = "SpotP69";
+    expect(() => frame.layout()).not.toThrow();
+    const html = frame.shadowRoot?.innerHTML ?? "";
+    expect(html).not.toContain("Infinitypx");
+  });
 });

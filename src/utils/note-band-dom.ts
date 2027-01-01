@@ -98,7 +98,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       );
       const trimmedRuleColor = rulePaint.name.trim();
       const skipRule = trimmedRuleColor !== "" && isSkippableShapePaintColorName(rulePaint.name);
-      if (gArea.rule.weightMm > 0 && !skipRule) {
+      if (isPositiveFiniteNumber(gArea.rule.weightMm) && !skipRule) {
         const ruleColorKey = trimmedRuleColor === "" ? SYSTEM_SWATCH_BLACK : rulePaint.name;
         const ruleCssColor = resolveCssColorName(rulePaint.name, rulePaint.tint);
         // WU-P58-09 (C-05): decoEl(line 145) 및 columnRule과 대칭 — transparent 해석 시 빈 DOM 노드 생략

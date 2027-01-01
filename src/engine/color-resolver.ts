@@ -314,6 +314,94 @@ export const safeReadProp = (record: unknown, key: string): unknown => {
   }
 };
 
+export const safeDeepClonePlainValue = (
+  value: unknown,
+  onThrow: "abort" | "skip" = "skip",
+  seen: WeakMap<object, unknown> = new WeakMap(),
+  depth = 0,
+): unknown => {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (depth > MAX_RECURSION_DEPTH) {
+    return onThrow === "abort" ? undefined : Array.isArray(value) ? [] : {};
+  }
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (let i = 0; i < value.length; i += 1) {
+      if (!(i in value)) continue;
+      let elem: unknown;
+      try {
+        elem = value[i];
+      } catch {
+        if (onThrow === "abort") return undefined;
+        continue;
+      }
+      const cloned = safeDeepClonePlainValue(elem, onThrow, seen, depth + 1);
+      if (cloned === undefined && elem !== undefined && onThrow === "abort") {
+        return undefined;
+      }
+      out.push(cloned);
+    }
+    return out;
+  }
+  if (!isPlainObjectRecord(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return onThrow === "abort" ? undefined : out;
+  }
+  for (const key of keys) {
+    if (isPrototypePollutionKey(key)) continue;
+    let propVal: unknown;
+    try {
+      propVal = value[key];
+    } catch {
+      if (onThrow === "abort") return undefined;
+      continue;
+    }
+    const cloned = safeDeepClonePlainValue(propVal, onThrow, seen, depth + 1);
+    if (cloned === undefined && propVal !== undefined && onThrow === "abort") {
+      return undefined;
+    }
+    out[key] = cloned;
+  }
+  return out;
+};
+
+/**
+ * `InkManagerConfig`를 `safeReadProp`/`safeObjectEntries`/`safeDeepClonePlainValue`로
+ * 깊은 방어 복제하는 단일 SSOT (`@throws 없음`).
+ */
+export const cloneInkManagerConfig = (
+  raw: import("@/types").InkManagerConfig | undefined,
+): import("@/types").InkManagerConfig | undefined => {
+  if (!raw || typeof raw !== "object") return undefined;
+  const base = safeDeepClonePlainValue(raw, "skip");
+  if (!isPlainObjectRecord(base)) return undefined;
+  const rawInks = safeReadProp(raw, "inks");
+  if (rawInks !== undefined) {
+    if (isPlainObjectRecord(rawInks)) {
+      const clonedInks: Record<string, unknown> = {};
+      for (const [k, v] of safeObjectEntries(rawInks)) {
+        if (isPrototypePollutionKey(k)) continue;
+        clonedInks[k] = safeDeepClonePlainValue(v, "skip");
+      }
+      base.inks = clonedInks;
+    } else {
+      delete base.inks;
+    }
+  }
+  return base as unknown as import("@/types").InkManagerConfig;
+};
+
 export function safeShallowClonePlainRecord(
   raw: unknown,
   onThrow: "abort" | "skip" = "abort",
@@ -571,6 +659,12 @@ export const normalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSw
   );
 };
 
+/**
+ * 스와치 엔트리를 예외 없이 정규화한다.
+ * throwing getter·비신뢰 Proxy 예외 포함 모든 오류를 `undefined`로 정규화한다.
+ *
+ * @throws 없음
+ */
 export const tryNormalizeSwatchEntry = (entry: ColorSwatchEntry): NormalizedColorSwatch | undefined => {
   try {
     return normalizeSwatchEntry(entry);

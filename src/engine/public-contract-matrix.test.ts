@@ -5968,7 +5968,7 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         BaseSpot: makeSpot("BaseSpot"),
       };
       let prev = "BaseSpot";
-      for (let i = 0; i < 400; i += 1) {
+      for (let i = 0; i < 15_000; i += 1) {
         const next = `Tint_${i}`;
         deepColors[next] = { kind: "tint", parentName: prev, tint: 90 };
         prev = next;
@@ -6032,6 +6032,80 @@ describe("Patch 51 Public Contract Matrix (M-01..M-08)", () => {
         pages: [{ width: 210, height: 297, columns: 1, gap: 0, children: [cyclicFrame] } as never],
       });
       expect(() => countSwatchReferences(cyclicDoc, "SpotA")).not.toThrow();
+    });
+  });
+
+  describe("Patch 71.1 — Public Contract Matrix (P71.1-M-A..D)", () => {
+    it("P71.1-M-A (Class 1): frame -> table -> row -> cell -> frame cycle terminates across references/normalize/cleanup", async () => {
+      const { countSwatchReferences, findUnusedSwatches } = await import("./color-references");
+      const { collectReferencedInlineIds } = await import("./document-cleanup");
+
+      const frame: Record<string, unknown> = { type: "frame", id: "f-cyc" };
+      const cell: Record<string, unknown> = { type: "td", children: [frame] };
+      const row: Record<string, unknown> = { type: "tr", children: [cell] };
+      const table: Record<string, unknown> = { type: "table", children: [row] };
+      frame.children = table;
+
+      const cyclicDoc = makeMinimalDoc({
+        id: "p71-1-table-cycle",
+        colors: { SpotA: makeSpot("SpotA") },
+        pages: [{ width: 210, height: 297, columns: 1, gap: 0, children: [frame] } as never],
+      });
+
+      expect(() => countSwatchReferences(cyclicDoc, "SpotA")).not.toThrow();
+      expect(() => findUnusedSwatches(cyclicDoc)).not.toThrow();
+      expect(() => normalizeDocumentData(cyclicDoc)).not.toThrow();
+      expect(() => collectReferencedInlineIds(cyclicDoc)).not.toThrow();
+    });
+
+    it("P71.1-M-B (Class 3): assertNoColorSwatchCycle tolerates throwing ownKeys Proxy", async () => {
+      const { synchronizeBookDocument } = await import("./book-sync");
+      const throwingColors = new Proxy({}, {
+        ownKeys() {
+          throw new Error("boom:ownKeys");
+        },
+      });
+      const source = makeMinimalDoc({ id: "src-proxy", colors: throwingColors as never });
+      const target = makeMinimalDoc({ id: "tgt-proxy", colors: {} });
+      expect(() => synchronizeBookDocument(source, target, { colors: true })).not.toThrow();
+    });
+
+    it("P71.1-M-C (Class 3): remapInkOverridesMap reads stateful getter exactly once", async () => {
+      const { remapInkOverridesMap } = await import("./ink-alias");
+      let reads = 0;
+      const statefulEntry: Record<string, unknown> = { solidity: 0.5 };
+      Object.defineProperty(statefulEntry, "boom", {
+        enumerable: true,
+        get() {
+          reads += 1;
+          if (reads === 1) throw new Error("first-read-boom");
+          return true;
+        },
+      });
+      const out = remapInkOverridesMap(
+        { SpotA: statefulEntry },
+        (k) => k,
+        {
+          isEntryValid: () => false,
+          preserveInvalidSurvivingFallback: true,
+        },
+      );
+      expect(reads).toBe(1);
+      expect(out.SpotA?.solidity).toBe(0.5);
+    });
+
+    it("P71.1-M-D (Class 2/3): sanitizeInkManagerScalars(null) and cloneInkManagerConfig/cellDiagonals isolate mutations", async () => {
+      const { sanitizeInkManagerScalars } = await import("./document-normalize");
+      const { cloneInkManagerConfig } = await import("./color-resolver");
+
+      expect(sanitizeInkManagerScalars(null as never)).toEqual({});
+      const original = {
+        allSpotsToProcess: false,
+        inks: { SpotA: { solidity: 0.5, aliasTo: "SpotB" } },
+      };
+      const cloned = cloneInkManagerConfig(original as never)!;
+      cloned.inks!.SpotA!.solidity = 0.99;
+      expect(original.inks.SpotA.solidity).toBe(0.5);
     });
   });
 });

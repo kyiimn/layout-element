@@ -252,9 +252,9 @@ const visitImage = (image: ImageData, mapper: NameMapper, onImage?: (image: Imag
 const visitTableCell = (
   cell: TableCellData,
   mapper: NameMapper,
-  onImage?: (image: ImageData) => void,
-  visited: WeakSet<object> = new WeakSet(),
-  depth = 0,
+  onImage: ((image: ImageData) => void) | undefined,
+  visited: WeakSet<object>,
+  depth: number,
 ): void => {
   if (!cell || typeof cell !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(cell)) return;
   visited.add(cell);
@@ -286,9 +286,9 @@ const visitTableCell = (
 const visitTable = (
   table: TableData,
   mapper: NameMapper,
-  onImage?: (image: ImageData) => void,
-  visited: WeakSet<object> = new WeakSet(),
-  depth = 0,
+  onImage: ((image: ImageData) => void) | undefined,
+  visited: WeakSet<object>,
+  depth: number,
 ): void => {
   if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
   visited.add(table);
@@ -332,9 +332,9 @@ const visitTable = (
 const visitFrame = (
   frame: FrameData,
   mapper: NameMapper,
-  onImage?: (image: ImageData) => void,
-  visited: WeakSet<object> = new WeakSet(),
-  depth = 0,
+  onImage: ((image: ImageData) => void) | undefined,
+  visited: WeakSet<object>,
+  depth: number,
 ): void => {
   if (!frame || typeof frame !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(frame)) return;
   visited.add(frame);
@@ -366,7 +366,7 @@ const visitFrame = (
   } else if (children.type === "image") {
     visitImage(children, mapper, onImage);
   } else if (children.type === "table") {
-    visitTable(children, mapper, onImage);
+    visitTable(children, mapper, onImage, visited, depth + 1);
   }
 };
 
@@ -434,7 +434,7 @@ const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageDa
   visitParagraphStyle(page.paragraphStyle, mapper);
   if (Array.isArray(page.children)) {
     for (const child of page.children) {
-      if (child && typeof child === "object") visitFrame(child, mapper, onImage);
+      if (child && typeof child === "object") visitFrame(child, mapper, onImage, new WeakSet(), 0);
     }
   }
   if (Array.isArray(page.stories)) {
@@ -484,7 +484,7 @@ export const visitDocumentColorSlots = (
     // WU-P58-03 (B-04): document-cleanup.ts와 대칭 — 비정규화 레거시 문서의 doc.children 순회
     for (const frame of doc.children) {
       if (!frame || typeof frame !== "object") continue;
-      visitFrame(frame, mapper, onImage);
+      visitFrame(frame, mapper, onImage, new WeakSet(), 0);
     }
   }
   if (Array.isArray(doc.stories)) {
@@ -508,7 +508,7 @@ export const visitDocumentColorSlots = (
   if (Array.isArray(doc.tableStories)) {
     for (const tableStory of doc.tableStories) {
       if (!tableStory || typeof tableStory !== "object") continue;
-      if (tableStory.table) visitTable(tableStory.table, mapper, onImage);
+      if (tableStory.table) visitTable(tableStory.table, mapper, onImage, new WeakSet(), 0);
     }
   }
 
@@ -552,7 +552,7 @@ export const visitDocumentColorSlots = (
   }
 
   if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
-    for (const [key, value] of Object.entries(doc.inkManager.inks)) {
+    for (const [key, value] of safeObjectEntries(doc.inkManager.inks)) {
       if (key !== "") mapper(key);
       if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
         mapper(value.aliasTo);
@@ -587,7 +587,7 @@ export const visitDocumentColorSlots = (
   }
 
   if (isPlainObjectRecord(doc.colors)) {
-    for (const [swatchKey, entry] of Object.entries(doc.colors)) {
+    for (const [swatchKey, entry] of safeObjectEntries(doc.colors)) {
       if (isForbiddenSwatchKey(swatchKey)) continue;
       if (!isPlainObjectRecord(entry) || !("kind" in entry)) continue;
       if (entry.kind === "tint") {
@@ -635,13 +635,13 @@ const renameColorSetKey = (
   }
   const next: CMYKColorSet = {};
   const sourceEntry = colors[from];
-  for (const [key, value] of Object.entries(colors)) {
+  for (const [key, value] of safeObjectEntries(colors)) {
     if (isForbiddenSwatchKey(key)) continue;
     if (key === from) {
       next[to] = sourceEntry as ColorSwatchEntry;
       continue;
     }
-    next[key] = value;
+    next[key] = value as ColorSwatchEntry;
   }
   return next;
 };
@@ -660,9 +660,9 @@ const removeColorSetKeys = (
 ): CMYKColorSet | undefined => {
   if (!colors) return colors;
   const next: CMYKColorSet = {};
-  for (const [key, value] of Object.entries(colors)) {
+  for (const [key, value] of safeObjectEntries(colors)) {
     if (isForbiddenSwatchKey(key)) continue;
-    if (!removeNames.has(key)) next[key] = value;
+    if (!removeNames.has(key)) next[key] = value as ColorSwatchEntry;
   }
   return next;
 };
@@ -929,10 +929,10 @@ const collectAffectedMixedInkKeys = (
   let changed = true;
   while (changed) {
     changed = false;
-    for (const [key, entry] of Object.entries(doc.colors)) {
+    for (const [key, entry] of safeObjectEntries(doc.colors)) {
       if (isForbiddenSwatchKey(key)) continue;
       if (entry === undefined || affected.has(key)) continue;
-      const normalized = tryNormalizeSwatchEntry(entry);
+      const normalized = tryNormalizeSwatchEntry(entry as ColorSwatchEntry);
       if (normalized === undefined || normalized.kind !== "mixed-ink") continue;
       if (normalized.components.some(
         (comp) =>
@@ -1056,9 +1056,9 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
   let passDegenerateKeys: Set<string>;
   do {
     passDegenerateKeys = new Set<string>();
-    for (const [tintKey, rawEntry] of Object.entries(colors)) {
+    for (const [tintKey, rawEntry] of safeObjectEntries(colors)) {
       if (isForbiddenSwatchKey(tintKey) || tintKey === targetName) continue;
-      const normalized = tryNormalizeSwatchEntry(rawEntry);
+      const normalized = tryNormalizeSwatchEntry(rawEntry as ColorSwatchEntry);
       if (normalized === undefined || normalized.kind !== "tint") continue;
       if (normalized.parentName !== targetName) continue;
 
@@ -1127,7 +1127,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
  */
 const stripForbiddenColorKeys = (doc: DocumentData): void => {
   if (!doc.colors) return;
-  const hasForbidden = Object.keys(doc.colors).some((key) => isForbiddenSwatchKey(key));
+  const hasForbidden = safeObjectKeys(doc.colors).some((key) => isForbiddenSwatchKey(key));
   if (hasForbidden) {
     doc.colors = removeColorSetKeys(doc.colors, new Set());
   }
@@ -1146,9 +1146,9 @@ const expandTintDependents = (
   let changed = true;
   while (changed) {
     changed = false;
-    for (const [key, entry] of Object.entries(colors)) {
+    for (const [key, entry] of safeObjectEntries(colors)) {
       if (isForbiddenSwatchKey(key) || expanded.has(key) || entry === undefined) continue;
-      const norm = tryNormalizeSwatchEntry(entry);
+      const norm = tryNormalizeSwatchEntry(entry as ColorSwatchEntry);
       if (norm?.kind === "tint" && expanded.has(norm.parentName)) {
         expanded.add(key);
         changed = true;
@@ -1211,10 +1211,10 @@ const cleanupDependentsFixpoint = (
 ): void => {
   let currentAffected = new Set<string>(affectedMixed);
   for (;;) {
-    const beforeKeys = doc.colors ? new Set(Object.keys(doc.colors)) : new Set<string>();
+    const beforeKeys = doc.colors ? new Set(safeObjectKeys(doc.colors)) : new Set<string>();
     cleanupTintsAfterReplacement(doc, targetName);
     cleanupMixedInksAfterReplacement(doc, currentAffected, targetName);
-    const afterKeys = doc.colors ? new Set(Object.keys(doc.colors)) : new Set<string>();
+    const afterKeys = doc.colors ? new Set(safeObjectKeys(doc.colors)) : new Set<string>();
     const removed = new Set<string>();
     for (const k of beforeKeys) {
       if (!afterKeys.has(k)) removed.add(k);
@@ -1276,9 +1276,9 @@ export const renameColorInDocumentData = (
       const targetKeyPlate = normalizeSpotPlateKey(to);
       const targetEffectiveSpotName = fromNorm.spotName ?? (canPreserveFromAsSpotName ? from : to);
       const targetPlateKey = normalizeSpotPlateKey(targetEffectiveSpotName);
-      for (const [existingKey, existingRaw] of Object.entries(doc.colors)) {
+      for (const [existingKey, existingRaw] of safeObjectEntries(doc.colors)) {
         if (existingKey === from || isForbiddenSwatchKey(existingKey)) continue;
-        const existingNorm = tryNormalizeSwatchEntry(existingRaw);
+        const existingNorm = tryNormalizeSwatchEntry(existingRaw as ColorSwatchEntry);
         if (
           existingNorm?.kind === "base" &&
           existingNorm.colorType === "spot" &&
@@ -1454,10 +1454,10 @@ export const mergeColorsInDocumentData = (
       }
     }
     const next: CMYKColorSet = {};
-    for (const [key, value] of Object.entries(original)) {
+    for (const [key, value] of safeObjectEntries(original)) {
       if (isForbiddenSwatchKey(key)) continue;
       if (key === targetName) {
-        next[key] = value;
+        next[key] = value as ColorSwatchEntry;
         targetInserted = true;
         continue;
       }
@@ -1468,7 +1468,7 @@ export const mergeColorsInDocumentData = (
         }
         continue;
       }
-      next[key] = value;
+      next[key] = value as ColorSwatchEntry;
     }
     if (!targetInserted && targetEntry !== undefined) {
       next[targetName] = targetEntry;
