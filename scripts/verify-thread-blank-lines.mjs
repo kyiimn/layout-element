@@ -46,8 +46,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -336,7 +334,7 @@ console.log('\n[9] prefix 캐시 재개점 — 빈 라인 경계');
     `${JSON.stringify(serialized())} vs ${JSON.stringify(expected)}`);
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
+console.log(`\n${harness.passCount} passed, ${harness.failCount} failed`);
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(' | ')}`);
   process.exitCode = 1;

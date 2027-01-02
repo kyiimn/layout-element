@@ -1049,7 +1049,7 @@ describe("Patch 73 public contract matrix (P73-M-A ~ P73-M-K)", () => {
       expect(mainRun.stdout).toContain("0 violations");
       const testRun = await runNodeScript(scriptTest);
       expect(testRun.status).toBe(0);
-      expect(testRun.stdout).toContain("PASS (86 blocked, 35 allowed)");
+      expect(testRun.stdout).toContain("PASS (91 blocked, 35 allowed)");
     }, 180_000);
   });
 });

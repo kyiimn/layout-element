@@ -29,7 +29,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -404,7 +403,7 @@ console.log('\n9. 면 걸침 foreign overlay 제외 (V-4·§8.2)');
   check('숨김 걸침은 인쇄 스니펫 0건', hidden.snippets === 0);
 }
 
-console.log(`\n=== ${passed} passed, ${failures.length} failed ===\n`);
+console.log(`\n=== ${harness.passCount} passed, ${failures.length} failed ===\n`);
 if (failures.length > 0) {
   console.error('FAILED:', failures.join(' | '));
   process.exit(1);

@@ -125,4 +125,81 @@ describe("font-loader revision & cache invalidation contract (NG-01/NG-02)", () 
     const secondWidth = engine.getCharWidths("A").rawWidth;
     expect(secondWidth).toBeCloseTo(8, 5);
   });
+
+  it("NGR-04: syncs fontLoader revision on direct layoutText() and drawList calls without reassigning data", () => {
+    let rev = 1;
+    let glyphWidth = 400;
+    const fl: FontLoaderEngine = {
+      ready: true,
+      get revision() {
+        return rev;
+      },
+      init: async () => {},
+      getParsedFont: () => createMockParsedFont(glyphWidth),
+      getFontFamily: () => "DirectFont",
+    };
+    const cr = createMockColorRegistry(1);
+    const resources: EngineResources = {
+      ppm: 4,
+      fontLoader: fl,
+      colorRegistry: cr,
+    };
+
+    const parentFrame = {
+      gridCalculator: null,
+      parent: null,
+      absLeft: 0,
+      absTop: 0,
+      absWidth: 100,
+      absHeight: 50,
+      contentAbsRect: { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 },
+      paddingTop: 0,
+      paddingRight: 0,
+      paddingBottom: 0,
+      paddingLeft: 0,
+      borderRadius: undefined,
+      shape: "rect",
+      absTransform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+    };
+
+    const engine = TextFrameEngine.create({
+      id: "tf-direct-rev",
+      content: "A",
+      styles: [],
+      paragraphs: [],
+      column: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 0 },
+      textStyle: { fontFamily: "DirectFont", fontSize: 10, widthRatio: 1, letterSpacing: 0 },
+      inheritStyle: { parentWidth: 100, parentHeight: 50 },
+      overlayEngines: [],
+      parentAbsRect: { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 },
+      parentFrame: parentFrame as never,
+      resources,
+    });
+
+    engine.layoutStructure();
+    engine.layoutText();
+    const list1 = engine.drawList;
+    expect(engine.getCharWidths("A").rawWidth).toBeCloseTo(4, 5);
+    expect(list1.chars[0]?.widthMm).toBeCloseTo(4, 5);
+
+    // Mutate revision & glyph metric in-place on the SAME FontLoader instance — NO engine.data reassignment!
+    glyphWidth = 900;
+    rev = 2;
+
+    engine.layoutText();
+    const list2 = engine.drawList;
+    expect(engine.getCharWidths("A").rawWidth).toBeCloseTo(9, 5);
+    expect(list2).not.toBe(list1);
+    expect(list2.chars[0]?.widthMm).toBeCloseTo(9, 5);
+
+    // Also test direct `drawList` access without prior `layoutText()`
+    glyphWidth = 600;
+    rev = 3;
+    const list3 = engine.drawList;
+    expect(engine.getCharWidths("A").rawWidth).toBeCloseTo(6, 5);
+    expect(list3).not.toBe(list2);
+    expect(list3.chars[0]?.widthMm).toBeCloseTo(6, 5);
+  });
 });

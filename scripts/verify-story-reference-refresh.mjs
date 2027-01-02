@@ -58,8 +58,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -405,11 +403,11 @@ console.log('\n[5] 직접 유도 메모 — 참조 교체의 stale 위험과 무
 
 // ═══ 종합 ═══
 console.log(`\n${'═'.repeat(60)}`);
-if (failed === 0) {
-  console.log(`ALL PASS — ${passed}항목 (A-6 전제 실증 완료: 진행 경로 확정)`);
+if (harness.failCount === 0) {
+  console.log(`ALL PASS — ${harness.passCount}항목 (A-6 전제 실증 완료: 진행 경로 확정)`);
   console.log('폴백 판정: refreshStoryReference가 스킵 판정 참조 비교를 통과 — §1-b 폴백 불요');
 } else {
-  console.log(`FAILED — ${failed}/${passed + failed}항목`);
+  console.log(`FAILED — ${harness.failCount}/${harness.passCount + harness.failCount}항목`);
   for (const f of failures) console.log(`  - ${f}`);
   console.log('폴백 판정: 전제 실증 실패 — 3종 봉합을 계약으로 굳히는 §1-b 폴백으로 전환');
   process.exit(1);

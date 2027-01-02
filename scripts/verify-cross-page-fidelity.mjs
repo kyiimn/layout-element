@@ -29,7 +29,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 function near(a, b, tol = 1e-4) {
@@ -310,7 +309,7 @@ console.log('10. 스레딩 무수정 — 스팬 텍스트가 넓은 프레임으
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);
-  console.log(`=== Results: ${passed} passed, ${failures.length} failed ===`);
+  console.log(`=== Results: ${harness.passCount} passed, ${failures.length} failed ===`);
   process.exit(1);
 }
-console.log(`=== Results: ${passed} passed, 0 failed ===`);
+console.log(`=== Results: ${harness.passCount} passed, 0 failed ===`);

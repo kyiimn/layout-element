@@ -33,7 +33,6 @@ import { resolveCrossPage } from '../src/engine/cross-page-span.ts';
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
 import { createHarness } from './lib/harness.mjs';
 
-let passed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 function near(a, b, tol = 1e-6) {
@@ -840,7 +839,7 @@ console.log('18. docMeta 스타일 정규화 패리티 — undefined ≡ {} (B-3
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);
-  console.log(`=== Results: ${passed} passed, ${failures.length} failed ===`);
+  console.log(`=== Results: ${harness.passCount} passed, ${failures.length} failed ===`);
   process.exit(1);
 }
-console.log(`=== Results: ${passed} passed, 0 failed ===`);
+console.log(`=== Results: ${harness.passCount} passed, 0 failed ===`);

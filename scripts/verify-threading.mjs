@@ -45,8 +45,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -1636,8 +1634,8 @@ console.log('\n[20] _ccShiftFor contentFrom 보정 — getCharRect 오프셋 공
 }
 
 console.log(`\n${'='.repeat(60)}`);
-console.log(`verify-threading: ${passed} passed, ${failed} failed`);
-if (failed > 0) {
+console.log(`verify-threading: ${harness.passCount} passed, ${harness.failCount} failed`);
+if (harness.failCount > 0) {
   console.log('FAILED:', failures.join(', '));
   process.exit(1);
 }

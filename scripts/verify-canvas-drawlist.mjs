@@ -44,8 +44,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({ red: { c: 0, m: 255, y: 255, k: 0 } });
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -343,8 +341,8 @@ console.log('\n[9] baseline — 명령은 baseline을 내장하지 않고 폰트
     typeof c.lineMaxFontSizeMm === 'number' && c.lineMaxFontSizeMm > 0));
 }
 
-console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (failures.length > 0) {
   console.log('failures:', failures.join(' | '));
 }
-process.exit(failed > 0 ? 1 : 0);
+harness.exit();

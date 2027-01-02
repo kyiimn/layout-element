@@ -51,8 +51,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -450,7 +448,7 @@ function buildDocWithFrameesReturnFramees(frameDefs) {
 }
 
 // ═══ 결과 출력 ═══
-console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (failures.length > 0) {
   console.error('\nFailed items:');
   for (const f of failures) console.error(`  - ${f}`);

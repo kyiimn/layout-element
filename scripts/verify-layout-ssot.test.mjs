@@ -36,13 +36,24 @@ const mustFail = [
   ["components/layout/probe-s9-bracket.ts", 'export const f = () => FontLoader["getInstance"]();'],
   ["components/layout/probe-s9-rename.ts", 'import { FontLoader as FL } from "@/resource"; export const f = () => FL.getInstance();'],
   ["components/layout/probe-s9-alias.ts", "const getFL = FontLoader.getInstance; export const f = () => getFL();"],
+  ["components/layout/probe-s9-ns.ts", "import * as R from '@/resource'; export const f = () => R.FontLoader.getInstance();"],
+  ["components/layout/probe-s9-ctor-alias.ts", "const FL = FontLoader; export const f = () => FL.getInstance();"],
+  ["components/layout/probe-s9-call.ts", "export const f = () => FontLoader.getInstance.call(FontLoader);"],
+  ["components/layout/probe-s9-reflect.ts", "export const f = () => Reflect.apply(FontLoader.getInstance, FontLoader, []);"],
   // S-11a
   ["components/layout/probe-s11a.ts", "export const ppm = 96 / 25.4;"],
   ["edit/probe-s11a.ts", "export const mm = 10 * 25.40;"],
+  ["edit/probe-s11a-number.ts", 'export const mm = Number("25.4");'],
+  ["edit/probe-s11a-parsefloat.ts", 'export const mm = parseFloat("25.4");'],
   // S-12
   ["components/layout/probe-s12.ts", "export const d = (el: Element) => el.closest('x-layout-document');"],
   ["edit/probe-s12-upper.ts", "export const d = (el: Element) => el.closest('X-LAYOUT-DOCUMENT');"],
   ["edit/probe-s12-bracket.ts", "export const d = (el: Element) => el['closest']('x-layout-' + 'document');"],
+  ["edit/probe-s12-raw.ts", "export const d = (el: Element) => el.closest(String.raw`x-layout-document`);"],
+  ["edit/probe-s12-call.ts", "export const d = (el: Element) => el.closest.call(el, 'x-layout-document');"],
+  ["edit/probe-s12-apply.ts", "export const d = (el: Element) => el.closest.apply(el, ['x-layout-document']);"],
+  ["edit/probe-s12-destruct.ts", "export const d = (el: Element) => { const { closest } = el; return closest('x-layout-document'); };"],
+  ["edit/probe-s12-ternary.ts", "export const d = (el: Element, c: boolean) => el.closest(c ? 'x-layout-document' : 'div');"],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -57,6 +68,7 @@ const mustPass = [
   ["resource/font-loader.ts", "export const f = () => FontLoader.getInstance();"],
   ["constants/defaults.ts", "export const MM_PER_INCH = 25.4;"],
   ["components/layout/probe-ok.ts", "export const n = Math.round(10 * ppm); export const d = (el: Element) => el.closest('x-layout-page');"],
+  ["components/layout/probe-ok-num.ts", 'export const n = Number("25.5"); export const d = (el: Element) => el.closest(String.raw`x-layout-page`);'],
 ];
 
 for (const [relPath, code] of mustPass) {

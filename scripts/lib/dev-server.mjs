@@ -18,14 +18,18 @@ export async function probeServer(url, options = {}) {
   const path = options.path ?? '/examples/bench.html';
   const expectedText = options.expectedText ?? '<title>Layout Element Benchmark</title>';
   const timeoutMs = options.timeoutMs ?? 2000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${url}${path}`, { signal: controller.signal });
     if (!res.ok) return false;
     if (!expectedText) return true;
     const text = await res.text();
     return text.includes(expectedText);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -77,7 +81,7 @@ export async function ensureDevServer(options = {}) {
     }
   }
 
-  const detached = mode === 'stdout';
+  const detached = process.platform !== 'win32';
   const server = spawn(
     'npx',
     ['vite', 'dev', '--port', String(port), '--strictPort'],
@@ -89,35 +93,41 @@ export async function ensureDevServer(options = {}) {
   );
 
   let stopped = false;
-  const stop = async () => {
+  const stopProcess = async () => {
     if (stopped) return;
     stopped = true;
     try {
       if (detached && server.pid) {
-        process.kill(-server.pid);
+        process.kill(-server.pid, 'SIGTERM');
       } else {
-        server.kill();
+        server.kill('SIGTERM');
       }
-    } catch {
-      // already exited
+    } catch (err) {
+      if (err?.code !== 'ESRCH') {
+        try { server.kill('SIGTERM'); } catch {}
+      }
     }
   };
 
-  const onSignal = () => {
-    void stop();
+  const onSigInt = () => {
+    void stopProcess();
     process.exit(130);
   };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
+  const onSigTerm = () => {
+    void stopProcess();
+    process.exit(143);
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
 
   const cleanupSignalHandlers = () => {
-    process.off('SIGINT', onSignal);
-    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
   };
 
   const wrappedStop = async () => {
     cleanupSignalHandlers();
-    await stop();
+    await stopProcess();
   };
 
   const baseUrl = `http://localhost:${port}`;
@@ -125,28 +135,32 @@ export async function ensureDevServer(options = {}) {
   if (mode === 'stdout') {
     const resolvedUrl = await new Promise((resolve, reject) => {
       let output = '';
-      const timer = setTimeout(() => {
-        reject(new Error(`Vite dev server timeout after ${stdoutTimeoutMs}ms: ${output}`));
-      }, stdoutTimeoutMs);
+      let timer;
+      const cleanupListeners = () => {
+        if (timer) clearTimeout(timer);
+        server.stdout?.off('data', onData);
+        server.stderr?.off('data', onData);
+        server.off('exit', onExit);
+      };
       const onData = (chunk) => {
         output += chunk.toString();
-        const match = output.match(/Local:\s+(http:\/\/[^\s]+)/);
+        const match = output.match(/Local:\s+(https?:\/\/[^\s]+)/);
         if (match) {
-          clearTimeout(timer);
+          cleanupListeners();
           resolve(match[1].replace(/\/$/, ''));
-          return;
-        }
-        if (output.includes('ready in') || output.includes('localhost')) {
-          clearTimeout(timer);
-          resolve(baseUrl);
         }
       };
+      const onExit = (code) => {
+        cleanupListeners();
+        reject(new Error(`Vite dev server exited early (code=${code}): ${output}`));
+      };
+      timer = setTimeout(() => {
+        cleanupListeners();
+        reject(new Error(`Vite dev server timeout after ${stdoutTimeoutMs}ms: ${output}`));
+      }, stdoutTimeoutMs);
       server.stdout?.on('data', onData);
       server.stderr?.on('data', onData);
-      server.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Vite dev server exited early (code=${code}): ${output}`));
-      });
+      server.once('exit', onExit);
     }).catch(async (err) => {
       await wrappedStop();
       throw err;

@@ -33,117 +33,122 @@ const VERIFY_PAGE = '/examples/bench.html';
 
 const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Layout Element Benchmark</title>' } });
 
-const browser = await launchBrowser();
-const page = await browser.newPage({ viewport: { width: 1800, height: 1500 } });
-const pageErrors = [];
-page.on('pageerror', (e) => pageErrors.push(e.message));
-await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
-await page.waitForFunction(() => document.querySelector('x-layout-document') != null, { timeout: 30000 });
-
 const harness = createHarness();
 const { check, failures } = harness;
+const pageErrors = [];
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ viewport: { width: 1800, height: 1500 } });
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.querySelector('x-layout-document') != null, { timeout: 30000 });
 
-const TEXT = '드래그프레임내부콘텐츠입니다'.repeat(4);
-const TARGET = '타겟페이지텍스트회피검증입니다'.repeat(12);
 
-await page.evaluate(({ TEXT, TARGET }) => {
-  document.querySelectorAll('x-layout-document').forEach(el => el.remove());
-  const docEl = document.createElement('x-layout-document');
-  docEl.id = 'scw-doc';
-  document.body.appendChild(docEl);
-  docEl.crossPageSpan = true;
-  docEl.style.alignSelf = 'flex-start';
-  const mkPage = (n, children, columns = 6) => ({
-    id: `scw-p${n}`, pageNumber: n, width: 190, height: 260, columns, gap: 3,
-    paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
-    paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 }, children,
-  });
-  docEl.data = {
-    id: 'scw-doc', width: 190, height: 260, columns: 6, gap: 3,
-    spreadPages: 2, slotMode: 'positional',
-    paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 },
-    pages: [
-      mkPage(1, [
-        // 비스팬 드래그 대상 (우측 4-5단 → 우측 드래그로 스트래들 → p2 착지)
-        { type: 'frame', id: 'scw-drag', left: 4, top: 12, width: 2, height: 4, zIndex: 9,
-          children: { type: 'text-frame', id: 'scw-drag-text', content: TEXT } },
-      ]),
-      mkPage(2, [
-        // 회피 대상 문단 (p2 전역)
-        { type: 'frame', id: 'scw-target', left: 0, top: 0, width: 4, height: 40, zIndex: 1,
-          children: { type: 'text-frame', id: 'scw-target-text', content: TARGET } },
-      ], 4),
-    ],
-  };
-}, { TEXT, TARGET });
+  const TEXT = '드래그프레임내부콘텐츠입니다'.repeat(4);
+  const TARGET = '타겟페이지텍스트회피검증입니다'.repeat(12);
 
-await page.waitForFunction(() => {
-  const d = document.getElementById('scw-doc');
-  return d && d.ppm && d.editManager != null;
-}, { timeout: 30000 });
-
-async function snap(label) {
-  return page.evaluate((label) => {
-    const docEl = document.getElementById('scw-doc');
-    const drag = docEl.querySelector('x-layout-frame#scw-drag');
-    const target = docEl.querySelector('x-layout-frame#scw-target');
-    const ttf = target.querySelector('x-layout-text-frame');
-    const overlays = ttf?.engine?.data?.overlayEngines ?? [];
-    const dr = drag.getBoundingClientRect();
-    return {
-      label,
-      dragSpan: !!drag.engine?.crossPageSpan,
-      dragSpanOwner: drag.engine?.crossPageSpan?.ownerPageIndex ?? null,
-      dragAbsW: +((drag.engine?.absWidth ?? 0).toFixed(2)),
-      dragDataCrossPage: drag.engine?.data?.crossPage ?? null,
-      targetOverlayCount: overlays.length,
-      targetOverlayWidths: overlays.map(o => +(o?.absRect?.absWidth ?? 0).toFixed(2)),
+  await page.evaluate(({ TEXT, TARGET }) => {
+    document.querySelectorAll('x-layout-document').forEach(el => el.remove());
+    const docEl = document.createElement('x-layout-document');
+    docEl.id = 'scw-doc';
+    document.body.appendChild(docEl);
+    docEl.crossPageSpan = true;
+    docEl.style.alignSelf = 'flex-start';
+    const mkPage = (n, children, columns = 6) => ({
+      id: `scw-p${n}`, pageNumber: n, width: 190, height: 260, columns, gap: 3,
+      paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 }, children,
+    });
+    docEl.data = {
+      id: 'scw-doc', width: 190, height: 260, columns: 6, gap: 3,
+      spreadPages: 2, slotMode: 'positional',
+      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' }, textStyle: { fontSize: 4 },
+      pages: [
+        mkPage(1, [
+          // 비스팬 드래그 대상 (우측 4-5단 → 우측 드래그로 스트래들 → p2 착지)
+          { type: 'frame', id: 'scw-drag', left: 4, top: 12, width: 2, height: 4, zIndex: 9,
+            children: { type: 'text-frame', id: 'scw-drag-text', content: TEXT } },
+        ]),
+        mkPage(2, [
+          // 회피 대상 문단 (p2 전역)
+          { type: 'frame', id: 'scw-target', left: 0, top: 0, width: 4, height: 40, zIndex: 1,
+            children: { type: 'text-frame', id: 'scw-target-text', content: TARGET } },
+        ], 4),
+      ],
     };
-  }, label);
+  }, { TEXT, TARGET });
+
+  await page.waitForFunction(() => {
+    const d = document.getElementById('scw-doc');
+    return d && d.ppm && d.editManager != null;
+  }, { timeout: 30000 });
+
+  async function snap(label) {
+    return page.evaluate((label) => {
+      const docEl = document.getElementById('scw-doc');
+      const drag = docEl.querySelector('x-layout-frame#scw-drag');
+      const target = docEl.querySelector('x-layout-frame#scw-target');
+      const ttf = target.querySelector('x-layout-text-frame');
+      const overlays = ttf?.engine?.data?.overlayEngines ?? [];
+      const dr = drag.getBoundingClientRect();
+      return {
+        label,
+        dragSpan: !!drag.engine?.crossPageSpan,
+        dragSpanOwner: drag.engine?.crossPageSpan?.ownerPageIndex ?? null,
+        dragAbsW: +((drag.engine?.absWidth ?? 0).toFixed(2)),
+        dragDataCrossPage: drag.engine?.data?.crossPage ?? null,
+        targetOverlayCount: overlays.length,
+        targetOverlayWidths: overlays.map(o => +(o?.absRect?.absWidth ?? 0).toFixed(2)),
+      };
+    }, label);
+  }
+
+  await page.evaluate(() => {
+    document.getElementById('scw-doc').editManager.layoutEditMode = { type: 'move' };
+  });
+
+  const grab = await page.evaluate(async () => {
+    const docEl = document.getElementById('scw-doc');
+    const em = docEl.editManager;
+    const frame = docEl.querySelector('x-layout-frame#scw-drag');
+    em.selectLayout(frame);
+    await new Promise(r => setTimeout(r, 200));
+    const r = frame.getBoundingClientRect();
+    return { x: r.right - 10, y: r.top + 10, ppm: docEl.ppm };
+  });
+
+  const before = await snap('before');
+  check('사전: 비스팬·데이터 descriptor 미기입', before.dragSpan === false && before.dragDataCrossPage === null, `span=${before.dragSpan} crossPage=${JSON.stringify(before.dragDataCrossPage)}`);
+
+  // 스트래들: 우단만 p2로 넘김 (좌단 p1 잔류)
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 32 * grab.ppm, grab.y, { steps: 6 });
+  await page.waitForTimeout(200);
+  const straddle = await snap('straddle');
+  check('스트래들: 걸침 프리뷰 활성 (소유 면 p1)', straddle.dragSpan === true && straddle.dragSpanOwner === 0, `span=${straddle.dragSpan} owner=${straddle.dragSpanOwner} w=${straddle.dragAbsW}mm`);
+
+  // 수렴(p2 전면 착지): 좌단이 p2로 넘어감
+  await page.mouse.move(grab.x + 80 * grab.ppm, grab.y, { steps: 8 });
+  await page.waitForTimeout(200);
+  const landed = await snap('landed');
+  check('수렴: 소유 면 p2 전환 (collapse 오버라이드)', landed.dragSpan === true && landed.dragSpanOwner === 1, `span=${landed.dragSpan} owner=${landed.dragSpanOwner} w=${landed.dragAbsW}mm`);
+  check('수렴: 엔진 착지 폭이 p2 4단 2단폭(83.5mm)로 재양자화', Math.abs(landed.dragAbsW - 83.5) < 1.5, `w=${landed.dragAbsW}mm (버그 시 소스 6단 2단폭 54.7mm)`);
+  check('수렴: 대상 문단 회피 오버레이 폭이 83.5mm로 동기화', landed.targetOverlayWidths.length >= 1 && landed.targetOverlayWidths.every(w => Math.abs(w - 83.5) < 1.5), `widths=${JSON.stringify(landed.targetOverlayWidths)}`);
+
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const after = await snap('after');
+  check('커밋: 비걸침 + 콘텐츠·폭 보존 (83.5mm)', after.dragSpan === false && Math.abs(after.dragAbsW - 83.5) < 1.5, `span=${after.dragSpan} w=${after.dragAbsW}mm`);
+
+  check('런타임 에러 없음', pageErrors.length === 0, pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
+
+
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  await stop();
 }
-
-await page.evaluate(() => {
-  document.getElementById('scw-doc').editManager.layoutEditMode = { type: 'move' };
-});
-
-const grab = await page.evaluate(async () => {
-  const docEl = document.getElementById('scw-doc');
-  const em = docEl.editManager;
-  const frame = docEl.querySelector('x-layout-frame#scw-drag');
-  em.selectLayout(frame);
-  await new Promise(r => setTimeout(r, 200));
-  const r = frame.getBoundingClientRect();
-  return { x: r.right - 10, y: r.top + 10, ppm: docEl.ppm };
-});
-
-const before = await snap('before');
-check('사전: 비스팬·데이터 descriptor 미기입', before.dragSpan === false && before.dragDataCrossPage === null, `span=${before.dragSpan} crossPage=${JSON.stringify(before.dragDataCrossPage)}`);
-
-// 스트래들: 우단만 p2로 넘김 (좌단 p1 잔류)
-await page.mouse.move(grab.x, grab.y);
-await page.mouse.down();
-await page.mouse.move(grab.x + 32 * grab.ppm, grab.y, { steps: 6 });
-await page.waitForTimeout(200);
-const straddle = await snap('straddle');
-check('스트래들: 걸침 프리뷰 활성 (소유 면 p1)', straddle.dragSpan === true && straddle.dragSpanOwner === 0, `span=${straddle.dragSpan} owner=${straddle.dragSpanOwner} w=${straddle.dragAbsW}mm`);
-
-// 수렴(p2 전면 착지): 좌단이 p2로 넘어감
-await page.mouse.move(grab.x + 80 * grab.ppm, grab.y, { steps: 8 });
-await page.waitForTimeout(200);
-const landed = await snap('landed');
-check('수렴: 소유 면 p2 전환 (collapse 오버라이드)', landed.dragSpan === true && landed.dragSpanOwner === 1, `span=${landed.dragSpan} owner=${landed.dragSpanOwner} w=${landed.dragAbsW}mm`);
-check('수렴: 엔진 착지 폭이 p2 4단 2단폭(83.5mm)로 재양자화', Math.abs(landed.dragAbsW - 83.5) < 1.5, `w=${landed.dragAbsW}mm (버그 시 소스 6단 2단폭 54.7mm)`);
-check('수렴: 대상 문단 회피 오버레이 폭이 83.5mm로 동기화', landed.targetOverlayWidths.length >= 1 && landed.targetOverlayWidths.every(w => Math.abs(w - 83.5) < 1.5), `widths=${JSON.stringify(landed.targetOverlayWidths)}`);
-
-await page.mouse.up();
-await page.waitForTimeout(400);
-const after = await snap('after');
-check('커밋: 비걸침 + 콘텐츠·폭 보존 (83.5mm)', after.dragSpan === false && Math.abs(after.dragAbsW - 83.5) < 1.5, `span=${after.dragSpan} w=${after.dragAbsW}mm`);
-
-check('런타임 에러 없음', pageErrors.length === 0, pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
-
-await browser.close();
-await stop();
 
 console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (harness.failCount > 0) {

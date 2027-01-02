@@ -968,7 +968,7 @@ describe("Patch 74 public contract matrix (P74-M-A ~ P74-M-K)", () => {
       expect(ssotRun.stdout).toContain("0 violations");
       const ssotTestRun = await runNodeScript(ssotTest);
       expect(ssotTestRun.status).toBe(0);
-      expect(ssotTestRun.stdout).toContain("PASS (86 blocked, 35 allowed)");
+      expect(ssotTestRun.stdout).toContain("PASS (91 blocked, 35 allowed)");
 
       const domFreeRun = await runNodeScript(domFree);
       expect(domFreeRun.status).toBe(0);

@@ -41,7 +41,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -510,7 +509,7 @@ console.log('\n14. spaceBefore 컬럼 첫 줄 생략 & spaceAfter 내부 줄 미
   check('2번째 블록 첫 줄에는 spaceBefore === 3 적용', secondBlockLine?.spaceBefore === 3);
 }
 
-console.log(`\n=== Results: ${passed} passed, ${failures.length} failed ===\n`);
+console.log(`\n=== Results: ${harness.passCount} passed, ${failures.length} failed ===\n`);
 if (failures.length > 0) {
   console.log('Failures:');
   for (const f of failures) console.log(`  - ${f}`);

@@ -51,8 +51,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -428,8 +426,8 @@ console.log('\n[7] 연결선 기하 — edgeIntersection / arrowPoints');
 
 // ═══ 결과 요약 ═══
 console.log(`\n${'═'.repeat(60)}`);
-console.log(`결과: ${passed} passed, ${failed} failed`);
-if (failed > 0) {
+console.log(`결과: ${harness.passCount} passed, ${harness.failCount} failed`);
+if (harness.failCount > 0) {
   console.log(`실패: ${failures.join(', ')}`);
   process.exit(1);
 }

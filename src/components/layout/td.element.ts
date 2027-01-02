@@ -667,25 +667,22 @@ export class LayoutTableCellElement extends HTMLElement {
       { ensureSlot: true },
     );
 
-    if (true) {
-
-      if (!this._labelEl) {
-        this._labelEl = document.createElement('div');
-        this._labelEl.classList.add('type-label');
-        const labelSpan = document.createElement('span');
-        this._labelEl.appendChild(labelSpan);
-        const parentBtn = document.createElement('span');
-        parentBtn.classList.add('parent-btn');
-        parentBtn.textContent = '▲';
-        parentBtn.title = '상위 요소 선택';
-        this._labelEl.appendChild(parentBtn);
-        this._shadowRoot.appendChild(this._labelEl);
-        this._updateLabelText();
-        parentBtn.addEventListener('click', (e: MouseEvent) => {
-          e.stopPropagation();
-          this._selectParent();
-        });
-      }
+    if (!this._labelEl) {
+      this._labelEl = document.createElement('div');
+      this._labelEl.classList.add('type-label');
+      const labelSpan = document.createElement('span');
+      this._labelEl.appendChild(labelSpan);
+      const parentBtn = document.createElement('span');
+      parentBtn.classList.add('parent-btn');
+      parentBtn.textContent = '▲';
+      parentBtn.title = '상위 요소 선택';
+      this._labelEl.appendChild(parentBtn);
+      this._shadowRoot.appendChild(this._labelEl);
+      this._updateLabelText();
+      parentBtn.addEventListener('click', (e: MouseEvent) => {
+        e.stopPropagation();
+        this._selectParent();
+      });
     }
 
     const hostRule = sheet.cssRules[0] as CSSStyleRule;

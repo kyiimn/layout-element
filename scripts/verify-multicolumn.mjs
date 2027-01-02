@@ -29,202 +29,207 @@ const BASE_PORT = 5198;
  */
 const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 
-const browser = await launchBrowser();
-const page = await browser.newPage();
-page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
-await page.goto(`${baseUrl}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
-await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
-
 const harness = createHarness();
 const { check, failures } = harness;
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage();
+  page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
+  await page.goto(`${baseUrl}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const r = await page.evaluate(async () => {
-  const em = window.bench.getEditManager();
-  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
-  const engine = p.engine;
-  em.textEditMode = true;
-  p.editableText = true;
-  await new Promise(r => setTimeout(r, 200));
-  em.focusTextFrame(p);
-  await new Promise(r => setTimeout(r, 200));
-  const controller = em._focusedController;
-  const ta = controller?._textarea;
-  if (!ta) return { error: 'no ta' };
-  const wait2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-  // 신문 형태: 컬럼당 ~18라인, 텍스트 3단 가득
-  const paraFrame = window.bench.getParaFrame();
-  paraFrame.height = 18;
-  const sentence = '신문 기사 본문 문장의 한글 텍스트 예제로 다양한 글자들을 포함하고 있습니다. ';
-  const blocks = [];
-  for (let i = 0; i < 6; i++) blocks.push(sentence.repeat(2));
-  const longText = blocks.join('\n');
-  p.content = longText;
-  p.flushRender();
-  await wait2();
+  const r = await page.evaluate(async () => {
+    const em = window.bench.getEditManager();
+    const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
+    const engine = p.engine;
+    em.textEditMode = true;
+    p.editableText = true;
+    await new Promise(r => setTimeout(r, 200));
+    em.focusTextFrame(p);
+    await new Promise(r => setTimeout(r, 200));
+    const controller = em._focusedController;
+    const ta = controller?._textarea;
+    if (!ta) return { error: 'no ta' };
+    const wait2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-  /**
-   * 렌더 스냅샷 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
-   * canvas 편집 모드(renderMode='canvas' 기본)에서 포커스 문단도 canvas라
-   * span 트리가 없다 — canvas 모드는 drawList 글자 시퀀스(a11y 텍스트)를
-   * 스냅샷으로 쓴다. prefix 캐시 경로 === 전체 재래핑 비교는 양변이 동일
-   * 측정 함수면 표면이 무엇이든 성립한다.
-   */
-  const domColTexts = () => {
-    const a11y = p.querySelector('x-layout-canvas')?.shadowRoot
-      ?.querySelector('div[aria-hidden="false"]')?.textContent ?? '';
-    if (p.querySelector('x-layout-canvas')) return [[a11y]];
-    const cols = [...p.querySelectorAll('x-layout-column')];
-    return cols.map(col => {
-      const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
-      return lines.filter(l => l.style.display !== 'none').map(l =>
-        [...l.querySelectorAll('span[data-source-offset]:not([data-temporary])')].map(s => s.textContent).join('')
-      );
-    });
-  };
-  const engineColLens = () => engine.columnContents.map(col =>
-    col.reduce((s, line) => s + (line?.parts ?? []).reduce((ps, pt) => ps + pt.content.length, 0), 0));
+    // 신문 형태: 컬럼당 ~18라인, 텍스트 3단 가득
+    const paraFrame = window.bench.getParaFrame();
+    paraFrame.height = 18;
+    const sentence = '신문 기사 본문 문장의 한글 텍스트 예제로 다양한 글자들을 포함하고 있습니다. ';
+    const blocks = [];
+    for (let i = 0; i < 6; i++) blocks.push(sentence.repeat(2));
+    const longText = blocks.join('\n');
+    p.content = longText;
+    p.flushRender();
+    await wait2();
 
-  const out = { steps: [] };
-  if (engineColLens()[1] === 0) return { error: 'multi-column not established', lens: engineColLens() };
+    /**
+     * 렌더 스냅샷 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
+     * canvas 편집 모드(renderMode='canvas' 기본)에서 포커스 문단도 canvas라
+     * span 트리가 없다 — canvas 모드는 drawList 글자 시퀀스(a11y 텍스트)를
+     * 스냅샷으로 쓴다. prefix 캐시 경로 === 전체 재래핑 비교는 양변이 동일
+     * 측정 함수면 표면이 무엇이든 성립한다.
+     */
+    const domColTexts = () => {
+      const a11y = p.querySelector('x-layout-canvas')?.shadowRoot
+        ?.querySelector('div[aria-hidden="false"]')?.textContent ?? '';
+      if (p.querySelector('x-layout-canvas')) return [[a11y]];
+      const cols = [...p.querySelectorAll('x-layout-column')];
+      return cols.map(col => {
+        const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
+        return lines.filter(l => l.style.display !== 'none').map(l =>
+          [...l.querySelectorAll('span[data-source-offset]:not([data-temporary])')].map(s => s.textContent).join('')
+        );
+      });
+    };
+    const engineColLens = () => engine.columnContents.map(col =>
+      col.reduce((s, line) => s + (line?.parts ?? []).reduce((ps, pt) => ps + pt.content.length, 0), 0));
 
-  // ── 시나리오 A: 2단 첫 글자 위치 타이핑 (경계) ──
-  const colStartOffset = (colIdx) => {
-    const plain = ta.value;
-    let plainOffset = 0;
-    for (let c = 0; c <= colIdx; c++) {
-      if (c < colIdx) {
-        for (const line of engine.columnContents[c]) {
-          for (const part of line.parts) plainOffset += part.content.length;
-          if (line.endOfBlock && plain[plainOffset] === '\n') plainOffset++;
+    const out = { steps: [] };
+    if (engineColLens()[1] === 0) return { error: 'multi-column not established', lens: engineColLens() };
+
+    // ── 시나리오 A: 2단 첫 글자 위치 타이핑 (경계) ──
+    const colStartOffset = (colIdx) => {
+      const plain = ta.value;
+      let plainOffset = 0;
+      for (let c = 0; c <= colIdx; c++) {
+        if (c < colIdx) {
+          for (const line of engine.columnContents[c]) {
+            for (const part of line.parts) plainOffset += part.content.length;
+            if (line.endOfBlock && plain[plainOffset] === '\n') plainOffset++;
+          }
         }
       }
+      return plainOffset;
+    };
+
+    const typeAt = async (offset, ch) => {
+      const before = ta.value;
+      ta.value = before.slice(0, offset) + ch + before.slice(offset);
+      ta.setSelectionRange(offset + 1, offset + 1);
+      ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return controller._cursorModel.offset;
+    };
+
+    const snapshot = () => JSON.stringify(domColTexts());
+
+    // 시나리오 A: 2단 첫 위치에서 3키
+    let cursor = colStartOffset(1);
+    em.focusTextFrame(p, { cursorOffset: cursor });
+    await wait2();
+    const resultsA = [];
+    for (const ch of ['X', 'Y', 'Z']) {
+      cursor = await typeAt(cursor, ch);
+      resultsA.push({
+        ch,
+        cached: snapshot(),
+        col2First: domColTexts()[1]?.[0]?.slice(0, 8) ?? null,
+        prefixCacheActive: !!engine._prefixCache,
+      });
+      // 각 키 후 전체 재래핑 기준과 비교
+      engine.resetIncrementalState();
+      p.flushRender();
+      await wait2();
+      resultsA[resultsA.length - 1].full = snapshot();
+      resultsA[resultsA.length - 1].match = resultsA[resultsA.length - 1].cached === resultsA[resultsA.length - 1].full;
+      // 다음 키를 위한 커서 재설정 (flush 후 offset 유지됨)
+      em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
+      await wait2();
     }
-    return plainOffset;
-  };
+    out.scenarioA = resultsA;
 
-  const typeAt = async (offset, ch) => {
-    const before = ta.value;
-    ta.value = before.slice(0, offset) + ch + before.slice(offset);
-    ta.setSelectionRange(offset + 1, offset + 1);
-    ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    return controller._cursorModel.offset;
-  };
-
-  const snapshot = () => JSON.stringify(domColTexts());
-
-  // 시나리오 A: 2단 첫 위치에서 3키
-  let cursor = colStartOffset(1);
-  em.focusTextFrame(p, { cursorOffset: cursor });
-  await wait2();
-  const resultsA = [];
-  for (const ch of ['X', 'Y', 'Z']) {
-    cursor = await typeAt(cursor, ch);
-    resultsA.push({
-      ch,
-      cached: snapshot(),
-      col2First: domColTexts()[1]?.[0]?.slice(0, 8) ?? null,
-      prefixCacheActive: !!engine._prefixCache,
-    });
-    // 각 키 후 전체 재래핑 기준과 비교
-    engine.resetIncrementalState();
-    p.flushRender();
+    // 시나리오 B: 2단 중간에서 3키 (경계 아님)
+    const col2Start = colStartOffset(1);
+    const midCol2 = col2Start + Math.floor(engineColLens()[1] / 2);
+    em.focusTextFrame(p, { cursorOffset: midCol2 });
     await wait2();
-    resultsA[resultsA.length - 1].full = snapshot();
-    resultsA[resultsA.length - 1].match = resultsA[resultsA.length - 1].cached === resultsA[resultsA.length - 1].full;
-    // 다음 키를 위한 커서 재설정 (flush 후 offset 유지됨)
-    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
+    const resultsB = [];
+    let cursorB = midCol2;
+    for (const ch of ['가', '나', '다']) {
+      cursorB = await typeAt(cursorB, ch);
+      const cached = snapshot();
+      engine.resetIncrementalState();
+      p.flushRender();
+      await wait2();
+      const full = snapshot();
+      resultsB.push({ ch, match: cached === full });
+      em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
+      await wait2();
+    }
+    out.scenarioB = resultsB;
+
+    // 시나리오 C: 3단 중간 타이핑
+    const col3Start = colStartOffset(2);
+    const midCol3 = col3Start + Math.floor(engineColLens()[2] / 2);
+    em.focusTextFrame(p, { cursorOffset: midCol3 });
     await wait2();
+    const resultsC = [];
+    let cursorC = midCol3;
+    for (const ch of ['R', 'S', 'T']) {
+      cursorC = await typeAt(cursorC, ch);
+      const cached = snapshot();
+      engine.resetIncrementalState();
+      p.flushRender();
+      await wait2();
+      const full = snapshot();
+      resultsC.push({ ch, match: cached === full });
+      em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
+      await wait2();
+    }
+    out.scenarioC = resultsC;
+
+    // 시나리오 D: 2단 중간 + 백스페이스 (삭제 경로)
+    const delCursor = col2Start + Math.floor(engineColLens()[1] / 3);
+    em.focusTextFrame(p, { cursorOffset: delCursor });
+    await wait2();
+    const resultsD = [];
+    for (let i = 0; i < 3; i++) {
+      const before = ta.value;
+      const offset = controller._cursorModel.offset;
+      ta.value = before.slice(0, offset - 1) + before.slice(offset);
+      ta.setSelectionRange(offset - 1, offset - 1);
+      ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const cached = snapshot();
+      engine.resetIncrementalState();
+      p.flushRender();
+      await wait2();
+      const full = snapshot();
+      resultsD.push({ match: cached === full });
+      em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
+      await wait2();
+    }
+    out.scenarioD = resultsD;
+
+    // 원상 복원
+    paraFrame.height = 500;
+
+    return out;
+  });
+
+  if (r.error) { console.log('ERROR:', r.error); throw new Error(String(r.error)); }
+
+  for (const s of r.scenarioA) {
+    check(`A(2단 첫 위치, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match, `cached col2="${s.col2First}"`);
+    check(`A(2단 첫 위치, ${s.ch}): prefix 캐시 동작`, s.prefixCacheActive);
   }
-  out.scenarioA = resultsA;
-
-  // 시나리오 B: 2단 중간에서 3키 (경계 아님)
-  const col2Start = colStartOffset(1);
-  const midCol2 = col2Start + Math.floor(engineColLens()[1] / 2);
-  em.focusTextFrame(p, { cursorOffset: midCol2 });
-  await wait2();
-  const resultsB = [];
-  let cursorB = midCol2;
-  for (const ch of ['가', '나', '다']) {
-    cursorB = await typeAt(cursorB, ch);
-    const cached = snapshot();
-    engine.resetIncrementalState();
-    p.flushRender();
-    await wait2();
-    const full = snapshot();
-    resultsB.push({ ch, match: cached === full });
-    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
-    await wait2();
+  for (const s of r.scenarioB) {
+    check(`B(2단 중간, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match);
   }
-  out.scenarioB = resultsB;
-
-  // 시나리오 C: 3단 중간 타이핑
-  const col3Start = colStartOffset(2);
-  const midCol3 = col3Start + Math.floor(engineColLens()[2] / 2);
-  em.focusTextFrame(p, { cursorOffset: midCol3 });
-  await wait2();
-  const resultsC = [];
-  let cursorC = midCol3;
-  for (const ch of ['R', 'S', 'T']) {
-    cursorC = await typeAt(cursorC, ch);
-    const cached = snapshot();
-    engine.resetIncrementalState();
-    p.flushRender();
-    await wait2();
-    const full = snapshot();
-    resultsC.push({ ch, match: cached === full });
-    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
-    await wait2();
+  for (const s of r.scenarioC) {
+    check(`C(3단 중간, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match);
   }
-  out.scenarioC = resultsC;
-
-  // 시나리오 D: 2단 중간 + 백스페이스 (삭제 경로)
-  const delCursor = col2Start + Math.floor(engineColLens()[1] / 3);
-  em.focusTextFrame(p, { cursorOffset: delCursor });
-  await wait2();
-  const resultsD = [];
-  for (let i = 0; i < 3; i++) {
-    const before = ta.value;
-    const offset = controller._cursorModel.offset;
-    ta.value = before.slice(0, offset - 1) + before.slice(offset);
-    ta.setSelectionRange(offset - 1, offset - 1);
-    ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const cached = snapshot();
-    engine.resetIncrementalState();
-    p.flushRender();
-    await wait2();
-    const full = snapshot();
-    resultsD.push({ match: cached === full });
-    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
-    await wait2();
+  for (let i = 0; i < r.scenarioD.length; i++) {
+    check(`D(2단 중간 백스페이스 #${i + 1}): 캐시 경로 === 전체 재래핑`, r.scenarioD[i].match);
   }
-  out.scenarioD = resultsD;
 
-  // 원상 복원
-  paraFrame.height = 500;
 
-  return out;
-});
-
-if (r.error) { console.log('ERROR:', r.error); process.exit(1); }
-
-for (const s of r.scenarioA) {
-  check(`A(2단 첫 위치, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match, `cached col2="${s.col2First}"`);
-  check(`A(2단 첫 위치, ${s.ch}): prefix 캐시 동작`, s.prefixCacheActive);
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  await stop();
 }
-for (const s of r.scenarioB) {
-  check(`B(2단 중간, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match);
-}
-for (const s of r.scenarioC) {
-  check(`C(3단 중간, ${s.ch}): 캐시 경로 === 전체 재래핑`, s.match);
-}
-for (let i = 0; i < r.scenarioD.length; i++) {
-  check(`D(2단 중간 백스페이스 #${i + 1}): 캐시 경로 === 전체 재래핑`, r.scenarioD[i].match);
-}
-
-await stop();
-await browser.close();
 console.log(failures.length === 0 ? '\nALL PASS' : `\n${failures.length} FAILURES`);
 harness.exit();

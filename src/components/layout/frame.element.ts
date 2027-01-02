@@ -624,53 +624,50 @@ export class LayoutFrameElement extends HTMLElement {
       { ensureSlot: true },
     );
 
-    if (true) {
+    if (!this._labelEl) {
+      this._labelEl = document.createElement('div');
+      this._labelEl.classList.add('type-label');
+      const labelSpan = document.createElement('span');
+      this._labelEl.appendChild(labelSpan);
+      const parentBtn = document.createElement('span');
+      parentBtn.classList.add('parent-btn');
+      parentBtn.textContent = '▲';
+      parentBtn.title = '상위 요소 선택';
+      this._labelEl.appendChild(parentBtn);
+      this._shadowRoot.appendChild(this._labelEl);
+      this._updateLabelText();
+      parentBtn.addEventListener('click', (e: MouseEvent) => {
+        e.stopPropagation();
+        this._selectParent();
+      });
+    }
 
-      if (!this._labelEl) {
-        this._labelEl = document.createElement('div');
-        this._labelEl.classList.add('type-label');
-        const labelSpan = document.createElement('span');
-        this._labelEl.appendChild(labelSpan);
-        const parentBtn = document.createElement('span');
-        parentBtn.classList.add('parent-btn');
-        parentBtn.textContent = '▲';
-        parentBtn.title = '상위 요소 선택';
-        this._labelEl.appendChild(parentBtn);
-        this._shadowRoot.appendChild(this._labelEl);
-        this._updateLabelText();
-        parentBtn.addEventListener('click', (e: MouseEvent) => {
-          e.stopPropagation();
-          this._selectParent();
-        });
+    if (!this._emptyGuideEl) {
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.classList.add('empty-guide');
+      svg.setAttribute('viewBox', '0 0 100 100');
+      svg.setAttribute('preserveAspectRatio', 'none');
+
+      // 대각선 두 개: 좌상→우하, 우상→좌하
+      const diagonals: Array<[number, number, number, number]> = [
+        [0, 0, 100, 100],
+        [100, 0, 0, 100],
+      ];
+      for (const [x1, y1, x2, y2] of diagonals) {
+        const line = document.createElementNS(svgNS, 'line');
+        line.setAttribute('x1', String(x1));
+        line.setAttribute('y1', String(y1));
+        line.setAttribute('x2', String(x2));
+        line.setAttribute('y2', String(y2));
+        line.setAttribute('stroke', '#aaaaaa');
+        line.setAttribute('stroke-width', '1');
+        line.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.appendChild(line);
       }
 
-      if (!this._emptyGuideEl) {
-        const svgNS = 'http://www.w3.org/2000/svg';
-        const svg = document.createElementNS(svgNS, 'svg');
-        svg.classList.add('empty-guide');
-        svg.setAttribute('viewBox', '0 0 100 100');
-        svg.setAttribute('preserveAspectRatio', 'none');
-
-        // 대각선 두 개: 좌상→우하, 우상→좌하
-        const diagonals: Array<[number, number, number, number]> = [
-          [0, 0, 100, 100],
-          [100, 0, 0, 100],
-        ];
-        for (const [x1, y1, x2, y2] of diagonals) {
-          const line = document.createElementNS(svgNS, 'line');
-          line.setAttribute('x1', String(x1));
-          line.setAttribute('y1', String(y1));
-          line.setAttribute('x2', String(x2));
-          line.setAttribute('y2', String(y2));
-          line.setAttribute('stroke', '#aaaaaa');
-          line.setAttribute('stroke-width', '1');
-          line.setAttribute('vector-effect', 'non-scaling-stroke');
-          svg.appendChild(line);
-        }
-
-        this._emptyGuideEl = svg;
-        this._shadowRoot.appendChild(this._emptyGuideEl);
-      }
+      this._emptyGuideEl = svg;
+      this._shadowRoot.appendChild(this._emptyGuideEl);
     }
 
     this._ensureResizeHandles();

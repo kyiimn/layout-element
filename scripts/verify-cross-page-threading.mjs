@@ -32,7 +32,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 function near(a, b, tol = 1e-4) {
@@ -210,4 +209,4 @@ if (failures.length > 0) {
   console.log(`=== Results: ${failures.length} failed ===`);
   process.exit(1);
 }
-console.log(`=== Results: ${passed} passed, 0 failed ===`);
+console.log(`=== Results: ${harness.passCount} passed, 0 failed ===`);

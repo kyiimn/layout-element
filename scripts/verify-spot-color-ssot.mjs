@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-8).
+ * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-8, S-10).
  *
  * 비테스트 `src/**\/*.ts`를 TypeScript AST로 스캔하여:
  * - S-1: plate-identity.ts 외부의 `.normalize("NFC")` / `.normalize()` (기본 NFC) / 브래킷 우회 호출 차단
@@ -123,6 +123,7 @@ function scanFile(file, rel) {
     constArrays: new Map(),
     constObjectLiterals: new Map(),
     datasetAliases: new Set(),
+    arrayAliases: new Set(),
   });
 
   /** scopeStack을 상단→하단으로 조회하되, 중간에 `bindings` 섀도잉이 있으면 undefined. */
@@ -145,11 +146,62 @@ function scanFile(file, rel) {
     }
     return false;
   };
+  const hasArrayAlias = (name) => {
+    for (let i = scopeStack.length - 1; i >= 0; i--) {
+      const scope = scopeStack[i];
+      if (scope.arrayAliases.has(name)) return true;
+      if (scope.bindings.has(name)) return false;
+    }
+    return false;
+  };
   const isUnshadowedGlobal = (name) => {
     for (let i = scopeStack.length - 1; i >= 0; i--) {
       if (scopeStack[i].bindings.has(name)) return false;
     }
     return true;
+  };
+  const GLOBAL_HOSTS = new Set(['globalThis', 'window', 'self']);
+  const isArrayCtorExpr = (expr, depth = 0) => {
+    if (!expr || depth > 8) return false;
+    const u = unwrapExpression(expr);
+    if (!u) return false;
+    if (ts.isIdentifier(u)) {
+      if (u.text === 'Array') return isUnshadowedGlobal('Array');
+      return hasArrayAlias(u.text);
+    }
+    if (ts.isPropertyAccessExpression(u) || ts.isElementAccessExpression(u)) {
+      const recv = unwrapExpression(u.expression);
+      const member = extractMemberName(u);
+      return (
+        member === 'Array' &&
+        ts.isIdentifier(recv) &&
+        GLOBAL_HOSTS.has(recv.text) &&
+        isUnshadowedGlobal(recv.text)
+      );
+    }
+    return false;
+  };
+  const isArrayIsArrayRef = (expr, depth = 0) => {
+    if (!expr || depth > 8) return false;
+    const u = unwrapExpression(expr);
+    if (!u) return false;
+    if (ts.isConditionalExpression(u)) {
+      return isArrayIsArrayRef(u.whenTrue, depth + 1) || isArrayIsArrayRef(u.whenFalse, depth + 1);
+    }
+    if (
+      ts.isBinaryExpression(u) &&
+      (u.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        u.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      return isArrayIsArrayRef(u.left, depth + 1) || isArrayIsArrayRef(u.right, depth + 1);
+    }
+    if (ts.isIdentifier(u)) {
+      return resolveAlias(u.text) === 'Array.isArray';
+    }
+    if (ts.isPropertyAccessExpression(u) || ts.isElementAccessExpression(u)) {
+      return extractMemberName(u) === 'isArray' && isArrayCtorExpr(u.expression, depth + 1);
+    }
+    return false;
   };
 
   const fold = createStaticStringFolder(scopeStack);
@@ -522,11 +574,13 @@ function scanFile(file, rel) {
         const initRecvResolved = initRecvName
           ? (resolveAlias(initRecvName) ?? initRecvName)
           : undefined;
-        if (initRecvResolved === 'ColorRegistry' && memberName === 'getInstance') {
+        if (isArrayCtorExpr(init)) {
+          topScope.arrayAliases.add(name);
+        } else if (initRecvResolved === 'ColorRegistry' && memberName === 'getInstance') {
           topScope.localAliases.set(name, 'ColorRegistry.getInstance');
         } else if (initRecvName === 'Math' && isUnshadowedGlobal('Math') && memberName === 'ceil') {
           topScope.localAliases.set(name, 'Math.ceil');
-        } else if (initRecvName === 'Array' && isUnshadowedGlobal('Array') && memberName === 'isArray') {
+        } else if (isArrayIsArrayRef(init)) {
           topScope.localAliases.set(name, 'Array.isArray');
         } else if (
           memberName &&
@@ -551,7 +605,7 @@ function scanFile(file, rel) {
         const initIsForbiddenKeys =
           typeof initIdentName === 'string' && /^FORBIDDEN_.*_KEYS$/.test(initIdentName);
         const initIsMath = initIdentName === 'Math' && isUnshadowedGlobal('Math');
-        const initIsArray = initIdentName === 'Array' && isUnshadowedGlobal('Array');
+        const initIsArray = isArrayCtorExpr(initUnwrapped);
         const initIsColorRegistry =
           initIdentName !== undefined &&
           (resolveAlias(initIdentName) ?? initIdentName) === 'ColorRegistry';
@@ -945,15 +999,16 @@ function scanFile(file, rel) {
     // S-10: src/engine/spot-color/ 내 원시 Array.isArray 호출 금지 (safe-record.ts 제외)
     if (rel.startsWith('engine/spot-color/') && !S10_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
       const callee = unwrapExpression(node.expression);
-      const isDirectS10 =
+      const isDirectOrConditionalS10 = isArrayIsArrayRef(callee);
+      const isFnMethodS10 =
         (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
-        extractMemberName(callee) === 'isArray' &&
-        ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'Array' &&
-        isUnshadowedGlobal('Array');
-      const isAliasedS10 =
-        ts.isIdentifier(callee) && resolveAlias(callee.text) === 'Array.isArray';
-      if (isDirectS10 || isAliasedS10) {
+        FN_INVOKE_METHODS.has(extractMemberName(callee)) &&
+        isArrayIsArrayRef(callee.expression);
+      const isReflectApplyS10 =
+        matchBuiltinMethodCallee(callee, 'Reflect', new Set(['apply'])) === 'apply' &&
+        node.arguments.length >= 1 &&
+        isArrayIsArrayRef(node.arguments[0]);
+      if (isDirectOrConditionalS10 || isFnMethodS10 || isReflectApplyS10) {
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
         violations.push(`S-10 ${rel}:${line} — src/engine/spot-color/ 내 원시 Array.isArray 사용 금지 (safeIsArray 사용 필수)`);
       }

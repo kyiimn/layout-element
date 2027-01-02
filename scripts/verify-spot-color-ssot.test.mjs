@@ -136,6 +136,12 @@ const mustFail = [
   ["engine/spot-color/foo-bracket.ts", 'export const f = (x: unknown) => Array["isArray"](x);'],
   ["engine/spot-color/foo-destruct.ts", 'const { isArray } = Array; export const f = (x: unknown) => isArray(x);'],
   ["engine/spot-color/foo-alias.ts", 'const checkArr = Array.isArray; export const f = (x: unknown) => checkArr(x);'],
+  // S-10 (NGR-06) bypass hardening
+  ["engine/spot-color/foo-globalthis.ts", 'export const f = (x: unknown) => globalThis.Array.isArray(x);'],
+  ["engine/spot-color/foo-reflect.ts", 'export const f = (x: unknown) => Reflect.apply(Array.isArray, null, [x]);'],
+  ["engine/spot-color/foo-call.ts", 'export const f = (x: unknown) => Array.isArray.call(null, x);'],
+  ["engine/spot-color/foo-ctor-alias.ts", 'const A = Array; export const f = (x: unknown) => A.isArray(x);'],
+  ["engine/spot-color/foo-cond.ts", 'export const f = (c: boolean, x: unknown) => (c ? Array.isArray : safeIsArray)(x);'],
 ];
 
 for (const [relPath, code] of mustFail) {

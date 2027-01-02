@@ -697,6 +697,7 @@ export class TextFrameEngine {
    */
   get drawList(): TextFrameDrawList {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
+    this._syncFontLoaderRevision(this._resources.fontLoader);
     const layoutHash = this._computeLayoutInputHash();
     const paintKey = buildPaintCacheKey(
       this._resources.colorRegistry,
@@ -4921,6 +4922,7 @@ export class TextFrameEngine {
       // 패밀리 교체가 재래핑 0회(글자 폭이 폰트별 상이하므로 stale 배치 —
       // docs/PERFORMANCE.md §2.11 사례).
       "ffn:" + (this.effectiveTextStyle.fontFamily ?? ""),
+      "fl:" + getFontLoaderRevision(this._resources.fontLoader),
       "ph:" + (this._inheritStyle?.parentHeight ?? 0),
       // charOffsets(정렬), alignOffsetMm(수직 정렬), free regions(들여쓰기)에
       // 반영되는 필드. DOM 경로에서는 data setter가 resetIncrementalState()로
@@ -4978,6 +4980,7 @@ export class TextFrameEngine {
     if (!this._data.parentFrame) {
       throw createNoParentError('TextFrameEngine', 'appendChildContentEngine');
     }
+    this._syncFontLoaderRevision(this._resources.fontLoader);
     if (!this._isMeasuringContentHeight) {
       this._measuredContentHeightCache = null;
     }

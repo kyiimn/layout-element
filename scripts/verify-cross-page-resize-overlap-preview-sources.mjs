@@ -30,164 +30,169 @@ const VERIFY_PAGE = '/examples/bench.html';
 
 const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Layout Element Benchmark</title>' } });
 
-const browser = await launchBrowser();
-const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
-const pageErrors = [];
-page.on('pageerror', (err) => pageErrors.push(err.message));
-await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
-await page.waitForFunction(
-  () => document.querySelector('x-layout-document') != null,
-  { timeout: 30_000 },
-);
-
 const harness = createHarness();
 const { check, failures } = harness;
+const pageErrors = [];
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(
+    () => document.querySelector('x-layout-document') != null,
+    { timeout: 30_000 },
+  );
 
-const TEXT = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(4);
 
-// ── 픽스처 빌더 ──────────────────────────────────────────────────────────────
-// sourceKind: 'text-frame' | 'empty-frame' — p2의 고-z foreign overlay source.
-async function buildFixture(sourceKind, sourceId) {
-  const srcId = `${sourceId}`;
-  return page.evaluate(({ TEXT, sourceKind, srcId }) => {
-    document.querySelectorAll('x-layout-document').forEach((el) => el.remove());
-    const docEl = document.createElement('x-layout-document');
-    docEl.id = 'rzo-src-doc';
-    document.body.appendChild(docEl);
-    docEl.crossPageSpan = true;
-    docEl.style.alignSelf = 'flex-start';
-    docEl.style.transform = 'scale(0.45)';
-    docEl.style.transformOrigin = 'top left';
+  const TEXT = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(4);
 
-    const mkPage = (n, children) => ({
-      id: `rzo-src-p${n}`, pageNumber: n, width: 190, height: 260, columns: 6, gap: 3,
-      paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
-      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
-      textStyle: { fontSize: 4 }, children,
-    });
+  // ── 픽스처 빌더 ──────────────────────────────────────────────────────────────
+  // sourceKind: 'text-frame' | 'empty-frame' — p2의 고-z foreign overlay source.
+  async function buildFixture(sourceKind, sourceId) {
+    const srcId = `${sourceId}`;
+    return page.evaluate(({ TEXT, sourceKind, srcId }) => {
+      document.querySelectorAll('x-layout-document').forEach((el) => el.remove());
+      const docEl = document.createElement('x-layout-document');
+      docEl.id = 'rzo-src-doc';
+      document.body.appendChild(docEl);
+      docEl.crossPageSpan = true;
+      docEl.style.alignSelf = 'flex-start';
+      docEl.style.transform = 'scale(0.45)';
+      docEl.style.transformOrigin = 'top left';
 
-    // p2의 고-z foreign overlay source (텍스트 프레임 또는 빈 프레임).
-    const sourceChild = sourceKind === 'text-frame'
-      ? { type: 'frame', id: `${srcId}-frame`, left: 0, top: 0, width: 3, height: 20, zIndex: 5,
-          children: { type: 'text-frame', id: `${srcId}-text`, content: TEXT } }
-      : { type: 'frame', id: `${srcId}-frame`, left: 0, top: 0, width: 3, height: 20, zIndex: 5 };
+      const mkPage = (n, children) => ({
+        id: `rzo-src-p${n}`, pageNumber: n, width: 190, height: 260, columns: 6, gap: 3,
+        paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+        paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+        textStyle: { fontSize: 4 }, children,
+      });
 
-    docEl.data = {
-      id: 'rzo-src-doc',
-      width: 190, height: 260, columns: 6, gap: 3,
-      spreadPages: 3, slotMode: 'positional',
-      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
-      textStyle: { fontSize: 4 },
-      pages: [
-        mkPage(1, [
-          // 우측 리사이즈로 p2로 걸침 전환할 텍스트 프레임 (우측 절반 점유).
-          {
-            type: 'frame', id: 'rzo-src-target-frame', left: 3, top: 0, width: 3, height: 20, zIndex: 1,
-            children: { type: 'text-frame', id: 'rzo-src-target', content: TEXT },
-          },
-        ]),
-        mkPage(2, [sourceChild]),
-        mkPage(3, []),
-      ],
-    };
-  }, { TEXT, sourceKind, srcId });
-}
+      // p2의 고-z foreign overlay source (텍스트 프레임 또는 빈 프레임).
+      const sourceChild = sourceKind === 'text-frame'
+        ? { type: 'frame', id: `${srcId}-frame`, left: 0, top: 0, width: 3, height: 20, zIndex: 5,
+            children: { type: 'text-frame', id: `${srcId}-text`, content: TEXT } }
+        : { type: 'frame', id: `${srcId}-frame`, left: 0, top: 0, width: 3, height: 20, zIndex: 5 };
 
-// ── 단일 source 시나리오 실행 ────────────────────────────────────────────────
-async function runSourceScenario(sourceKind, sourceId, label) {
-  await buildFixture(sourceKind, sourceId);
-
-  await page.waitForFunction(() => {
-    const d = document.getElementById('rzo-src-doc');
-    return d && d.ppm && d.editManager != null;
-  }, { timeout: 30_000 });
-  await page.evaluate(() => {
-    const docEl = document.getElementById('rzo-src-doc');
-    docEl.editManager.setScale(0.45);
-    docEl.editManager.layoutEditMode = { type: 'move' };
-  });
-  await page.waitForTimeout(400);
-
-  // 사전: 비접촉(비걸침) — 문단 overlayEngines 비어 있음.
-  const pre = await page.evaluate(() => {
-    const tf = document.getElementById('rzo-src-doc').querySelector('x-layout-frame#rzo-src-target-frame x-layout-text-frame');
-    return { names: (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name) };
-  });
-  check(`${label}: 사전 비걸침 문단 overlayEngines 비어 있음`,
-    pre.names.length === 0, `names=${JSON.stringify(pre.names)}`);
-
-  // 우측 리사이즈 핸들 확보.
-  const handle = await page.evaluate(async () => {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const docEl = document.getElementById('rzo-src-doc');
-    const em = docEl.editManager;
-    const frame = docEl.querySelector('x-layout-frame#rzo-src-target-frame');
-    em.selectLayout(frame);
-    await sleep(200);
-    const h = frame.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
-    if (!h) return null;
-    const hr = h.getBoundingClientRect();
-    return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
-  });
-  check(`${label}: 우측 리사이즈 핸들 확보`, handle !== null, handle ? 'ok' : 'no-handle');
-
-  let midNames = null;
-  if (handle) {
-    const rects = await page.evaluate(() => {
-      const docEl = document.getElementById('rzo-src-doc');
-      const p1 = docEl.querySelector('x-layout-page#rzo-src-p1').getBoundingClientRect();
-      const p2 = docEl.querySelector('x-layout-page#rzo-src-p2').getBoundingClientRect();
-      return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
-    });
-    const targetX = rects.p1Left + (190 + 62.7) * rects.ppm;
-    await page.mouse.move(handle.hx, handle.hy);
-    await page.mouse.down();
-    await page.mouse.move((handle.hx + targetX) / 2, handle.hy, { steps: 4 });
-    await page.mouse.move(targetX, handle.hy, { steps: 8 });
-    await page.waitForTimeout(200);
-
-    const mid = await page.evaluate(() => {
-      const docEl = document.getElementById('rzo-src-doc');
-      const frame = docEl.querySelector('x-layout-frame#rzo-src-target-frame');
-      const tf = frame.querySelector('x-layout-text-frame');
-      const span = frame.engine?.crossPageSpan ?? null;
-      const names = (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name);
-      return { spanAlive: !!span, totalColumns: span?.totalColumns ?? null, names };
-    });
-    midNames = mid.names;
-    check(`${label}: 드래그 중 걸침 프리뷰 활성 (스팬 폭 재래핑)`,
-      mid.spanAlive === true && (mid.totalColumns ?? 0) === 5,
-      `alive=${mid.spanAlive} total=${mid.totalColumns}`);
-
-    // 핵심 단언: 드래그 중 타 면 프레임(텍스트/빈 프레임)이 foreign overlay로 주입.
-    check(`${label}: 드래그 중 타 면 프레임 foreign overlay 주입 (제스처 중 오버랩 회피)`,
-      mid.names.includes('TransientOverlay'),
-      `names=${JSON.stringify(mid.names)}`);
-
-    await page.mouse.up();
-    await page.waitForTimeout(400);
+      docEl.data = {
+        id: 'rzo-src-doc',
+        width: 190, height: 260, columns: 6, gap: 3,
+        spreadPages: 3, slotMode: 'positional',
+        paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+        textStyle: { fontSize: 4 },
+        pages: [
+          mkPage(1, [
+            // 우측 리사이즈로 p2로 걸침 전환할 텍스트 프레임 (우측 절반 점유).
+            {
+              type: 'frame', id: 'rzo-src-target-frame', left: 3, top: 0, width: 3, height: 20, zIndex: 1,
+              children: { type: 'text-frame', id: 'rzo-src-target', content: TEXT },
+            },
+          ]),
+          mkPage(2, [sourceChild]),
+          mkPage(3, []),
+        ],
+      };
+    }, { TEXT, sourceKind, srcId });
   }
 
-  // 커밋 후 대조.
-  const post = await page.evaluate(() => {
-    const tf = document.getElementById('rzo-src-doc').querySelector('x-layout-frame#rzo-src-target-frame x-layout-text-frame');
-    return { names: (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name) };
-  });
-  check(`${label}: 커밋 후 타 면 프레임 foreign overlay 주입 (기존 정상 동작 대조)`,
-    post.names.includes('TransientOverlay'),
-    `names=${JSON.stringify(post.names)}`);
+  // ── 단일 source 시나리오 실행 ────────────────────────────────────────────────
+  async function runSourceScenario(sourceKind, sourceId, label) {
+    await buildFixture(sourceKind, sourceId);
 
-  return midNames;
+    await page.waitForFunction(() => {
+      const d = document.getElementById('rzo-src-doc');
+      return d && d.ppm && d.editManager != null;
+    }, { timeout: 30_000 });
+    await page.evaluate(() => {
+      const docEl = document.getElementById('rzo-src-doc');
+      docEl.editManager.setScale(0.45);
+      docEl.editManager.layoutEditMode = { type: 'move' };
+    });
+    await page.waitForTimeout(400);
+
+    // 사전: 비접촉(비걸침) — 문단 overlayEngines 비어 있음.
+    const pre = await page.evaluate(() => {
+      const tf = document.getElementById('rzo-src-doc').querySelector('x-layout-frame#rzo-src-target-frame x-layout-text-frame');
+      return { names: (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name) };
+    });
+    check(`${label}: 사전 비걸침 문단 overlayEngines 비어 있음`,
+      pre.names.length === 0, `names=${JSON.stringify(pre.names)}`);
+
+    // 우측 리사이즈 핸들 확보.
+    const handle = await page.evaluate(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const docEl = document.getElementById('rzo-src-doc');
+      const em = docEl.editManager;
+      const frame = docEl.querySelector('x-layout-frame#rzo-src-target-frame');
+      em.selectLayout(frame);
+      await sleep(200);
+      const h = frame.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check(`${label}: 우측 리사이즈 핸들 확보`, handle !== null, handle ? 'ok' : 'no-handle');
+
+    let midNames = null;
+    if (handle) {
+      const rects = await page.evaluate(() => {
+        const docEl = document.getElementById('rzo-src-doc');
+        const p1 = docEl.querySelector('x-layout-page#rzo-src-p1').getBoundingClientRect();
+        const p2 = docEl.querySelector('x-layout-page#rzo-src-p2').getBoundingClientRect();
+        return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+      });
+      const targetX = rects.p1Left + (190 + 62.7) * rects.ppm;
+      await page.mouse.move(handle.hx, handle.hy);
+      await page.mouse.down();
+      await page.mouse.move((handle.hx + targetX) / 2, handle.hy, { steps: 4 });
+      await page.mouse.move(targetX, handle.hy, { steps: 8 });
+      await page.waitForTimeout(200);
+
+      const mid = await page.evaluate(() => {
+        const docEl = document.getElementById('rzo-src-doc');
+        const frame = docEl.querySelector('x-layout-frame#rzo-src-target-frame');
+        const tf = frame.querySelector('x-layout-text-frame');
+        const span = frame.engine?.crossPageSpan ?? null;
+        const names = (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name);
+        return { spanAlive: !!span, totalColumns: span?.totalColumns ?? null, names };
+      });
+      midNames = mid.names;
+      check(`${label}: 드래그 중 걸침 프리뷰 활성 (스팬 폭 재래핑)`,
+        mid.spanAlive === true && (mid.totalColumns ?? 0) === 5,
+        `alive=${mid.spanAlive} total=${mid.totalColumns}`);
+
+      // 핵심 단언: 드래그 중 타 면 프레임(텍스트/빈 프레임)이 foreign overlay로 주입.
+      check(`${label}: 드래그 중 타 면 프레임 foreign overlay 주입 (제스처 중 오버랩 회피)`,
+        mid.names.includes('TransientOverlay'),
+        `names=${JSON.stringify(mid.names)}`);
+
+      await page.mouse.up();
+      await page.waitForTimeout(400);
+    }
+
+    // 커밋 후 대조.
+    const post = await page.evaluate(() => {
+      const tf = document.getElementById('rzo-src-doc').querySelector('x-layout-frame#rzo-src-target-frame x-layout-text-frame');
+      return { names: (tf.engine?.data?.overlayEngines ?? []).map((o) => o.constructor.name) };
+    });
+    check(`${label}: 커밋 후 타 면 프레임 foreign overlay 주입 (기존 정상 동작 대조)`,
+      post.names.includes('TransientOverlay'),
+      `names=${JSON.stringify(post.names)}`);
+
+    return midNames;
+  }
+
+  await runSourceScenario('text-frame', 'rzo-src-text', '텍스트 프레임 source');
+  await runSourceScenario('empty-frame', 'rzo-src-empty', '빈 프레임 source');
+
+  check('런타임 에러 없음', pageErrors.length === 0,
+    pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
+
+
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  await stop();
 }
-
-await runSourceScenario('text-frame', 'rzo-src-text', '텍스트 프레임 source');
-await runSourceScenario('empty-frame', 'rzo-src-empty', '빈 프레임 source');
-
-check('런타임 에러 없음', pageErrors.length === 0,
-  pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
-
-await browser.close();
-await stop();
 
 console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (harness.failCount > 0) {

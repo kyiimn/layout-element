@@ -23,56 +23,61 @@ const BASE_PORT = 5201;
 const VERIFY_PAGE = '/examples/document-edit-verify.html';
 const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Document Edit Verify</title>' } });
 
-const browser = await launchBrowser();
-const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
-const pageErrors = [];
-page.on('pageerror', (err) => pageErrors.push(err.message));
-await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
-await page.waitForFunction(
-  () => document.getElementById('ready-flag')?.textContent === 'DOC_VERIFY_READY',
-  { timeout: 30_000 },
-);
-await page.waitForTimeout(500);
-
 const harness = createHarness();
 const { check, failures } = harness;
+const pageErrors = [];
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(
+    () => document.getElementById('ready-flag')?.textContent === 'DOC_VERIFY_READY',
+    { timeout: 30_000 },
+  );
+  await page.waitForTimeout(500);
 
-const rectOf = (id) => page.evaluate((elId) => {
-  const r = document.getElementById(elId).getBoundingClientRect();
-  return { x: r.x, y: r.y, w: r.width, h: r.height };
-}, id);
 
-// ── 회전 frame → p2로 드래그 ──────────────────────────────
-await page.evaluate(() => { document.getElementById('frame-move').rotation = 30; });
-await page.evaluate(() => {
-  const em = document.getElementById('doc').editManager;
-  em.selectLayoutExclusive(document.getElementById('frame-move'));
-  em.layoutEditMode = { type: 'move' };
-});
-const fr = await rectOf('frame-move');
-const p2 = await rectOf('doc-p2');
-await page.mouse.move(fr.x + fr.w / 2, fr.y + fr.h / 2);
-await page.mouse.down();
-await page.mouse.move(p2.x + p2.w * 0.3, p2.y + p2.h * 0.4, { steps: 8 });
-await page.waitForTimeout(150);
-await page.mouse.up();
-await page.waitForTimeout(200);
+  const rectOf = (id) => page.evaluate((elId) => {
+    const r = document.getElementById(elId).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  }, id);
 
-const after = await page.evaluate(() => {
-  const f = document.getElementById('frame-move');
-  const p = f.closest('x-layout-page');
-  return { page: p ? p.id : null, rotation: f.rotation, position: f.position, left: f.left, top: f.top };
-});
-check('회전 frame: p1 → p2 이동', after.page === 'doc-p2', `page=${after.page}`);
-check('회전 frame: rotation 보존', after.rotation === 30, `rotation=${after.rotation}`);
-check('회전 frame: position 유지', after.position === 'static', `position=${after.position}`);
-check('회전 static frame: 단/라인 정수 스냅', Number.isInteger(after.left) && Number.isInteger(after.top),
-  `left=${after.left} top=${after.top}`);
-check('런타임 에러 없음', pageErrors.length === 0,
-  pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
+  // ── 회전 frame → p2로 드래그 ──────────────────────────────
+  await page.evaluate(() => { document.getElementById('frame-move').rotation = 30; });
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.selectLayoutExclusive(document.getElementById('frame-move'));
+    em.layoutEditMode = { type: 'move' };
+  });
+  const fr = await rectOf('frame-move');
+  const p2 = await rectOf('doc-p2');
+  await page.mouse.move(fr.x + fr.w / 2, fr.y + fr.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(p2.x + p2.w * 0.3, p2.y + p2.h * 0.4, { steps: 8 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
 
-await browser.close();
-await stop();
+  const after = await page.evaluate(() => {
+    const f = document.getElementById('frame-move');
+    const p = f.closest('x-layout-page');
+    return { page: p ? p.id : null, rotation: f.rotation, position: f.position, left: f.left, top: f.top };
+  });
+  check('회전 frame: p1 → p2 이동', after.page === 'doc-p2', `page=${after.page}`);
+  check('회전 frame: rotation 보존', after.rotation === 30, `rotation=${after.rotation}`);
+  check('회전 frame: position 유지', after.position === 'static', `position=${after.position}`);
+  check('회전 static frame: 단/라인 정수 스냅', Number.isInteger(after.left) && Number.isInteger(after.top),
+    `left=${after.left} top=${after.top}`);
+  check('런타임 에러 없음', pageErrors.length === 0,
+    pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
+
+
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  await stop();
+}
 
 console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (harness.failCount > 0) {

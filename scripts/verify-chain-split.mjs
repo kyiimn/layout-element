@@ -44,8 +44,6 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passed = 0;
-let failed = 0;
 const harness = createHarness();
 const { check, failures } = harness;
 
@@ -443,8 +441,8 @@ console.log('\n[8] printPostData 패리티 (자동 vs 명시적)');
   check('print 좌표 패리티 (자동 체인 === 명시적 체인)', parityOk);
 }
 
-console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
-if (failed > 0) {
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+if (harness.failCount > 0) {
   console.log(`Failures: ${failures.join(' | ')}`);
   process.exit(1);
 }
