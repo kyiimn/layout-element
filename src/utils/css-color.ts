@@ -1,4 +1,4 @@
-import { ColorRegistry } from "@/resource";
+import { findHostDocument, getDefaultColorRegistry } from "@/utils/host-context";
 import {
   isSkippableShapePaintColorName,
   normalizeLookupColorName,
@@ -26,10 +26,10 @@ export type DomOverprintOptions = {
  */
 export const DOM_COLOR_BACKEND: SurfacePaintColorBackend = {
   getCssColor(colorName, tint) {
-    return ColorRegistry.getInstance().getCSSColor(colorName, tint);
+    return getDefaultColorRegistry().getCSSColor(colorName, tint);
   },
   getPrintColorSpec(colorName, options) {
-    return ColorRegistry.getInstance().getPrintColorSpec(colorName, options);
+    return getDefaultColorRegistry().getPrintColorSpec(colorName, options);
   },
 };
 
@@ -45,8 +45,8 @@ export const DOM_COLOR_BACKEND: SurfacePaintColorBackend = {
 export const resolveDomOverprintOptions = (
   el?: Element | null,
 ): DomOverprintOptions | undefined => {
-  if (!el || typeof el.closest !== "function") return undefined;
-  const doc = el.closest("x-layout-document") as { inkManager?: InkManagerConfig } | null;
+  if (!el) return undefined;
+  const doc = findHostDocument(el);
   const inkManager = doc?.inkManager;
   if (!inkManager) return undefined;
   return { inkManager, applyInkManagerOverrides: true };
@@ -228,7 +228,7 @@ export const resolveTextFillCssColor = (
  */
 export const getActiveColorRevision = (
   registry?: { revision?: number },
-): number => registry ? (registry.revision ?? 0) : ColorRegistry.getInstance().revision;
+): number => registry ? (registry.revision ?? 0) : getDefaultColorRegistry().revision;
 
 /**
  * 노트/본문 캐럿 CSS 색상을 안전하게 해석한다.

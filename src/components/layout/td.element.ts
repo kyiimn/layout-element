@@ -8,6 +8,7 @@ import {
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
+import { resolveHostPpm } from "@/utils/host-context";
 import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, applyDomBackgroundPaint, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
@@ -642,7 +643,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }
       el = el.parentElement;
     }
-    return DEFAULT_PPM;
+    return resolveHostPpm(this, DEFAULT_PPM);
   }
 
   private _applyStyle(): void {

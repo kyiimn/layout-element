@@ -7,7 +7,8 @@ import {
   useCallback,
   createElement,
 } from 'react';
-import { ColorRegistry, FontLoader } from '@/resource';
+import type { ColorRegistry, FontLoader } from '@/resource';
+import { getDefaultColorRegistry, getDefaultFontLoader } from '@/utils/host-context';
 import { CMYKColorSet, Font } from '@/types';
 
 export type LayoutContextValue = {
@@ -30,8 +31,8 @@ export function LayoutProvider(props: LayoutProviderProps): ReactElement {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 
-  const colorRegistry = ColorRegistry.getInstance();
-  const fontLoader = FontLoader.getInstance();
+  const colorRegistry = getDefaultColorRegistry();
+  const fontLoader = getDefaultFontLoader();
 
   const initialize = useCallback(async () => {
     setReady(false);

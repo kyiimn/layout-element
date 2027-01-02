@@ -19,7 +19,7 @@ import {
   resolveImplicitBlackColorName,
 } from "@/engine/spot-color/plate-identity";
 import { isPositiveFiniteNumber } from "@/engine/spot-color/safe-record";
-import { ColorRegistry } from "@/resource/color-registry";
+import { opacityToHex } from "@/engine/color-conversion";
 import {
   DOM_COLOR_BACKEND,
   resolveDomOverprintOptions,
@@ -45,6 +45,14 @@ export const resolveOverprintHostElement = (
   return shadowHost instanceof Element ? shadowHost : null;
 };
 
+/** DOM 표면 페인트 입력 — `geometryVisible` 명시 필수 (RF-08 재발 방지). */
+export type DomSurfacePaintInput = Omit<
+  SurfacePaintInput,
+  "inkManager" | "applyInkManagerOverrides" | "geometryVisible"
+> & {
+  geometryVisible: boolean;
+};
+
 /**
  * DOM 표면의 페인트를 공통 별색 엔진으로 결정한다.
  *
@@ -52,13 +60,13 @@ export const resolveOverprintHostElement = (
  * 색 해석 백엔드로 연결한다.
  *
  * @param host - 요소 또는 ShadowRoot (문서 inkManager 조회 기준)
- * @param input - `inkManager`/`applyInkManagerOverrides`를 제외한 페인트 입력
+ * @param input - `inkManager`/`applyInkManagerOverrides`를 제외하고 `geometryVisible`을 필수로 갖는 페인트 입력
  * @returns 가시성·CSS 색상·오버프린트·픽셀 폭 결정 결과
  * @throws 없음
  */
 export const resolveDomSurfacePaint = (
   host: Element | ShadowRoot | null | undefined,
-  input: Omit<SurfacePaintInput, "inkManager" | "applyInkManagerOverrides">,
+  input: DomSurfacePaintInput,
 ): ResolvedSurfacePaint => {
   const hostEl = resolveOverprintHostElement(host);
   const overprintOpts = resolveDomOverprintOptions(hostEl);
@@ -123,7 +131,7 @@ export interface DomBackgroundPaintResult {
 /**
  * 도형 배경(프레임/td) CSS 색상과 overprint 활성을 단일 규칙으로 적용한다.
  *
- * `resolveShapePaintCssColor` + `ColorRegistry.getOpacityHex`로 배경색을 해석하고,
+ * `resolveShapePaintCssColor` + `opacityToHex`로 배경색을 해석하고,
  * `backgroundColor` set / kebab-case `removeProperty('background-color')`로
  * 스타일을 동기화하며, `resolveDomSurfacePaint(shape-fill)`로 overprint 활성을
  * 결정한다. `forceTransparent`(타원/직선)는 명시적 `'transparent'`를 유지한다.
@@ -145,7 +153,7 @@ export const applyDomBackgroundPaint = (
   const backgroundNone = resolvedBgCss === "transparent";
   const backgroundCss = backgroundNone || input.forceTransparent === true
     ? "transparent"
-    : resolvedBgCss + ColorRegistry.getInstance().getOpacityHex(input.channelOpacity ?? 1);
+    : resolvedBgCss + opacityToHex(input.channelOpacity ?? 1);
   if (!backgroundNone) {
     styleDecl.setProperty("background-color", backgroundCss);
   } else if (typeof styleDecl.removeProperty === "function") {
@@ -158,7 +166,7 @@ export const applyDomBackgroundPaint = (
     overprint: input.overprint,
     opacity: input.opacity,
     channelOpacity: input.channelOpacity,
-    geometryVisible: input.geometryVisible,
+    geometryVisible: input.geometryVisible ?? true,
     preResolvedCssColor: resolvedBgCss,
   });
   return { cssColor: backgroundCss, overprintActive: paint.overprintActive };

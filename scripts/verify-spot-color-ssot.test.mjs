@@ -115,6 +115,12 @@ const mustFail = [
   ["components/layout/probe-attr-ternary-call.ts", 'export const f = (el: Element, cond: boolean) => { (cond ? el.setAttribute : el.removeAttribute).call(el, "data-overprint", "true"); };'],
   ["components/layout/probe-s3-ternary-call.ts", 'export const f = (a: string, b: boolean, cond: boolean) => (cond ? isVisibleColorOverprint : isTextFillOverprintActive).call(null, a, b);'],
   ["components/layout/probe-s4-ternary-call.ts", 'export const f = (spec: unknown, cond: boolean) => (cond ? isZeroInkPrintColorSpec : isZeroInkPrintColorSpec).call(null, spec as never);'],
+  // S-5..S-8 (WU-15) blocked cases
+  ["components/layout/probe-s5-singleton.ts", 'export const f = () => ColorRegistry.getInstance();'],
+  ["edit/probe-s6-forbidden.ts", 'export const f = (k: string) => FORBIDDEN_SWATCH_KEYS.has(k);'],
+  ["components/layout/probe-s7-ceil-ppm.ts", 'export const f = (mm: number, ppm: number) => Math.ceil(mm * ppm);'],
+  ["edit/probe-s8-dup-inline-eq.ts", 'export function inlineStyleEqual(a: unknown, b: unknown) { return a === b; }'],
+  ["edit/probe-s8-dup-inline-eq-const.ts", 'const inlineStyleEqual = (a: unknown, b: unknown) => a === b;'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -165,6 +171,11 @@ const mustPass = [
   // scopeStack (P75) allowed: 파라미터/로컬 섀도잉은 외부 상수·별칭으로 오해하지 않는다
   ["edit/probe-shadow-alias.ts", 'import { isZeroInkPrintColorSpec as isZero } from "@/engine"; export const f = (isZero: (s: unknown) => boolean) => isZero(1 as never);'],
   ["engine/norm-shadow-const.ts", 'const mode = "NFC"; export const f = (s: string, mode: string) => s.normalize(mode);'],
+  // S-5..S-8 (WU-15) allowed cases
+  ["utils/host-context.ts", 'export const f = () => ColorRegistry.getInstance();'],
+  ["engine/spot-color/plate-identity.ts", 'export const f = (k: string) => FORBIDDEN_SWATCH_KEYS.has(k);'],
+  ["engine/spot-color/safe-record.ts", 'export const f = (mm: number, ppm: number) => Math.ceil(mm * ppm);'],
+  ["engine/paragraph-text-utils.ts", 'export function inlineStyleEqual(a: unknown, b: unknown) { return a === b; }'],
 ];
 
 for (const [relPath, code] of mustPass) {

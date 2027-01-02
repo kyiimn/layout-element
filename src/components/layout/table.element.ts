@@ -20,6 +20,7 @@ import {
   type FrameBuildContext,
 } from "@/engine";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
+import { resolveHostPpm } from "@/utils/host-context";
 import {
   genUUID,
   ensureOverlaySvg,
@@ -573,7 +574,7 @@ export class LayoutTableElement extends HTMLElement {
   }
 
   private _getPpm(): number {
-    return this._findPageElement()?.ppm ?? DEFAULT_PPM;
+    return this._findPageElement()?.ppm ?? resolveHostPpm(this, DEFAULT_PPM);
   }
 
   private _applyStyle(): void {

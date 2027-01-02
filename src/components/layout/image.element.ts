@@ -4,7 +4,7 @@ import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessi
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
-import { ColorRegistry } from "@/resource/color-registry";
+import { resolveHostColorRegistryInstance } from "@/utils/host-context";
 import { GenerationGate } from "@/resource/resource-loader-base";
 
 /**
@@ -638,14 +638,7 @@ export class LayoutImageElement extends HTMLElement {
     if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
     let spot: { rgb: { r: number; g: number; b: number }; effectiveTint: number } | undefined;
     try {
-      const docEl = this.closest?.("x-layout-document") as
-        | { colorRegistry?: ColorRegistry; resources?: { colorRegistry?: ColorRegistry } }
-        | null
-        | undefined;
-      const registry =
-        docEl?.colorRegistry ??
-        docEl?.resources?.colorRegistry ??
-        ColorRegistry.getInstance();
+      const registry = resolveHostColorRegistryInstance(this);
       if (!registry.ready) return;
       spot = registry.resolveColorizeSpotRgb(this._colorizeColor, this._colorizeTint ?? 100);
     } catch {

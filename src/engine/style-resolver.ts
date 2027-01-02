@@ -9,6 +9,7 @@ import { resolveLineGap } from "./line-height";
 import { normalizeListLevel } from "./list-numbering";
 import { mergeCoupledTextColorLayer } from "./text-color-inheritance";
 import { isPrototypePollutionKey } from "./color-resolver";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { createLogger } from "../utils/logger";
 
 const namedStyleLogger = createLogger("named-style");
@@ -512,7 +513,7 @@ export const intersectCommonParagraphStyle = (
       const a = common[key];
       const bv = ps[key as keyof ParagraphStyle];
       if (!areStructuredValuesEqual(a, bv)) {
-        delete common[key];
+        safeDeleteOwnProp(common, key);
       }
     }
   }

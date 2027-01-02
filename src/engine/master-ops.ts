@@ -1,5 +1,6 @@
 import { genUUID } from "@/utils/gen-uuid";
 import { pickPositiveBleed } from "./bleed";
+import { safeDeleteOwnProp, safeStructuredClone } from "./spot-color/safe-record";
 import { safeDeepClonePlainValue } from "./spot-color";
 import type {
   DocumentData,
@@ -265,7 +266,7 @@ const applyGeometryToPage = (
         changed = true;
       }
     } else if (next[key] !== undefined) {
-      delete next[key];
+      safeDeleteOwnProp(next, key);
       changed = true;
     }
   };
@@ -603,8 +604,8 @@ export const duplicateMasterPage = (
     ...(source.basedOnMasterId !== undefined && { basedOnMasterId: source.basedOnMasterId }),
     pages: clonedPages,
     ...(clonedLockups && clonedLockups.length > 0 && { lockups: clonedLockups }),
-    ...(source.textStyle !== undefined && { textStyle: structuredClone(source.textStyle) }),
-    ...(sourceParagraphStyle !== undefined && { paragraphStyle: structuredClone(sourceParagraphStyle) }),
+    ...(source.textStyle !== undefined && { textStyle: safeStructuredClone(source.textStyle, "plain") }),
+    ...(sourceParagraphStyle !== undefined && { paragraphStyle: safeStructuredClone(sourceParagraphStyle, "plain") }),
   };
 
   return {
@@ -1049,7 +1050,7 @@ const syncOptionalFrameField = <K extends keyof FrameData>(
   if (source[key] !== undefined) {
     target[key] = source[key];
   } else {
-    delete target[key];
+    safeDeleteOwnProp(target, key);
   }
 };
 
@@ -1099,7 +1100,7 @@ const syncOptionalImageField = <K extends keyof ImageData>(
   if (source[key] !== undefined) {
     target[key] = source[key];
   } else {
-    delete target[key];
+    safeDeleteOwnProp(target, key);
   }
 };
 

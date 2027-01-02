@@ -15,7 +15,15 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ts, collectTs, unwrapExpression, createStaticStringFolder } from './lib/ast-helpers.mjs';
+import {
+  ts,
+  collectTs,
+  unwrapExpression,
+  createStaticStringFolder,
+  collectBindingNames,
+  isScopeNode,
+  populateScopeBindings,
+} from './lib/ast-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(process.argv[2] ?? join(__dirname, '..', 'src', 'engine'));
@@ -104,7 +112,7 @@ const FORBIDDEN_IDENTIFIERS = new Set([
 ]);
 const FORBIDDEN_GLOBAL_SELF_PROPS = new Set(['globalThis', 'self', 'global', 'window']);
 const FORBIDDEN_DYNAMIC_EXEC_GLOBALS = new Set(['eval', 'Function']);
-const FORBIDDEN_ENGINE_IMPORT_RE = /(?:^|\/)(?:css-color|dom-paint-applier|note-band-dom|note-band-routing|text-paint-applier|components|resource)(?:\/|$|\.)|(?:^|\/)utils(?:\/index(?:\.[cm]?[jt]s)?)?$/;
+const FORBIDDEN_ENGINE_IMPORT_RE = /(?:^|\/)(?:css-color|dom-paint-applier|host-context|note-band-dom|note-band-routing|text-paint-applier|components|resource)(?:\/|$|\.)|(?:^|\/)utils(?:\/index(?:\.[cm]?[jt]s)?)?$/;
 
 function isForbiddenEngineImportSpecifier(spec) {
   if (typeof spec !== 'string') return false;
@@ -375,17 +383,6 @@ function isNonReferenceGlobalIdentifier(node) {
   return false;
 }
 
-function collectBindingNames(nameNode, targetSet) {
-  if (!nameNode) return;
-  if (ts.isIdentifier(nameNode)) {
-    targetSet.add(nameNode.text);
-  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-    for (const el of nameNode.elements) {
-      if (ts.isBindingElement(el)) collectBindingNames(el.name, targetSet);
-    }
-  }
-}
-
 function collectBindingIdentifiers(nameNode, out = []) {
   if (!nameNode) return out;
   if (ts.isIdentifier(nameNode)) {
@@ -398,19 +395,6 @@ function collectBindingIdentifiers(nameNode, out = []) {
   return out;
 }
 
-function isScopeNode(node) {
-  return (
-    ts.isSourceFile(node) ||
-    ts.isBlock(node) ||
-    ts.isModuleBlock(node) ||
-    ts.isFunctionLike(node) ||
-    ts.isForStatement(node) ||
-    ts.isForInStatement(node) ||
-    ts.isForOfStatement(node) ||
-    ts.isCatchClause(node)
-  );
-}
-
 function hasOwnThisBinding(node) {
   return (
     ts.isFunctionDeclaration(node) ||
@@ -420,52 +404,6 @@ function hasOwnThisBinding(node) {
     ts.isSetAccessorDeclaration(node) ||
     ts.isConstructorDeclaration(node)
   );
-}
-
-function populateScopeBindings(node, scope) {
-  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
-    for (const stmt of node.statements) {
-      if (ts.isVariableStatement(stmt)) {
-        for (const decl of stmt.declarationList.declarations) {
-          collectBindingNames(decl.name, scope);
-        }
-      } else if (
-        (ts.isFunctionDeclaration(stmt) ||
-          ts.isClassDeclaration(stmt) ||
-          ts.isInterfaceDeclaration(stmt) ||
-          ts.isTypeAliasDeclaration(stmt) ||
-          ts.isEnumDeclaration(stmt)) &&
-        stmt.name
-      ) {
-        scope.add(stmt.name.text);
-      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
-        if (stmt.importClause.name) scope.add(stmt.importClause.name.text);
-        const nb = stmt.importClause.namedBindings;
-        if (nb) {
-          if (ts.isNamespaceImport(nb)) scope.add(nb.name.text);
-          else if (ts.isNamedImports(nb)) {
-            for (const spec of nb.elements) scope.add(spec.name.text);
-          }
-        }
-      }
-    }
-  } else if (ts.isFunctionLike(node)) {
-    if (node.name && ts.isIdentifier(node.name)) scope.add(node.name.text);
-    if (node.typeParameters) {
-      for (const tp of node.typeParameters) scope.add(tp.name.text);
-    }
-    for (const param of node.parameters) collectBindingNames(param.name, scope);
-  } else if (
-    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-    node.initializer &&
-    ts.isVariableDeclarationList(node.initializer)
-  ) {
-    for (const decl of node.initializer.declarations) {
-      collectBindingNames(decl.name, scope);
-    }
-  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-    collectBindingNames(node.variableDeclaration.name, scope);
-  }
 }
 
 const files = collectTs(ROOT);

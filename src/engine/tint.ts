@@ -70,3 +70,17 @@ export const normalizeOptionalTint = (value: unknown): number | undefined => {
   const clamped = clampTintPercent(value);
   return clamped === 100 ? undefined : clamped;
 };
+
+/**
+ * 불투명도 단위 값(0–1)을 fail-safe 클램핑한다.
+ * 비숫자/`NaN`/`±Infinity`는 `0`으로 폴백하고 `-0`은 `+0`으로 정규화한다.
+ *
+ * @param opacity - 원본 불투명도 값
+ * @returns `[0, 1]` 범위의 유한 숫자
+ * @throws 없음
+ */
+export const clampOpacityUnit = (opacity: number): number => {
+  if (typeof opacity !== "number" || !Number.isFinite(opacity)) return 0;
+  const clamped = Math.max(0, Math.min(1, opacity));
+  return clamped === 0 ? 0 : clamped;
+};

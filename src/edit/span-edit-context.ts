@@ -1,6 +1,7 @@
 import { buildRowTable, buildRowGutters, rowPagesOf, viewXToPhysicalX, physicalXToViewX, pageViewLeftMm, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "@/engine";
 import type { LayoutPageElement } from "@/components/layout/page.element";
 import type { PageData, ParagraphStyle, TextStyle } from "@/types";
+import { findHostDocument } from "@/utils/host-context";
 
 /**
  * 걸침 편집 계층 공유 기하 문맥 (LEC·InsertController 단일 소스 — R3).
@@ -68,9 +69,7 @@ export type SpanRowCtx = {
  * @throws 없음
  */
 export function resolveSpanDocHost(host: HTMLElement): SpanDocHost | null {
-  const doc = host.localName === 'x-layout-document'
-    ? host
-    : host.closest?.('x-layout-document');
+  const doc = findHostDocument(host);
   const spanDoc = (doc as unknown as SpanDocHost | null) ?? null;
   return spanDoc?.crossPageSpan === true && spanDoc.engine ? spanDoc : null;
 }

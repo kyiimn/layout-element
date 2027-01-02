@@ -1,10 +1,11 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
-import { ColorRegistry } from "@/resource";
+import { opacityToHex } from "@/engine/color-conversion";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import { isPositiveFiniteNumber, isSkippableShapePaintColorName, maxPositiveFiniteMm } from "@/engine/color-resolver";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, applyDomBackgroundPaint, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
+import { findHostDocument, resolveHostPpm } from "@/utils/host-context";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -533,7 +534,7 @@ export class LayoutFrameElement extends HTMLElement {
    */
   private _getPpm(): number {
     const pageEl = this._findPageElement();
-    return pageEl?.ppm ?? DEFAULT_PPM;
+    return pageEl?.ppm ?? resolveHostPpm(this, DEFAULT_PPM);
   }
 
   /**
@@ -1090,7 +1091,6 @@ export class LayoutFrameElement extends HTMLElement {
 
   private _renderEllipseOverlay(): void {
     const ppm = this._getPpm();
-    const colorRegistry = ColorRegistry.getInstance();
 
     // 사각형/둥근 경로에서 전환 시 기존 테두리 DOM 잔여물을 제거한다(이중 렌더 방지).
     this._clearBorderDivs();
@@ -1156,7 +1156,7 @@ export class LayoutFrameElement extends HTMLElement {
       bg.setAttribute(
         'fill',
         bgCss +
-        colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
+        opacityToHex(this._backgroundOpacity ?? 1),
       );
       const bgPaint = resolveDomSurfacePaint(this, {
         kind: 'shape-fill',
@@ -3201,7 +3201,7 @@ export class LayoutFrameElement extends HTMLElement {
    */
   private _rerenderTextFrames(textFrameIds: ReadonlySet<string>): void {
     if (textFrameIds.size === 0) return;
-    const root: ParentNode = this.closest('x-layout-document') ?? this._findPageElement() ?? document;
+    const root: ParentNode = findHostDocument(this) ?? this._findPageElement() ?? document;
     for (const el of root.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
       if (!textFrameIds.has(el.id)) continue;
       el.markStructureChangedAndFlushRender();
@@ -3215,7 +3215,7 @@ export class LayoutFrameElement extends HTMLElement {
    * @throws 없음
    */
   private _findDocumentEngine(): DocumentEngine | undefined {
-    const docEl = this.closest('x-layout-document') as (Element & { engine?: DocumentEngine }) | null;
+    const docEl = findHostDocument(this) as (Element & { engine?: DocumentEngine }) | null;
     return docEl?.engine;
   }
 
@@ -3231,7 +3231,7 @@ export class LayoutFrameElement extends HTMLElement {
   private _refreshThreadConnectors(): void {
     const pageEl = this._findPageElement();
     pageEl?.refreshThreadConnectors();
-    const docEl = this.closest('x-layout-document') as (Element & { refreshThreadConnectors?: () => void }) | null;
+    const docEl = findHostDocument(this) as (Element & { refreshThreadConnectors?: () => void }) | null;
     docEl?.refreshThreadConnectors?.();
   }
 
@@ -3709,7 +3709,7 @@ export class LayoutFrameElement extends HTMLElement {
    */
   private _convertSpanDescriptor(targetPosition: FramePosition): { crossPage: CrossPageDescriptor; spanWidthMm: number; spanHeightMm: number } | null {
     if (!this._crossPage) return null;
-    const doc = this.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine; crossPageSpan?: boolean }) | null;
+    const doc = findHostDocument(this) as (HTMLElement & { engine?: DocumentEngine; crossPageSpan?: boolean }) | null;
     const engine = doc?.engine;
     if (!engine || doc?.crossPageSpan !== true) return null;
     const ownerPageEl = this.closest('x-layout-page') as LayoutPageElement | null;
@@ -3751,7 +3751,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   /** 걸침 재해석이 필요한 문서를 재레이아웃한다 (스팬 descriptor 변경 반영). */
   private _requestDocLayout(): void {
-    const doc = this.closest('x-layout-document') as (HTMLElement & { layout?: () => void }) | null;
+    const doc = findHostDocument(this) as (HTMLElement & { layout?: () => void }) | null;
     doc?.layout?.();
   }
 

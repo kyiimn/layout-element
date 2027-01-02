@@ -15,7 +15,6 @@ import type {
   CMYKColorSet,
   ColorSwatchEntry,
   InkManagerConfig,
-  InkType,
   MixedInkColorSwatch,
   PrintColorSpec,
   PrintColorSpecOptions,
@@ -37,7 +36,34 @@ import {
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
 } from "@/types";
+import { buildSpotAlternateSpec } from "./spot-color/alternate-spec";
+import {
+  mergeDeviceNColorantEntry,
+  shouldReplaceMixedPlateMetadata,
+  type DeviceNPlateMergeState,
+  type MutableDeviceNColorant,
+} from "./spot-color/devicen-merge";
+import {
+  DEFAULT_COLOR_CMYK,
+  combineCmykSubtractive,
+  createDefaultSystemSwatches,
+  hasResolvableBaseSwatchPayload,
+  hasValidBaseSwatchPayload,
+  isSystemSwatchName,
+  scaleCmyk,
+  scaleCmykRounded,
+} from "./spot-color/swatch-payload";
+import { breakPlateAliasCycles } from "./spot-color/tint-chain-walker";
 import { clampTintPercent } from "./tint";
+
+export {
+  DEFAULT_COLOR_CMYK,
+  breakPlateAliasCycles,
+  createDefaultSystemSwatches,
+  hasResolvableBaseSwatchPayload,
+  hasValidBaseSwatchPayload,
+  isSystemSwatchName,
+};
 import { MAX_DENSE_ARRAY_SCAN_LENGTH } from "./dense-array";
 import {
   applyTintToRgb,
@@ -152,9 +178,6 @@ export {
 /** 정규화된 스와치 엔트리 유니온. */
 export type NormalizedColorSwatch = BaseColorSwatch | TintColorSwatch | MixedInkColorSwatch;
 
-/** 기본 폴백 CMYK (K100) — 미등록 색상 이름에 사용된다. */
-export const DEFAULT_COLOR_CMYK: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
-
 const resolveValidOverprintMode = (mode: unknown): 0 | 1 =>
   mode === 0 || mode === 1 ? mode : 1;
 
@@ -163,34 +186,6 @@ const readOwnEnumerableProp = (
   key: string,
 ): unknown =>
   Object.prototype.propertyIsEnumerable.call(obj, key) ? obj[key] : undefined;
-
-/**
- * Base 별색 스와치가 `colorModel`에 부합하는 유효한 색상 페이로드
- * (`cmyk` 또는 `lab`)를 보유하는지 판정한다.
- *
- * @param swatch - 검사할 Base 스와치
- * @returns 유효한 페이로드가 있으면 `true`
- * @throws 없음
- * @example
- * ```ts
- * hasValidBaseSwatchPayload({ kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: NaN, m: 0, y: 0, k: 0 } }); // false
- * ```
- */
-export const hasValidBaseSwatchPayload = (swatch: BaseColorSwatch): boolean => {
-  if (!isPlainObjectRecord(swatch)) return false;
-  const colorModel = safeReadProp(swatch, "colorModel");
-  if (colorModel === "cmyk") return hasValidCmyk(safeReadProp(swatch, "cmyk"));
-  if (colorModel === "lab") return hasValidLab(safeReadProp(swatch, "lab"));
-  return false;
-};
-
-/**
- * Base 스와치가 유효한 페이로드 또는 Lab→CMYK 폴백 페이로드를 갖는지 판정하는 SSOT.
- * (`P36-T05`/`P33-T11` 교차 패리티 및 `isSpot`/`isValidMixedInkSpotComponent`/`resolveSpotAction`/`getPrintColorSpec` 4-API 단일화)
- */
-export const hasResolvableBaseSwatchPayload = (swatch: BaseColorSwatch): boolean =>
-  hasValidBaseSwatchPayload(swatch) ||
-  (safeReadProp(swatch, "colorModel") === "lab" && hasValidCmyk(safeReadProp(swatch, "cmyk")));
 
 const ALLOWED_LAB_KEYS: ReadonlySet<string> = new Set(["l", "a", "b"]);
 const ALLOWED_BOOK_REF_KEYS: ReadonlySet<string> = new Set([
@@ -378,278 +373,6 @@ export const buildEngineResources = (
  * @returns 없음
  * @throws 없음
  */
-export function breakPlateAliasCycles<T extends { aliasTo?: string }>(
-  overrideByPlate: Map<string, T>,
-  onDeleteAlias?: (plate: string, entry: T) => void,
-  resolveCanonicalPlate?: (plateKey: string) => string,
-): void {
-  const resolveCanonical = (plate: string): string => {
-    if (!resolveCanonicalPlate) return plate;
-    try {
-      const mapped = resolveCanonicalPlate(plate);
-      return typeof mapped === "string" && mapped !== "" ? mapped : plate;
-    } catch {
-      return plate;
-    }
-  };
-  for (const startPlate of overrideByPlate.keys()) {
-    const visitedPlates = new Set<string>([startPlate, resolveCanonical(startPlate)]);
-    let currentPlate = startPlate;
-    while (true) {
-      const entry = overrideByPlate.get(currentPlate);
-      if (!entry) break;
-      const next = safeReadAliasTo(entry);
-      if (typeof next !== "string" || next === "" || isForbiddenSwatchKey(next)) break;
-      if (normalizeSpotColorantName(next) === null) break;
-      const nextPlate = normalizeSpotPlateKey(next);
-      const nextCanonical = resolveCanonical(nextPlate);
-      if (visitedPlates.has(nextPlate) || visitedPlates.has(nextCanonical)) {
-        if (onDeleteAlias) {
-          onDeleteAlias(currentPlate, entry);
-        } else {
-          safeDeleteOwnProp(entry, "aliasTo");
-        }
-        break;
-      }
-      const nextNode = overrideByPlate.has(nextPlate)
-        ? nextPlate
-        : overrideByPlate.has(nextCanonical)
-          ? nextCanonical
-          : undefined;
-      if (nextNode === undefined) break;
-      visitedPlates.add(nextPlate);
-      visitedPlates.add(nextCanonical);
-      currentPlate = nextNode;
-    }
-  }
-}
-
-type MutableDeviceNColorant = {
-  name: string;
-  type: "process" | "spot";
-  tint: number;
-  alternate?: SpotAlternateSpec;
-  solidity?: number;
-  inkType?: InkType;
-};
-
-/**
- * 혼합 잉크/DeviceN 판 병합 시 메타데이터 교체 여부를 판정하는 단일 SSOT.
- *
- * @param prevTint - 기존 컴포넌트 농도 (0–100)
- * @param incomingTint - 유입 컴포넌트 농도 (0–100)
- * @param existingIsCanonical - 기존 항목이 정본 판인지 여부
- * @param incomingIsCanonical - 유입 항목이 정본 판인지 여부
- * @returns 유입 항목 메타데이터로 교체해야 하면 `true`
- * @throws 없음
- */
-const shouldReplaceMixedPlateMetadata = (
-  prevTint: number,
-  incomingTint: number,
-  existingIsCanonical: boolean,
-  incomingIsCanonical: boolean,
-): boolean =>
-  (!existingIsCanonical && incomingIsCanonical) ||
-  (prevTint === 0 && incomingTint > 0 && existingIsCanonical === incomingIsCanonical);
-
-/** DeviceN 판 병합 시 canonical/alias 메타데이터를 순서 독립적으로 추적하는 내부 상태. */
-type DeviceNPlateMergeState = {
-  canonical: MutableDeviceNColorant | undefined;
-  canonicalSourceKey: string;
-  canonicalTint: number;
-  alias: MutableDeviceNColorant | undefined;
-  aliasSourceKey: string;
-  aliasSourceKeys: Set<string>;
-  aliasTint: number;
-};
-
-const createDeviceNPlateMergeState = (): DeviceNPlateMergeState => ({
-  canonical: undefined,
-  canonicalSourceKey: "",
-  canonicalTint: 0,
-  alias: undefined,
-  aliasSourceKey: "",
-  aliasSourceKeys: new Set<string>(),
-  aliasTint: 0,
-});
-
-/**
- * 비정본(alias) 메타데이터 우선순위 판정 (순서 독립).
- * positive tint가 0-tint보다 우선하고, 동률은 sourceKey(NFC 우선 + UTF-16)로 결정한다.
- */
-const shouldReplaceNonCanonicalMetadata = (
-  bestTint: number,
-  incomingTint: number,
-  bestSourceKey: string,
-  incomingSourceKey: string,
-): boolean => {
-  const bestPositive = bestTint > 0;
-  const incomingPositive = incomingTint > 0;
-  if (incomingPositive && !bestPositive) return true;
-  if (bestPositive && !incomingPositive) return false;
-  return compareSpotPlateKeys(incomingSourceKey, bestSourceKey) < 0;
-};
-
-/**
- * canonical/alias 상태로부터 최종 메타데이터를 결정론적으로 적용한다.
- * - name/alternate: canonical 우선 (없으면 최선의 alias).
- * - inkType: canonical 우선, canonical 부재 시 alias inkType 보충 (alias 생략해도 canonical 보존).
- * - solidity: 실제 잉크 기여자 우선 — canonical tint > 0 또는 둘 다 0이면 canonical;
- *   canonical 0 + alias > 0이면 R55-05(alias 생략 시 삭제, alias만 있으면 보충, 둘 다 있으면 canonical).
- */
-const applyDeviceNMetadata = (
-  entry: MutableDeviceNColorant,
-  state: DeviceNPlateMergeState,
-): void => {
-  const canonical = state.canonical;
-  const alias = state.alias;
-  if (canonical !== undefined) {
-    entry.name = canonical.name;
-    if (canonical.alternate !== undefined) entry.alternate = canonical.alternate;
-    else delete entry.alternate;
-    const inkType = canonical.inkType ?? alias?.inkType;
-    if (inkType !== undefined) entry.inkType = inkType;
-    else delete entry.inkType;
-    let solidity: number | undefined;
-    if (state.canonicalTint > 0) {
-      solidity = canonical.solidity;
-    } else if (state.aliasTint > 0) {
-      if (alias?.solidity === undefined) solidity = undefined;
-      else if (canonical.solidity === undefined) solidity = alias.solidity;
-      else solidity = canonical.solidity;
-    } else {
-      solidity = canonical.solidity;
-    }
-    if (solidity !== undefined) entry.solidity = solidity;
-    else delete entry.solidity;
-    return;
-  }
-  if (alias !== undefined) {
-    entry.name = alias.name;
-    if (alias.alternate !== undefined) entry.alternate = alias.alternate;
-    else delete entry.alternate;
-    if (alias.inkType !== undefined) entry.inkType = alias.inkType;
-    else delete entry.inkType;
-    if (alias.solidity !== undefined) entry.solidity = alias.solidity;
-    else delete entry.solidity;
-  }
-};
-
-function mergeDeviceNColorantEntry(
-  list: MutableDeviceNColorant[],
-  indexByKey: Map<string, number>,
-  incoming: MutableDeviceNColorant,
-  canonicalKeys?: Set<string>,
-  incomingIsCanonical = false,
-  incomingSourceKey?: string,
-  stateByKey?: Map<string, DeviceNPlateMergeState>,
-  sourceKeyRecorder?: Map<MutableDeviceNColorant, string[]>,
-): void {
-  const normalizedName = incoming.type === "spot" ? incoming.name.trim() : incoming.name;
-  const key = incoming.type === "spot"
-    ? `spot:${normalizeSpotPlateKey(normalizedName)}`
-    : `process:${normalizedName}`;
-  const incomingTint = clampTintPercent(incoming.tint);
-  const sourceKey = incomingSourceKey ?? normalizedName;
-
-  const existingIndex = indexByKey.get(key);
-  if (existingIndex === undefined) {
-    indexByKey.set(key, list.length);
-    const entry: MutableDeviceNColorant = { ...incoming, name: normalizedName, tint: incomingTint };
-    list.push(entry);
-    if (sourceKeyRecorder) sourceKeyRecorder.set(entry, [sourceKey]);
-    if (stateByKey) {
-      const state = stateByKey.get(key) ?? createDeviceNPlateMergeState();
-      if (incomingIsCanonical) {
-        state.canonical = { ...incoming, name: normalizedName, tint: incomingTint };
-        state.canonicalSourceKey = sourceKey;
-        state.canonicalTint = incomingTint;
-      } else {
-        state.alias = { ...incoming, name: normalizedName, tint: incomingTint };
-        state.aliasSourceKey = sourceKey;
-        if (sourceKey !== "") state.aliasSourceKeys.add(sourceKey);
-        state.aliasTint = incomingTint;
-      }
-      stateByKey.set(key, state);
-    }
-    if (incomingIsCanonical) canonicalKeys?.add(key);
-    return;
-  }
-
-  const existing = list[existingIndex]!;
-  const prevTint = clampTintPercent(existing.tint);
-  existing.tint = combineSubtractiveTintPercent(prevTint, incomingTint);
-
-  if (!stateByKey) {
-    // 상태 맵 미제공 시 기존 동작을 보존한다 (방어 경로).
-    const existingIsCanonical = canonicalKeys?.has(key) === true;
-    const shouldReplaceMetadata = shouldReplaceMixedPlateMetadata(
-      prevTint,
-      incomingTint,
-      existingIsCanonical,
-      incomingIsCanonical,
-    );
-    if (shouldReplaceMetadata) {
-      existing.name = normalizedName;
-      if (incoming.alternate !== undefined) existing.alternate = incoming.alternate;
-      else delete existing.alternate;
-      if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
-      else delete existing.solidity;
-      if (incoming.inkType !== undefined) existing.inkType = incoming.inkType;
-      else if (existing.inkType === undefined) delete existing.inkType;
-      if (incomingIsCanonical) canonicalKeys?.add(key);
-    } else if (prevTint === 0 && incomingTint > 0 && existingIsCanonical && !incomingIsCanonical) {
-      if (incoming.solidity === undefined) delete existing.solidity;
-      else if (existing.solidity === undefined) existing.solidity = incoming.solidity;
-      if (existing.inkType === undefined && incoming.inkType !== undefined) existing.inkType = incoming.inkType;
-    }
-    return;
-  }
-
-  const state = stateByKey.get(key) ?? createDeviceNPlateMergeState();
-  if (incomingIsCanonical) {
-    state.canonicalTint = combineSubtractiveTintPercent(state.canonicalTint, incomingTint);
-    if (state.canonical === undefined) {
-      state.canonical = { ...incoming, name: normalizedName, tint: incomingTint };
-      state.canonicalSourceKey = sourceKey;
-    }
-    canonicalKeys?.add(key);
-  } else {
-    if (sourceKey !== "") state.aliasSourceKeys.add(sourceKey);
-    state.aliasTint = combineSubtractiveTintPercent(state.aliasTint, incomingTint);
-    if (state.alias === undefined) {
-      state.alias = { ...incoming, name: normalizedName, tint: incomingTint };
-      state.aliasSourceKey = sourceKey;
-    } else {
-      const bestTint = clampTintPercent(state.alias.tint);
-      if (
-        shouldReplaceNonCanonicalMetadata(
-          bestTint,
-          incomingTint,
-          state.aliasSourceKey,
-          sourceKey,
-        )
-      ) {
-        state.alias = { ...incoming, name: normalizedName, tint: incomingTint };
-        state.aliasSourceKey = sourceKey;
-      }
-    }
-  }
-  stateByKey.set(key, state);
-  applyDeviceNMetadata(existing, state);
-  if (sourceKeyRecorder) {
-    const recorded: string[] = [];
-    const pushKey = (k: string): void => {
-      if (k !== "" && !recorded.includes(k)) recorded.push(k);
-    };
-    pushKey(state.canonicalSourceKey);
-    pushKey(state.aliasSourceKey);
-    for (const k of state.aliasSourceKeys) pushKey(k);
-    if (recorded.length === 0) pushKey(sourceKey);
-    sourceKeyRecorder.set(existing, recorded);
-  }
-}
-
 const ALLOWED_BASE_SWATCH_KEYS: ReadonlySet<string> = new Set([
   "kind",
   "colorType",
@@ -1276,116 +999,6 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
  * @returns 시스템 스와치 이름 → Base 스와치 맵 (매 호출 새 객체)
  * @throws 없음
  */
-export const createDefaultSystemSwatches = (): Record<string, BaseColorSwatch> => ({
-  [SYSTEM_SWATCH_NONE]: {
-    kind: "base",
-    colorType: "process",
-    colorModel: "cmyk",
-    cmyk: { c: 0, m: 0, y: 0, k: 0 },
-    systemRole: "none",
-  },
-  [SYSTEM_SWATCH_PAPER]: {
-    kind: "base",
-    colorType: "process",
-    colorModel: "cmyk",
-    cmyk: { c: 0, m: 0, y: 0, k: 0 },
-    systemRole: "paper",
-  },
-  [SYSTEM_SWATCH_BLACK]: {
-    kind: "base",
-    colorType: "process",
-    colorModel: "cmyk",
-    cmyk: { c: 0, m: 0, y: 0, k: 255 },
-    systemRole: "black",
-  },
-  [SYSTEM_SWATCH_REGISTRATION]: {
-    kind: "base",
-    colorType: "spot",
-    colorModel: "cmyk",
-    cmyk: { c: 0, m: 0, y: 0, k: 255 },
-    spotName: "All",
-    systemRole: "registration",
-  },
-});
-
-/**
- * 시스템 예약 스와치 이름인지 판정한다.
- *
- * @param name - 스와치 이름
- * @returns `[None]`/`[Paper]`/`[Black]`/`[Registration]` 중 하나면 true
- * @throws 없음
- */
-export const isSystemSwatchName = (name: string): boolean => SYSTEM_SWATCH_NAMES.has(name);
-
-/**
- * 숫자 Tint를 0–100으로 정규화한다 (미지정 → 100, 명시적 비유한수 → 0).
- *
- * @param tint - 입력 Tint 퍼센트
- * @returns 0–100 범위의 Tint
- * @throws 없음
- */
-const normalizeTint = (tint: number | undefined | null): number => clampTintPercent(tint);
-
-/**
- * CMYK 채널을 Tint 퍼센트로 스케일링한다 (0–255 범위, 소수 유지).
- *
- * @param cmyk - 원본 CMYK
- * @param tintPct - 0–100 Tint
- * @returns 스케일링된 CMYK
- * @throws 없음
- */
-const scaleCmyk = (cmyk: CMYKColor, tintPct: number): CMYKColor => {
-  const factor = normalizeTint(tintPct) / 100;
-  const scale = (channel: number): number =>
-    Math.max(0, Math.min(255, (Number.isFinite(channel) ? channel : 0) * factor));
-  return {
-    c: scale(cmyk.c),
-    m: scale(cmyk.m),
-    y: scale(cmyk.y),
-    k: scale(cmyk.k),
-  };
-};
-
-/**
- * CMYK 채널을 Tint 퍼센트로 스케일링하고 정수 바이트로 반올림한다.
- *
- * @param cmyk - 원본 CMYK
- * @param tintPct - 0–100 Tint
- * @returns 0–255 정수 CMYK
- * @throws 없음
- */
-const scaleCmykRounded = (cmyk: CMYKColor, tintPct: number): CMYKColor => {
-  const scaled = scaleCmyk(cmyk, tintPct);
-  return {
-    c: Math.round(scaled.c),
-    m: Math.round(scaled.m),
-    y: Math.round(scaled.y),
-    k: Math.round(scaled.k),
-  };
-};
-
-/**
- * 두 잉크의 반사율을 감산 합성해 CMYK 채널을 병합한다.
- *
- * @param base - 누적 CMYK
- * @param addition - 추가 CMYK
- * @returns 합성된 CMYK (0–255 정수)
- * @throws 없음
- */
-const combineCmykSubtractive = (base: CMYKColor, addition: CMYKColor): CMYKColor => {
-  const combine = (a: number, b: number): number => {
-    const ra = 1 - Math.max(0, Math.min(255, a)) / 255;
-    const rb = 1 - Math.max(0, Math.min(255, b)) / 255;
-    return Math.round(Math.max(0, Math.min(255, 255 * (1 - ra * rb))));
-  };
-  return {
-    c: combine(base.c, addition.c),
-    m: combine(base.m, addition.m),
-    y: combine(base.y, addition.y),
-    k: combine(base.k, addition.k),
-  };
-};
-
 /**
  * 별색 Base 스와치의 AlternateSpace 스펙을 만든다.
  *
@@ -1393,28 +1006,8 @@ const combineCmykSubtractive = (base: CMYKColor, addition: CMYKColor): CMYKColor
  * @returns SpotAlternateSpec
  * @throws 없음
  */
-const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec => {
-  if (swatch.colorModel === "lab" && hasValidLab(swatch.lab)) {
-    return {
-      model: "lab",
-      lab: { l: swatch.lab.l, a: swatch.lab.a, b: swatch.lab.b },
-      ...(hasValidCmyk(swatch.cmyk)
-        ? {
-            fallbackCmyk: {
-              c: swatch.cmyk.c,
-              m: swatch.cmyk.m,
-              y: swatch.cmyk.y,
-              k: swatch.cmyk.k,
-            },
-          }
-        : {}),
-    };
-  }
-  const safeCmyk = hasValidCmyk(swatch.cmyk)
-    ? { c: swatch.cmyk.c, m: swatch.cmyk.m, y: swatch.cmyk.y, k: swatch.cmyk.k }
-    : { c: 0, m: 0, y: 0, k: 255 };
-  return { model: "cmyk", cmyk: safeCmyk };
-};
+const buildAlternateSpec = (swatch: BaseColorSwatch): SpotAlternateSpec =>
+  buildSpotAlternateSpec(swatch);
 
 const cloneSwatchSnapshot = (
   value: unknown,
@@ -1490,11 +1083,7 @@ const cloneSwatchSnapshot = (
     }
     return out;
   }
-  try {
-    return structuredClone(value);
-  } catch {
-    return undefined;
-  }
+  return safeStructuredClone(value, "undefined");
 };
 
 /**
@@ -1830,7 +1419,7 @@ export class ColorResolver {
     | { type: "process"; name: string; tint: number }
     | { type: "spot"; base: BaseColorSwatch; baseName: string; tint: number }
   > {
-    const factor = normalizeTint(scaleTint) / 100;
+    const factor = clampTintPercent(scaleTint) / 100;
     const ordered: Array<
       | { type: "process"; name: string; tint: number }
       | { type: "spot"; base: BaseColorSwatch; baseName: string; tint: number }
@@ -1842,7 +1431,7 @@ export class ColorResolver {
     }
     for (const comp of entry.components) {
       if (!isPlainObjectRecord(comp)) continue;
-      const compTint = normalizeTint(comp.tint) * factor;
+      const compTint = clampTintPercent(comp.tint) * factor;
       if (comp.type === "process") {
         if (!Object.prototype.hasOwnProperty.call(PROCESS_COLORANT_CMYK, comp.name)) continue;
         const key = `process:${comp.name}`;
@@ -1912,14 +1501,14 @@ export class ColorResolver {
       case "missing":
       case "cycle":
       case "depth-limit":
-        return scaleCmykRounded(this._defaultColor, normalizeTint(walked.effectiveTint));
+        return scaleCmykRounded(this._defaultColor, clampTintPercent(walked.effectiveTint));
       case "base": {
         const entry = walked.entry as BaseColorSwatch;
         if (entry.systemRole === "registration") {
-          return scaleCmykRounded(this._defaultColor, normalizeTint(walked.effectiveTint));
+          return scaleCmykRounded(this._defaultColor, clampTintPercent(walked.effectiveTint));
         }
         const source = hasValidCmyk(entry.cmyk) ? entry.cmyk : this._defaultColor;
-        return scaleCmykRounded(source, normalizeTint(walked.effectiveTint));
+        return scaleCmykRounded(source, clampTintPercent(walked.effectiveTint));
       }
       case "mixed-ink": {
         const entry = walked.entry as MixedInkColorSwatch;
@@ -1966,7 +1555,7 @@ export class ColorResolver {
     if (key === SYSTEM_SWATCH_PAPER) return "#FFFFFF";
     if (this._resolvesToNone(key)) return "transparent";
 
-    return rgbToHex(this._resolveRgb(key, normalizeTint(tint)));
+    return rgbToHex(this._resolveRgb(key, clampTintPercent(tint)));
   }
 
   /**
@@ -2358,10 +1947,10 @@ export class ColorResolver {
             : undefined;
       if (cmykSource !== undefined) {
         return [
-          (Math.max(0, Math.min(255, cmykSource.c)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, cmykSource.m)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, cmykSource.y)) / 255) * factor * 100,
-          (Math.max(0, Math.min(255, cmykSource.k)) / 255) * factor * 100,
+          (clampCmykByte(cmykSource.c) / 255) * factor * 100,
+          (clampCmykByte(cmykSource.m) / 255) * factor * 100,
+          (clampCmykByte(cmykSource.y) / 255) * factor * 100,
+          (clampCmykByte(cmykSource.k) / 255) * factor * 100,
         ];
       }
       // WU-P58-07 (A-06): alternate 자체가 없는 손상/미정의 별색은 K100으로 임의 폴백하지 않고 0(무잉크) 반환.
@@ -2389,10 +1978,10 @@ export class ColorResolver {
     const alternateToCmykBytes = (alt: SpotAlternateSpec | undefined, tintPct: number): CMYKColor => {
       const [c, m, y, k] = alternateToProcessPercents(alt, tintPct);
       return {
-        c: Math.max(0, Math.min(255, (c / 100) * 255)),
-        m: Math.max(0, Math.min(255, (m / 100) * 255)),
-        y: Math.max(0, Math.min(255, (y / 100) * 255)),
-        k: Math.max(0, Math.min(255, (k / 100) * 255)),
+        c: clampCmykByte((c / 100) * 255),
+        m: clampCmykByte((m / 100) * 255),
+        y: clampCmykByte((y / 100) * 255),
+        k: clampCmykByte((k / 100) * 255),
       };
     };
 
@@ -2660,10 +2249,10 @@ export class ColorResolver {
         Math.abs(proc[2]) < 1e-6 &&
         Math.abs(proc[3] - 100) < 1e-6;
       const foldedCmyk: CMYKColor = {
-        c: Math.max(0, Math.min(255, (proc[0] / 100) * 255)),
-        m: Math.max(0, Math.min(255, (proc[1] / 100) * 255)),
-        y: Math.max(0, Math.min(255, (proc[2] / 100) * 255)),
-        k: Math.max(0, Math.min(255, (proc[3] / 100) * 255)),
+        c: clampCmykByte((proc[0] / 100) * 255),
+        m: clampCmykByte((proc[1] / 100) * 255),
+        y: clampCmykByte((proc[2] / 100) * 255),
+        k: clampCmykByte((proc[3] / 100) * 255),
       };
       const effectiveOptions: PrintColorSpecOptions =
         options.overprint !== undefined || spec.overprint === undefined
@@ -2703,7 +2292,7 @@ export class ColorResolver {
     name: string,
     options: PrintColorSpecOptions,
   ): PrintColorSpec {
-    const walked = this._walkTintChain(name, normalizeTint(options.tint));
+    const walked = this._walkTintChain(name, clampTintPercent(options.tint));
     switch (walked.status) {
       case "none":
         return { kind: "none" };
@@ -2714,7 +2303,7 @@ export class ColorResolver {
       case "depth-limit":
         return this._resolveProcessSpec(
           this._defaultColor,
-          normalizeTint(walked.effectiveTint),
+          clampTintPercent(walked.effectiveTint),
           options,
           true,
         );
@@ -2722,7 +2311,7 @@ export class ColorResolver {
         return this._resolveBasePrintSpec(
           walked.key,
           walked.entry as BaseColorSwatch,
-          normalizeTint(walked.effectiveTint),
+          clampTintPercent(walked.effectiveTint),
           options,
         );
       case "mixed-ink":
@@ -2891,7 +2480,7 @@ export class ColorResolver {
     swatch: MixedInkColorSwatch,
     options: PrintColorSpecOptions,
   ): PrintColorSpec {
-    const localTint = normalizeTint(options.tint);
+    const localTint = clampTintPercent(options.tint);
     const tintFactor = localTint / 100;
     const colorants: MutableDeviceNColorant[] = [];
     const indexByKey = new Map<string, number>();
@@ -2919,7 +2508,7 @@ export class ColorResolver {
     }
     for (const comp of swatch.components) {
       if (!isPlainObjectRecord(comp)) continue;
-      const tint = normalizeTint(comp.tint) * tintFactor;
+      const tint = clampTintPercent(comp.tint) * tintFactor;
       if (comp.type === "spot") {
         const resolved = this._resolveSpotBaseAndTint(comp.name);
         if (resolved === undefined) continue;
@@ -2959,7 +2548,7 @@ export class ColorResolver {
     if (!colorants.some((c) => c.type === "spot")) {
       const cmyk: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
       for (const col of colorants) {
-        const v = Math.max(0, Math.min(255, (col.tint / 100) * 255));
+        const v = clampCmykByte((col.tint / 100) * 255);
         if (col.name === "Cyan") cmyk.c = v;
         else if (col.name === "Magenta") cmyk.m = v;
         else if (col.name === "Yellow") cmyk.y = v;

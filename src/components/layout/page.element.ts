@@ -22,6 +22,7 @@ import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFr
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
+import { resolveHostColorRegistry, resolveHostFontLoader } from "@/utils/host-context";
 import { genUUID, transformMmRectCorners } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 
@@ -654,10 +655,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
     this._measurePpm();
 
-    const hostDoc = this._findDocumentElement();
-    const hostRes = hostDoc?.resources;
-    const fontLoader = hostRes?.fontLoader ?? new FontLoaderSingletonAdapter(FontLoader.getInstance());
-    const colorRegistry = hostRes?.colorRegistry ?? new ColorRegistrySingletonAdapter(ColorRegistry.getInstance());
+    const fontLoader = resolveHostFontLoader(this);
+    const colorRegistry = resolveHostColorRegistry(this);
     const docData: PageData = {
       id: this.id,
       width: this._width,
@@ -1012,10 +1011,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _resolveThreadDocEngine(): DocumentEngine | undefined {
     if (this._findDocumentElement()) return undefined;
     if (!this._threads || this._threads.length === 0 || !this._engine) return undefined;
-    const hostDoc = this._findDocumentElement();
-    const hostRes = hostDoc?.resources;
-    const fontLoader = hostRes?.fontLoader ?? new FontLoaderSingletonAdapter(FontLoader.getInstance());
-    const colorRegistry = hostRes?.colorRegistry ?? new ColorRegistrySingletonAdapter(ColorRegistry.getInstance());
+    const fontLoader = resolveHostFontLoader(this);
+    const colorRegistry = resolveHostColorRegistry(this);
     if (!this._threadDocEngine) {
       this._threadDocEngine = DocumentEngine.create(
         { id: this.id || undefined, stories: this._threads,
@@ -1590,8 +1587,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       // childrenData + layout()은 reconcile 후에 호출해야 구 content가 엔진에
       // 재주입되지 않는다. 단, GridCalculatorEngine은 여기서 갱신하여
       // 자식 connectedCallback이 읽는 columnCoords가 신선하도록 한다.
-      const fontLoader = new FontLoaderSingletonAdapter(FontLoader.getInstance());
-      const colorRegistry = new ColorRegistrySingletonAdapter(ColorRegistry.getInstance());
+      const fontLoader = resolveHostFontLoader(this);
+      const colorRegistry = resolveHostColorRegistry(this);
       const docData: PageData = {
         id: this.id,
         width: this._width,

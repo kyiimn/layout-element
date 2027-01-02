@@ -302,3 +302,92 @@ export function createStaticStringFolder(scopeStack) {
 
   return fold;
 }
+
+/**
+ * 바인딩 패턴(식별자·객체/배열 구조분해)에서 모든 바인딩 이름을 `targetSet`에 수집한다.
+ *
+ * @param {object} nameNode - AST 바인딩 이름 노드
+ * @param {Set<string>} targetSet - 수집 대상 집합
+ */
+export function collectBindingNames(nameNode, targetSet) {
+  if (!nameNode) return;
+  if (ts.isIdentifier(nameNode)) {
+    targetSet.add(nameNode.text);
+  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+    for (const el of nameNode.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(el.name, targetSet);
+    }
+  }
+}
+
+/**
+ * 노드가 lexical scope 경계를 형성하는지 판정한다.
+ *
+ * @param {object} node - AST 노드
+ * @returns {boolean} 스코프 경계이면 `true`
+ */
+export function isScopeNode(node) {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isModuleBlock(node) ||
+    ts.isFunctionLike(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isCatchClause(node)
+  );
+}
+
+/**
+ * 스코프 노드의 직접 선언 바인딩(변수·함수·클래스·타입·import·매개변수·typeParameter·for/catch)을
+ * `targetSet`에 수집한다 (`verify-engine-dom-free.mjs` 상위 집합 기준).
+ *
+ * @param {object} node - 스코프 AST 노드
+ * @param {Set<string>} targetSet - 수집 대상 집합
+ */
+export function populateScopeBindings(node, targetSet) {
+  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+    for (const stmt of node.statements) {
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          collectBindingNames(decl.name, targetSet);
+        }
+      } else if (
+        (ts.isFunctionDeclaration(stmt) ||
+          ts.isClassDeclaration(stmt) ||
+          ts.isInterfaceDeclaration(stmt) ||
+          ts.isTypeAliasDeclaration(stmt) ||
+          ts.isEnumDeclaration(stmt)) &&
+        stmt.name
+      ) {
+        targetSet.add(stmt.name.text);
+      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        if (stmt.importClause.name) targetSet.add(stmt.importClause.name.text);
+        const nb = stmt.importClause.namedBindings;
+        if (nb) {
+          if (ts.isNamespaceImport(nb)) targetSet.add(nb.name.text);
+          else if (ts.isNamedImports(nb)) {
+            for (const spec of nb.elements) targetSet.add(spec.name.text);
+          }
+        }
+      }
+    }
+  } else if (ts.isFunctionLike(node)) {
+    if (node.name && ts.isIdentifier(node.name)) targetSet.add(node.name.text);
+    if (node.typeParameters) {
+      for (const tp of node.typeParameters) targetSet.add(tp.name.text);
+    }
+    for (const param of node.parameters) collectBindingNames(param.name, targetSet);
+  } else if (
+    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    for (const decl of node.initializer.declarations) {
+      collectBindingNames(decl.name, targetSet);
+    }
+  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+    collectBindingNames(node.variableDeclaration.name, targetSet);
+  }
+}

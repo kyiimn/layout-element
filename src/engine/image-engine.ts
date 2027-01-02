@@ -1,6 +1,7 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import type { TextWrapMode, ImageObjectFit } from "@/types";
 import { resolveOptionalPrintColorSpec } from "./color-resolver";
+import { clampCmykByte } from "./spot-color/safe-record";
 import type { ImageData, PrintPostData, PrintColorSpec } from "@/types";
 import type { ResolvedCornerRadii, RGBColor } from "@/types";
 import type { ImageEngineData, MmRect, TextWrapResult, AbsRect, ColorRegistryEngine, InkManagerConfig } from "./types";
@@ -10,11 +11,10 @@ import {
   applyTransform,
   buildImageContentTransform,
   identityTransform,
-  isTranslationOnly,
   normalizeImageFlip,
   normalizeImageRotation,
-  rotationFieldOf,
 } from "./affine-transform";
+import { isPrintRotated, resolvePrintRotationField } from "./print-geometry";
 import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTextWrap } from "./overlap-engine";
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
@@ -47,9 +47,9 @@ export const colorizeGrayscalePixels = (
 ): Uint8Array => {
   const out = new Uint8Array(rgba.length);
   const tint = clampTintPercent(tintPct) / 100;
-  const spotR = Math.max(0, Math.min(255, spotRgb.r));
-  const spotG = Math.max(0, Math.min(255, spotRgb.g));
-  const spotB = Math.max(0, Math.min(255, spotRgb.b));
+  const spotR = clampCmykByte(spotRgb.r);
+  const spotG = clampCmykByte(spotRgb.g);
+  const spotB = clampCmykByte(spotRgb.b);
   for (let i = 0; i < rgba.length; i += 4) {
     const alpha = rgba[i + 3] ?? 0;
     if (alpha === 0) {
@@ -792,10 +792,10 @@ export class ImageEngine {
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
     // 적용한다. data.x/y는 로컬 값 유지(§3.1 — 회전이 크기/로컬 좌표를 바꾸지 않음).
     const t = this._absTransform;
-    const rotated = !!t && !isTranslationOnly(t);
+    const rotated = isPrintRotated(t);
     if (rotated && t) {
       const contentOrigin = applyTransform(t, absRect.absLeft, absRect.absTop);
-      const imgRotation = rotationFieldOf(t);
+      const imgRotation = resolvePrintRotationField(t);
       return [{
         data,
         rect: {

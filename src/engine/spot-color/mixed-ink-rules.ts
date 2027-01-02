@@ -17,6 +17,7 @@ import {
   type MixedInkGroupDef,
 } from "@/types";
 import { clampTintPercent } from "../tint";
+import { collectSparseOwnIndices } from "../dense-array";
 import {
   compareSpotPlateKeys,
   isValidIdentifierString,
@@ -71,19 +72,7 @@ export const mergeMixedInkComponentsByPlate = (
 ): MixedInkComponent[] => {
   const merged: MixedInkComponent[] = [];
   if (!safeIsArray(components)) return merged;
-  let keys: string[];
-  try {
-    keys = Object.keys(components);
-  } catch {
-    return merged;
-  }
-  const validIndices: number[] = [];
-  for (const key of keys) {
-    const idx = Number(key);
-    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
-    validIndices.push(idx);
-  }
-  validIndices.sort((a, b) => a - b);
+  const validIndices = collectSparseOwnIndices(components);
 
   const indexByKey = new Map<string, number>();
   for (const idx of validIndices) {
@@ -197,19 +186,7 @@ export const deduplicateMixedInkGroupInks = (
 
   if (!safeIsArray(inks)) return [];
 
-  let keys: string[];
-  try {
-    keys = Object.keys(inks);
-  } catch {
-    return [];
-  }
-  const validIndices: number[] = [];
-  for (const key of keys) {
-    const idx = Number(key);
-    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
-    validIndices.push(idx);
-  }
-  validIndices.sort((a, b) => a - b);
+  const validIndices = collectSparseOwnIndices(inks);
 
   const readInk = (idx: number): MixedInkGroupInk | undefined => {
     let ink: unknown;

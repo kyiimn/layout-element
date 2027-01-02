@@ -14,13 +14,12 @@ import type { EditManagerHost } from "@/edit/edit-manager-host";
 import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers, dataRecordsEqual, pageSpreadRowOf, positionalRowOf } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
-import { FontLoader } from "@/resource/font-loader";
-import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
 import type { PageMountManager } from "@/utils/page-mount-manager";
 import { measurePpm } from "@/utils/measure-ppm";
+import { getDefaultColorRegistry, getDefaultFontLoader } from "@/utils/host-context";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -227,10 +226,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 문서 관리 리소스 어댑터. 페이지 요소가 부모 문서를 통해 소비한다. */
   get resources(): { fontLoader: FontLoaderEngine; colorRegistry: ColorRegistryEngine } {
     if (!this._fontLoaderAdapter) {
-      this._fontLoaderAdapter = new FontLoaderSingletonAdapter(FontLoader.getInstance());
+      this._fontLoaderAdapter = new FontLoaderSingletonAdapter(getDefaultFontLoader());
     }
     if (!this._colorRegistryAdapter) {
-      this._colorRegistryAdapter = new ColorRegistrySingletonAdapter(ColorRegistry.getInstance());
+      this._colorRegistryAdapter = new ColorRegistrySingletonAdapter(getDefaultColorRegistry());
     }
     return { fontLoader: this._fontLoaderAdapter, colorRegistry: this._colorRegistryAdapter };
   }
@@ -567,12 +566,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     options: { clearColors?: boolean; bumpRevision?: boolean },
   ): void {
     if (colors !== undefined) {
-      void ColorRegistry.getInstance().init(colors).catch(() => {});
+      void getDefaultColorRegistry().init(colors).catch(() => {});
     } else if (options.clearColors) {
-      void ColorRegistry.getInstance().init({}).catch(() => {});
+      void getDefaultColorRegistry().init({}).catch(() => {});
     }
     if (options.bumpRevision) {
-      ColorRegistry.getInstance().bumpStyleRevision();
+      getDefaultColorRegistry().bumpStyleRevision();
     }
   }
 

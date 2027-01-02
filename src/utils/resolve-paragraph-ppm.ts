@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_PPM } from "@/constants/defaults";
+import { resolveHostPpm } from "./host-context";
 
 /** `_findPageElement` 최소 계약 — engine.ppm만 소비한다. */
 type PpmPageElement = {
@@ -32,5 +33,5 @@ export function resolveTextFramePpm(textFrame: HTMLElement): number {
   const pageEl = (textFrame as unknown as {
     _findPageElement: () => PpmPageElement | null;
   })._findPageElement();
-  return pageEl?.engine?.ppm ?? DEFAULT_PPM;
+  return pageEl?.engine?.ppm ?? resolveHostPpm(textFrame, DEFAULT_PPM);
 }

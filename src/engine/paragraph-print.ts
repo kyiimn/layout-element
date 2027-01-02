@@ -46,6 +46,7 @@ import { resolveTextRunPaint } from "./text-color-inheritance";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { rotationFieldOf, transformPrintRect } from "./affine-transform";
+import { resolvePrintRotationField } from "./print-geometry";
 
 export { rotationFieldOf };
 import { lineSpaceAfterMm } from "./style-resolver";
@@ -428,7 +429,7 @@ export function buildTextFramePrintPostData(
   decorations.push(...footprintParts.decorations);
   footnoteRules.push(...footprintParts.rules);
 
-  const rotation = rotationFieldOf(engine.absTransform);
+  const rotation = resolvePrintRotationField(engine.absTransform);
   return [{
     data: textFrameData,
     rect: transformPrintRect(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),

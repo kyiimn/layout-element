@@ -251,6 +251,32 @@ export const safeDeleteOwnProp = (obj: unknown, key: string): boolean => {
 };
 
 /**
+ * 객체의 own 프로퍼티를 프로토타입 오염 키·frozen 객체·throwing setter를 방어하며
+ * 안전하게 기록하는 단일 SSOT.
+ *
+ * @param target - 대상 객체 (비신뢰/frozen 객체 허용)
+ * @param key - 기록할 프로퍼티 키
+ * @param value - 기록할 값
+ * @returns 성공적으로 기록했으면 `true`, 거부/예외 시 `false`
+ * @throws 없음
+ */
+export const safeWriteOwnProp = (
+  target: unknown,
+  key: string,
+  value: unknown,
+): boolean => {
+  if (target === null || typeof target !== "object") return false;
+  if (PROTOTYPE_POLLUTION_KEYS.has(key)) return false;
+  try {
+    if (Object.isFrozen(target)) return false;
+    (target as Record<string, unknown>)[key] = value;
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
  * 단일 속성을 throwing getter로부터 안전하게 읽는다.
  *
  * @param record - 속성을 읽을 대상

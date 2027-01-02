@@ -5,6 +5,7 @@ import type { TableCellEngine } from "./table-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { ImageEngine } from "./image-engine";
 import { FrameEngine } from "./frame-engine";
+import { isPositiveFiniteNumber } from "./spot-color/safe-record";
 
 export const TABLE_LAYOUT_EPSILON = 1e-6;
 
@@ -162,7 +163,7 @@ export const computeTargetMinRowHeight = (params: {
     return Math.max(MIN_TABLE_ROW_HEIGHT, targetHeight);
   }
   const floor = Math.max(MIN_TABLE_ROW_HEIGHT, contentMinHeight);
-  const ceil = Number.isFinite(maxHeight) && maxHeight > 0
+  const ceil = isPositiveFiniteNumber(maxHeight)
     ? Math.max(floor, maxHeight)
     : Infinity;
   if (targetHeight <= floor) {

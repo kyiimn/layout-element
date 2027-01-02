@@ -15,31 +15,23 @@ import type {
   BookPageOrderPolicy,
   BookSyncOptions,
 } from "../types";
-import { isForbiddenSwatchKey } from "./color-resolver";
+import { isForbiddenSwatchKey } from "./spot-color/plate-identity";
 import { cloneListCounterState, type ListCounterState } from "./list-numbering";
+import { safeIsArray, safeReadProp } from "./spot-color/safe-record";
 
 const DEFAULT_PAGE_ORDER: BookPageOrderPolicy = "continue-from-previous";
 const DEFAULT_PAGE_COUNT_SCOPE = "book";
 const DEFAULT_PAGE_FORMAT: BookNumberFormat = "decimal";
 const DEFAULT_CHAPTER_FORMAT: BookNumberFormat = "decimal";
 
-const safeReadProp = <T>(obj: unknown, key: string): T | undefined => {
-  if (obj === null || typeof obj !== "object") return undefined;
-  try {
-    return (obj as Record<string, unknown>)[key] as T | undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 const normalizeNumberingOptions = (
   raw: BookNumberingOptions | undefined,
 ): BookNumberingOptions | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
-  const pageOrder = safeReadProp<BookPageOrderPolicy>(raw, "pageOrder");
-  const insertBlankPage = safeReadProp<boolean>(raw, "insertBlankPage");
-  const autoUpdatePageAndSectionNumbers = safeReadProp<boolean>(raw, "autoUpdatePageAndSectionNumbers");
-  const pageCountScope = safeReadProp<BookNumberingOptions["pageCountScope"]>(raw, "pageCountScope");
+  const pageOrder = safeReadProp(raw, "pageOrder") as BookPageOrderPolicy | undefined;
+  const insertBlankPage = safeReadProp(raw, "insertBlankPage");
+  const autoUpdatePageAndSectionNumbers = safeReadProp(raw, "autoUpdatePageAndSectionNumbers");
+  const pageCountScope = safeReadProp(raw, "pageCountScope") as BookNumberingOptions["pageCountScope"];
   const normalized: BookNumberingOptions = {
     ...(pageOrder !== undefined && pageOrder !== DEFAULT_PAGE_ORDER && { pageOrder }),
     ...(insertBlankPage === true && { insertBlankPage: true }),
@@ -54,21 +46,21 @@ const normalizeSyncOptions = (
 ): BookSyncOptions | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
   const normalized: BookSyncOptions = {
-    ...(safeReadProp<boolean>(raw, "paragraphStyles") === false && { paragraphStyles: false }),
-    ...(safeReadProp<boolean>(raw, "characterStyles") === false && { characterStyles: false }),
-    ...(safeReadProp<boolean>(raw, "colors") === false && { colors: false }),
-    ...(safeReadProp<boolean>(raw, "masters") === false && { masters: false }),
-    ...(safeReadProp<boolean>(raw, "tocStyles") === false && { tocStyles: false }),
-    ...(safeReadProp<boolean>(raw, "crossReferenceFormats") === false && { crossReferenceFormats: false }),
-    ...(safeReadProp<boolean>(raw, "lists") === false && { lists: false }),
-    ...(safeReadProp<boolean>(raw, "footnoteOptions") === true && { footnoteOptions: true }),
-    ...(safeReadProp<boolean>(raw, "endnoteOptions") === true && { endnoteOptions: true }),
+    ...(safeReadProp(raw, "paragraphStyles") === false && { paragraphStyles: false }),
+    ...(safeReadProp(raw, "characterStyles") === false && { characterStyles: false }),
+    ...(safeReadProp(raw, "colors") === false && { colors: false }),
+    ...(safeReadProp(raw, "masters") === false && { masters: false }),
+    ...(safeReadProp(raw, "tocStyles") === false && { tocStyles: false }),
+    ...(safeReadProp(raw, "crossReferenceFormats") === false && { crossReferenceFormats: false }),
+    ...(safeReadProp(raw, "lists") === false && { lists: false }),
+    ...(safeReadProp(raw, "footnoteOptions") === true && { footnoteOptions: true }),
+    ...(safeReadProp(raw, "endnoteOptions") === true && { endnoteOptions: true }),
   };
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 };
 
-const normalizePositiveInt = (value: number | undefined): number | undefined => {
-  if (value === undefined || !Number.isFinite(value)) return undefined;
+const normalizePositiveInt = (value: unknown): number | undefined => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return Math.max(1, Math.floor(value));
 };
 
@@ -76,15 +68,15 @@ const normalizeDocumentNumbering = (
   raw: BookDocumentNumberingOverride | undefined,
 ): BookDocumentNumberingOverride | undefined => {
   if (!raw || typeof raw !== "object") return undefined;
-  const rawPrefix = safeReadProp<unknown>(raw, "pageNumberPrefix");
+  const rawPrefix = safeReadProp(raw, "pageNumberPrefix");
   const prefix = typeof rawPrefix === "string" ? rawPrefix.trim() : undefined;
-  const pageMode = safeReadProp<BookDocumentNumberingOverride["pageMode"]>(raw, "pageMode");
-  const startPageNumber = normalizePositiveInt(safeReadProp<number>(raw, "startPageNumber"));
-  const pageNumberFormat = safeReadProp<BookNumberFormat>(raw, "pageNumberFormat");
-  const includePrefixInPageNumbers = safeReadProp<boolean>(raw, "includePrefixInPageNumbers");
-  const chapterMode = safeReadProp<BookDocumentNumberingOverride["chapterMode"]>(raw, "chapterMode");
-  const startChapterNumber = normalizePositiveInt(safeReadProp<number>(raw, "startChapterNumber"));
-  const chapterNumberFormat = safeReadProp<BookNumberFormat>(raw, "chapterNumberFormat");
+  const pageMode = safeReadProp(raw, "pageMode") as BookDocumentNumberingOverride["pageMode"];
+  const startPageNumber = normalizePositiveInt(safeReadProp(raw, "startPageNumber"));
+  const pageNumberFormat = safeReadProp(raw, "pageNumberFormat") as BookNumberFormat | undefined;
+  const includePrefixInPageNumbers = safeReadProp(raw, "includePrefixInPageNumbers");
+  const chapterMode = safeReadProp(raw, "chapterMode") as BookDocumentNumberingOverride["chapterMode"];
+  const startChapterNumber = normalizePositiveInt(safeReadProp(raw, "startChapterNumber"));
+  const chapterNumberFormat = safeReadProp(raw, "chapterNumberFormat") as BookNumberFormat | undefined;
   const normalized: BookDocumentNumberingOverride = {
     ...(pageMode === "start-at" && { pageMode: "start-at" as const }),
     ...(pageMode === "start-at" && startPageNumber !== undefined && { startPageNumber }),
@@ -112,7 +104,7 @@ const normalizeListSeeds = (
   let hasEntry = false;
   for (const key of keys) {
     if (isForbiddenSwatchKey(key)) continue;
-    const state = safeReadProp<unknown>(raw, key);
+    const state = safeReadProp(raw, key);
     if (state === null || typeof state !== "object" || Array.isArray(state)) continue;
     cloned[key] = cloneListCounterState(state as ListCounterState);
     hasEntry = true;
@@ -120,8 +112,8 @@ const normalizeListSeeds = (
   return hasEntry ? { ...cloned } : undefined;
 };
 
-const normalizeNoteSeedValue = (value: number | undefined): number | undefined =>
-  value !== undefined && Number.isFinite(value) && value >= 1
+const normalizeNoteSeedValue = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 1
     ? Math.floor(value)
     : undefined;
 
@@ -129,8 +121,8 @@ const normalizeNoteSeeds = (
   raw: BookDocumentEntry["cachedNoteSeeds"],
 ): BookDocumentEntry["cachedNoteSeeds"] => {
   if (!raw || typeof raw !== "object") return undefined;
-  const footnote = normalizeNoteSeedValue(safeReadProp<number>(raw, "footnote"));
-  const endnote = normalizeNoteSeedValue(safeReadProp<number>(raw, "endnote"));
+  const footnote = normalizeNoteSeedValue(safeReadProp(raw, "footnote"));
+  const endnote = normalizeNoteSeedValue(safeReadProp(raw, "endnote"));
   if (footnote === undefined && endnote === undefined) return undefined;
   return {
     ...(footnote !== undefined && { footnote }),
@@ -139,10 +131,10 @@ const normalizeNoteSeeds = (
 };
 
 const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => {
-  const numbering = normalizeDocumentNumbering(safeReadProp<BookDocumentNumberingOverride>(entry, "numbering"));
-  const cachedListSeeds = normalizeListSeeds(safeReadProp<Readonly<Record<string, ListCounterState>>>(entry, "cachedListSeeds"));
-  const cachedNoteSeeds = normalizeNoteSeeds(safeReadProp<BookDocumentEntry["cachedNoteSeeds"]>(entry, "cachedNoteSeeds"));
-  const cachedPageRange = safeReadProp<BookDocumentEntry["cachedPageRange"]>(entry, "cachedPageRange");
+  const numbering = normalizeDocumentNumbering(safeReadProp(entry, "numbering") as BookDocumentNumberingOverride | undefined);
+  const cachedListSeeds = normalizeListSeeds(safeReadProp(entry, "cachedListSeeds") as Readonly<Record<string, ListCounterState>> | undefined);
+  const cachedNoteSeeds = normalizeNoteSeeds(safeReadProp(entry, "cachedNoteSeeds") as BookDocumentEntry["cachedNoteSeeds"]);
+  const cachedPageRange = safeReadProp(entry, "cachedPageRange") as BookDocumentEntry["cachedPageRange"];
   return {
     id: entry.id,
     title: entry.title,
@@ -180,24 +172,24 @@ const normalizeDocumentEntry = (entry: BookDocumentEntry): BookDocumentEntry => 
  */
 
 export const normalizeBookData = (raw: BookData): BookData => {
-  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || safeIsArray(raw)) {
     return { id: "", name: "", documents: [] };
   }
   const seenIds = new Set<string>();
   const documents: BookDocumentEntry[] = [];
-  const rawDocs = safeReadProp<unknown>(raw, "documents");
-  for (const entry of Array.isArray(rawDocs) ? rawDocs : []) {
-    if (entry === null || entry === undefined || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const entryId = safeReadProp<unknown>(entry, "id");
+  const rawDocs = safeReadProp(raw, "documents");
+  for (const entry of safeIsArray(rawDocs) ? rawDocs : []) {
+    if (entry === null || entry === undefined || typeof entry !== "object" || safeIsArray(entry)) continue;
+    const entryId = safeReadProp(entry, "id");
     if (typeof entryId !== "string" || entryId.length === 0) continue;
     if (seenIds.has(entryId)) continue;
     seenIds.add(entryId);
-    const title = safeReadProp<unknown>(entry, "title");
-    const sourceRef = safeReadProp<unknown>(entry, "sourceRef");
-    const numbering = safeReadProp<BookDocumentEntry["numbering"]>(entry, "numbering");
-    const cachedPageRange = safeReadProp<BookDocumentEntry["cachedPageRange"]>(entry, "cachedPageRange");
-    const cachedListSeeds = safeReadProp<BookDocumentEntry["cachedListSeeds"]>(entry, "cachedListSeeds");
-    const cachedNoteSeeds = safeReadProp<BookDocumentEntry["cachedNoteSeeds"]>(entry, "cachedNoteSeeds");
+    const title = safeReadProp(entry, "title");
+    const sourceRef = safeReadProp(entry, "sourceRef");
+    const numbering = safeReadProp(entry, "numbering") as BookDocumentEntry["numbering"];
+    const cachedPageRange = safeReadProp(entry, "cachedPageRange") as BookDocumentEntry["cachedPageRange"];
+    const cachedListSeeds = safeReadProp(entry, "cachedListSeeds") as BookDocumentEntry["cachedListSeeds"];
+    const cachedNoteSeeds = safeReadProp(entry, "cachedNoteSeeds") as BookDocumentEntry["cachedNoteSeeds"];
     documents.push(
       normalizeDocumentEntry({
         id: entryId,
@@ -211,7 +203,7 @@ export const normalizeBookData = (raw: BookData): BookData => {
     );
   }
 
-  const rawRequestedSourceId = safeReadProp<unknown>(raw, "styleSourceDocumentId");
+  const rawRequestedSourceId = safeReadProp(raw, "styleSourceDocumentId");
   const requestedSourceId = typeof rawRequestedSourceId === "string" ? rawRequestedSourceId : undefined;
   const styleSourceDocumentId =
     requestedSourceId !== undefined && seenIds.has(requestedSourceId)
@@ -219,14 +211,14 @@ export const normalizeBookData = (raw: BookData): BookData => {
       : documents[0]?.id;
 
   const numberingOptions = normalizeNumberingOptions(
-    safeReadProp<BookData["numberingOptions"]>(raw, "numberingOptions"),
+    safeReadProp(raw, "numberingOptions") as BookData["numberingOptions"],
   );
   const syncOptions = normalizeSyncOptions(
-    safeReadProp<BookData["syncOptions"]>(raw, "syncOptions"),
+    safeReadProp(raw, "syncOptions") as BookData["syncOptions"],
   );
 
-  const rawId = safeReadProp<unknown>(raw, "id");
-  const rawName = safeReadProp<unknown>(raw, "name");
+  const rawId = safeReadProp(raw, "id");
+  const rawName = safeReadProp(raw, "name");
 
   return {
     id: typeof rawId === "string" ? rawId : "",

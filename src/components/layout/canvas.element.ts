@@ -36,8 +36,9 @@ import type { TextStyle, InheritStyle, TextInlineStyle } from "@/types";
 import { SYSTEM_SWATCH_NONE } from "@/types";
 import { resolveCssColorName } from "@/utils";
 import { getActiveColorRevision } from "@/utils/css-color";
-import { FontLoader } from "@/resource/font-loader";
-import { ColorRegistry } from "@/resource/color-registry";
+import { resolveHostColorRegistryInstance, resolveHostFontLoaderInstance } from "@/utils/host-context";
+import type { FontLoader } from "@/resource/font-loader";
+import type { ColorRegistry } from "@/resource/color-registry";
 import {
   CROSS_REFERENCE_GUIDE_BG_COLOR,
   CROSS_REFERENCE_GUIDE_BORDER_COLOR,
@@ -968,32 +969,16 @@ export class LayoutCanvasElement extends HTMLElement {
   }
 
   private _findColorRegistry(): ColorRegistry | null {
-    let el: Element | null = this.parentElement;
-    while (el) {
-      if (el.localName === 'x-layout-document') {
-        const res = (el as unknown as { resources?: { colorRegistry?: ColorRegistry } }).resources;
-        if (res?.colorRegistry) return res.colorRegistry;
-      }
-      el = el.parentElement;
-    }
     try {
-      return ColorRegistry.getInstance();
+      return resolveHostColorRegistryInstance(this);
     } catch {
       return null;
     }
   }
 
   private _findFontLoader(): FontLoader | null {
-    let el: Element | null = this.parentElement;
-    while (el) {
-      if (el.localName === 'x-layout-document') {
-        const res = (el as unknown as { resources?: { fontLoader?: FontLoader } }).resources;
-        if (res?.fontLoader) return res.fontLoader;
-      }
-      el = el.parentElement;
-    }
     try {
-      return FontLoader.getInstance();
+      return resolveHostFontLoaderInstance(this);
     } catch {
       return null;
     }
@@ -1012,7 +997,7 @@ export class LayoutCanvasElement extends HTMLElement {
  */
 const fontLoaderGetFamily = (fontName?: string, fontLoader?: FontLoader | null): string => {
   try {
-    return (fontLoader ?? FontLoader.getInstance()).getFontFamily(fontName || undefined);
+    return (fontLoader ?? resolveHostFontLoaderInstance(null)).getFontFamily(fontName || undefined);
   } catch {
     return fontName || '';
   }

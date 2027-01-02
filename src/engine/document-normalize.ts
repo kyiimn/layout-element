@@ -46,19 +46,22 @@ import {
 } from "@/types";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
 import {
-  isAllowedInkAliasTarget,
   normalizeMixedInkGroupIdentity,
 } from "./spot-color/mixed-ink-rules";
-import { normalizeOptionalSolidity, safeIsArray, safeShallowClonePlainRecord } from "./spot-color/safe-record";
+import { normalizeOptionalSolidity, safeDeleteOwnProp, safeIsArray, safeShallowClonePlainRecord, isPositiveFiniteNumber } from "./spot-color/safe-record";
+import {
+  sanitizeInkManagerConfig as sanitizeInkManagerConfigImpl,
+  sanitizeInkManagerScalars as sanitizeInkManagerScalarsImpl,
+  sanitizeSpotInkOverride as sanitizeSpotInkOverrideImpl,
+} from "./spot-color/ink-manager-engine";
+import { normalizeSpotAlternateSpec } from "./spot-color/alternate-spec";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 import { createLogger } from "@/utils/logger";
 import {
-  indexColorsByEffectivePlate,
   isForbiddenSwatchKey,
   isPlainObjectRecord,
   isPrototypePollutionKey,
   isValidIdentifierString,
-  isValidInkType,
   isValidMixedInkSpotComponent,
   MAX_RECURSION_DEPTH,
   normalizeSpotColorantName,
@@ -76,13 +79,8 @@ import {
 import { resolveMixedSpotPlateKey, visitDocumentColorSlots } from "./color-references";
 import { forEachExistingArrayItem, mapDense, mapDenseWithChange } from "./dense-array";
 import {
-  breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
   remapInkOverridesMap,
-  isSameInkPlate,
-  isValidCustomSpotAliasSwatch,
-  isValidInkAliasTargetName,
-  isValidInkManagerKey,
 } from "./ink-alias";
 
 export { FORBIDDEN_INK_KEYS };
@@ -251,7 +249,7 @@ const normalizeBleedQuad = (
   raw: { bleedTop?: number; bleedRight?: number; bleedBottom?: number; bleedLeft?: number },
 ): Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'> => {
   const positive = (v: number | undefined): number | undefined =>
-    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+    isPositiveFiniteNumber(v) ? v : undefined;
   const bleedTop = positive(raw.bleedTop);
   const bleedRight = positive(raw.bleedRight);
   const bleedBottom = positive(raw.bleedBottom);
@@ -615,7 +613,7 @@ const cleanTintAndOverprintFields = (
         if (value !== COLOR_TINT_DEFAULT) ensure()[field] = COLOR_TINT_DEFAULT;
         continue;
       }
-      delete ensure()[field];
+      safeDeleteOwnProp(ensure(), field);
     } else if (!Object.is(normalized, value)) {
       ensure()[field] = normalized;
     }
@@ -624,7 +622,7 @@ const cleanTintAndOverprintFields = (
     if (!(field in record)) continue;
     const value = record[field];
     // overprint: false는 [Black] 100% 자동 오버프린트 차단 및 상위 true 상속 해제(녹아웃)이므로 보존한다.
-    if (typeof value !== "boolean") delete ensure()[field];
+    if (typeof value !== "boolean") safeDeleteOwnProp(ensure(), field);
   }
   return next ? next : record;
 };
@@ -807,53 +805,6 @@ const VALID_PLACED_SPOT_FORMATS: ReadonlySet<string> = new Set([
  * 기존 경량 픽스처(`{ spotName }` 단독)와 하위 호환을 유지하기 위해 `alternate`/`sourceFormat`이
  * 생략된 엔트리는 유효 `spotName`이면 보존하되, 존재할 때는 형식을 검증한다.
  */
-const isValidCmykRecord = (raw: unknown): raw is { c: number; m: number; y: number; k: number } => {
-  if (!isPlainObjectRecord(raw)) return false;
-  const c = safeReadProp(raw, "c");
-  const m = safeReadProp(raw, "m");
-  const y = safeReadProp(raw, "y");
-  const k = safeReadProp(raw, "k");
-  return (
-    typeof c === "number" && Number.isFinite(c) && c >= 0 && c <= 255 &&
-    typeof m === "number" && Number.isFinite(m) && m >= 0 && m <= 255 &&
-    typeof y === "number" && Number.isFinite(y) && y >= 0 && y <= 255 &&
-    typeof k === "number" && Number.isFinite(k) && k >= 0 && k <= 255
-  );
-};
-
-const normalizeSpotAlternateSpec = (raw: unknown): Record<string, unknown> | undefined => {
-  if (!isPlainObjectRecord(raw)) return undefined;
-  const model = safeReadProp(raw, "model");
-  if (model === "cmyk") {
-    const cmyk = safeReadProp(raw, "cmyk");
-    if (!isValidCmykRecord(cmyk)) return undefined;
-    return { model: "cmyk", cmyk: { c: cmyk.c, m: cmyk.m, y: cmyk.y, k: cmyk.k } };
-  }
-  if (model === "lab") {
-    const lab = safeReadProp(raw, "lab");
-    if (!isPlainObjectRecord(lab)) return undefined;
-    const l = safeReadProp(lab, "l");
-    const a = safeReadProp(lab, "a");
-    const b = safeReadProp(lab, "b");
-    if (
-      typeof l !== "number" || !Number.isFinite(l) || l < 0 || l > 100 ||
-      typeof a !== "number" || !Number.isFinite(a) || a < -128 || a > 127 ||
-      typeof b !== "number" || !Number.isFinite(b) || b < -128 || b > 127
-    ) {
-      return undefined;
-    }
-    const fallbackCmyk = safeReadProp(raw, "fallbackCmyk");
-    return {
-      model: "lab",
-      lab: { l, a, b },
-      ...(isValidCmykRecord(fallbackCmyk)
-        ? { fallbackCmyk: { c: fallbackCmyk.c, m: fallbackCmyk.m, y: fallbackCmyk.y, k: fallbackCmyk.k } }
-        : {}),
-    };
-  }
-  return undefined;
-};
-
 export const normalizePlacedSpotInks = (
   raw: unknown,
 ): PlacedSpotInkInfo[] | undefined => {
@@ -1582,52 +1533,14 @@ export const sanitizeMixedInkGroupInks = (
  */
 export const sanitizeSpotInkOverride = (
   rawValue: unknown,
-): import("@/types").SpotInkOverride | undefined => {
-  if (!isPlainObjectRecord(rawValue)) return undefined;
-  const value = rawValue as Partial<import("@/types").SpotInkOverride>;
-  const aliasTo =
-    typeof value.aliasTo === "string" && value.aliasTo.length > 0
-      ? value.aliasTo
-      : undefined;
-  const printingOrder =
-    typeof value.printingOrder === "number"
-    && Number.isFinite(value.printingOrder)
-    && Number.isInteger(value.printingOrder)
-    && value.printingOrder >= 1
-      ? value.printingOrder
-      : undefined;
-  const inkType = isValidInkType(value.inkType) ? value.inkType : undefined;
-  const solidity = normalizeOptionalSolidity(value.solidity);
-  const override: import("@/types").SpotInkOverride = {
-    ...(typeof value.convertToProcess === "boolean" && { convertToProcess: value.convertToProcess }),
-    ...(aliasTo !== undefined && { aliasTo }),
-    ...(printingOrder !== undefined && { printingOrder }),
-    ...(inkType !== undefined && { inkType }),
-    ...(solidity !== undefined && { solidity }),
-  };
-  return Object.keys(override).length > 0 ? override : undefined;
-};
+): import("@/types").SpotInkOverride | undefined => sanitizeSpotInkOverrideImpl(rawValue);
 
 /**
  * `InkManagerConfig`의 스칼라 필드만 SSOT 규칙으로 추출한다.
  */
 export const sanitizeInkManagerScalars = (
   raw: Partial<InkManagerConfig>,
-): Omit<InkManagerConfig, "inks"> => {
-  if (!isPlainObjectRecord(raw)) return {};
-  const allSpotsToProcess = safeReadProp(raw, "allSpotsToProcess");
-  const useStandardLabValues = safeReadProp(raw, "useStandardLabValues");
-  const overprintBlack100 = safeReadProp(raw, "overprintBlack100");
-  const defaultOverprintMode = safeReadProp(raw, "defaultOverprintMode");
-  return {
-    ...(typeof allSpotsToProcess === "boolean" && { allSpotsToProcess }),
-    ...(typeof useStandardLabValues === "boolean" && { useStandardLabValues }),
-    ...(typeof overprintBlack100 === "boolean" && { overprintBlack100 }),
-    ...((defaultOverprintMode === 0 || defaultOverprintMode === 1) && {
-      defaultOverprintMode,
-    }),
-  };
-};
+): Omit<InkManagerConfig, "inks"> => sanitizeInkManagerScalarsImpl(raw);
 
 /**
  * InkManagerConfig를 omit-when-undefined 규약으로 정규화한다.
@@ -1640,64 +1553,7 @@ const normalizeInkManager = (
   raw: unknown,
   colors?: CMYKColorSet,
   droppedColorKeys?: ReadonlySet<string>,
-): InkManagerConfig | undefined => {
-  if (!isPlainObjectRecord(raw)) return undefined;
-  const candidate = raw as Partial<InkManagerConfig>;
-  const out: InkManagerConfig = sanitizeInkManagerScalars(candidate);
-  const rawInks = safeReadProp(candidate, "inks");
-  if (isPlainObjectRecord(rawInks)) {
-    const droppedPlateKeys = droppedColorKeys
-      ? new Set(Array.from(droppedColorKeys, (k) => normalizeSpotPlateKey(k)))
-      : undefined;
-    const colorEntriesByPlate = indexColorsByEffectivePlate(
-      colors,
-      (colorKey, colorEntry) =>
-        resolveCustomSpotEntry(colorKey, tryNormalizeSwatchEntry(colorEntry as ColorSwatchEntry)),
-    );
-    const inks: NonNullable<InkManagerConfig["inks"]> = {};
-    const seenInkPlates = new Set<string>();
-    for (const { name: key, entry: rawValue } of orderEntriesNfcFirst(safeObjectEntries(rawInks))) {
-      if (!isValidInkManagerKey(key)) continue;
-      const sanitized = sanitizeSpotInkOverride(rawValue);
-      if (sanitized === undefined) continue;
-      const rawAliasTo =
-        typeof sanitized.aliasTo === "string"
-        && isValidInkAliasTargetName(sanitized.aliasTo)
-        && !isSameInkPlate(key, sanitized.aliasTo)
-          ? sanitized.aliasTo
-          : undefined;
-      const rawAliasPlateKey = rawAliasTo !== undefined ? normalizeSpotPlateKey(rawAliasTo) : undefined;
-      const matchedColor = rawAliasPlateKey !== undefined ? colorEntriesByPlate.get(rawAliasPlateKey) : undefined;
-      const aliasTo =
-        rawAliasTo !== undefined
-        && isAllowedInkAliasTarget(rawAliasTo, {
-          colors,
-          droppedPlateKeys,
-          matchedColor,
-          isValidCustomSpot: isValidCustomSpotAliasSwatch,
-        })
-          ? rawAliasTo
-          : undefined;
-      const { aliasTo: _ignoredAlias, ...rest } = sanitized;
-      const override: import("@/types").SpotInkOverride = {
-        ...rest,
-        ...(aliasTo !== undefined && { aliasTo }),
-      };
-      if (Object.keys(override).length > 0) {
-        const plateKey = normalizeSpotPlateKey(key);
-        if (seenInkPlates.has(plateKey)) continue;
-        seenInkPlates.add(plateKey);
-        inks[key] = override;
-      }
-    }
-    breakInkAliasCycles(inks);
-    for (const [inkKey, override] of Object.entries(inks)) {
-      if (Object.keys(override).length === 0) delete inks[inkKey];
-    }
-    if (Object.keys(inks).length > 0) out.inks = inks;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-};
+): InkManagerConfig | undefined => sanitizeInkManagerConfigImpl(raw, colors, droppedColorKeys);
 
 /**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
@@ -1910,7 +1766,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         (base as Record<string, unknown>)[listKey] = list;
       }
     } else {
-      delete base[listKey];
+      safeDeleteOwnProp(base, listKey);
     }
   }
   if (base.indexSortMode === "consonant") {
@@ -1919,7 +1775,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   for (const optKey of ["indexOptions", "footnoteOptions", "endnoteOptions"] as const) {
     const opt = base[optKey];
     if (opt === undefined) {
-      delete base[optKey];
+      safeDeleteOwnProp(base, optKey);
       continue;
     }
     if (optKey === "indexOptions") {
@@ -1937,7 +1793,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         }
       }
       if (Object.keys(cleaned).length === 0) {
-        delete base[optKey];
+        safeDeleteOwnProp(base, optKey);
       } else {
         (base as Record<string, unknown>)[optKey] = cleaned;
       }
@@ -1958,7 +1814,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
         delete cleaned.maxAreaPercent;
       }
       if (Object.keys(cleaned).length === 0) {
-        delete base[optKey];
+        safeDeleteOwnProp(base, optKey);
       } else {
         (base as Record<string, unknown>)[optKey] = cleaned;
       }

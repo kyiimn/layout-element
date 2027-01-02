@@ -87,6 +87,7 @@ export const resolveTextGlyphPaint = (
     colorName: fillPaint.name,
     tint: fillPaint.tint,
     overprint: fillPaint.overprint,
+    geometryVisible: isPositiveFiniteNumber(fs),
     preResolvedCssColor: fillCss,
   });
   const outlinePaintResult = resolveDomSurfacePaint(host, {

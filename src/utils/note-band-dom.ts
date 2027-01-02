@@ -8,7 +8,7 @@ import {
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
 import { firstFinite, resolveFootnoteRulePaint, resolveTextOutlineCssColor } from "@/engine/paragraph-text-utils";
-import { FontLoader, ColorRegistry } from "@/resource";
+import { resolveHostColorRegistryInstance, resolveHostFontLoaderInstance } from "@/utils/host-context";
 import { resolveCssColorName } from "@/utils/css-color";
 import {
   resolveDomSurfacePaint,
@@ -94,7 +94,8 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
   const defaultWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
   const defaultStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? "";
   const defaultFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? "";
-  const defaultFamily = defaultFamilyName !== "" ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : "";
+  const hostFontLoader = resolveHostFontLoaderInstance(overprintHost);
+  const defaultFamily = defaultFamilyName !== "" ? hostFontLoader.getFontFamily(defaultFamilyName) : "";
   const defaultLetterSpacing = fnEffText.letterSpacing ?? fallbackTextStyle?.letterSpacing ?? 0;
   const defaultWidthRatio = fnEffText.widthRatio ?? fallbackTextStyle?.widthRatio ?? NORMAL_WIDTH_RATIO;
 
@@ -211,6 +212,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           colorName: fillPaint.name,
           tint: fillPaint.tint,
           overprint: fillPaint.overprint,
+          geometryVisible: hasFill && isPositiveFiniteNumber(fs),
           preResolvedCssColor: fillCssColor,
         });
         const ol = firstFinite(
@@ -228,7 +230,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             fallbackInheritStyle,
           );
           const outlineCssColor = resolveTextOutlineCssColor(
-            colorRegistry ?? ColorRegistry.getInstance(),
+            colorRegistry ?? resolveHostColorRegistryInstance(overprintHost),
             { name: outlinePaint.name, tint: outlinePaint.tint },
           );
           if (outlineCssColor !== undefined) {
@@ -240,6 +242,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
               tint: outlinePaint.tint,
               overprint: outlinePaint.overprint,
               strokeWidthMm: outlineStrokeMm,
+              geometryVisible: isPositiveFiniteNumber(outlineStrokeMm),
               preResolvedCssColor: outlineCssColor,
             });
             outlineOverprint = outlinePaintResult.overprintActive;
@@ -247,7 +250,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
         }
         syncDomOverprintAttr(span, fillPaintResult.overprintActive || outlineOverprint);
         const familyName = ist?.fontFamily ?? defaultFamilyName;
-        const family = familyName !== "" ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
+        const family = familyName !== "" ? hostFontLoader.getFontFamily(familyName) : defaultFamily;
         if (family !== "") span.style.fontFamily = family;
         const weight = ist?.fontWeight ?? defaultWeight;
         if (weight !== DEFAULT_FONT_WEIGHT) span.style.fontWeight = String(weight);

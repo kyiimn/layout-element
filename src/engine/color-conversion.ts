@@ -14,7 +14,8 @@
  */
 
 import type { CMYKColor, LabColor, RGBColor } from "@/types";
-import { clampPercentZeroFallback } from "./tint";
+import { clampOpacityUnit, clampPercentZeroFallback } from "./tint";
+import { clampCmykByte } from "./spot-color/safe-record";
 
 type Vec3 = readonly [number, number, number];
 type Mat3 = readonly [Vec3, Vec3, Vec3];
@@ -57,8 +58,7 @@ const GAMUT_EPSILON = 1e-4;
  * @returns Clamped value in [0, 1].
  * @throws This function does not throw.
  */
-const clamp01 = (value: number): number =>
-  Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+const clamp01 = (value: number): number => clampOpacityUnit(value);
 
 /**
  * Clamps a numeric value to the inclusive [0, 255] byte interval.
@@ -67,8 +67,7 @@ const clamp01 = (value: number): number =>
  * @returns Clamped value; non-finite input maps to 0.
  * @throws This function does not throw.
  */
-const clampByte = (value: number): number =>
-  Math.max(0, Math.min(255, Number.isFinite(value) ? value : 0));
+const clampByte = (value: number): number => clampCmykByte(value);
 
 /**
  * Normalizes negative zero to positive zero for stable numeric output.
@@ -165,7 +164,7 @@ export function cmykToRgb(cmyk: CMYKColor): RGBColor {
   }
   const { c, m, y, k } = cmyk;
 
-  const safe = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v / 255)) : 0);
+  const safe = (v: number): number => clampCmykByte(v) / 255;
   const c_ = safe(c);
   const m_ = safe(m);
   const y_ = safe(y);
@@ -204,8 +203,7 @@ export function rgbToHex(rgb: RGBColor): string {
  * @returns 2자리 hex alpha 문자열 (`00`~`FF`)
  */
 export function opacityToHex(opacity: number): string {
-  if (!Number.isFinite(opacity)) return '00';
-  const clamped = Math.min(1, Math.max(0, opacity));
+  const clamped = clampOpacityUnit(opacity);
   return Math.round(clamped * 255).toString(16).padStart(2, '0').toUpperCase();
 }
 
@@ -252,7 +250,7 @@ export function labD50ToSrgb(lab: LabColor): RGBColor & { outOfGamut: boolean } 
     if (labL > 100) return { r: 255, g: 255, b: 255, outOfGamut: true };
     if (labL < 0) return { r: 0, g: 0, b: 0, outOfGamut: true };
     const sat = labD50ToSrgb({
-      l: Math.max(0, Math.min(100, labL)),
+      l: clampPercentZeroFallback(labL),
       a: Math.max(-128, Math.min(127, labA)),
       b: Math.max(-128, Math.min(127, labB)),
     });

@@ -23,7 +23,15 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ts, collectTs, unwrapExpression, createStaticStringFolder } from './lib/ast-helpers.mjs';
+import {
+  ts,
+  collectTs,
+  unwrapExpression,
+  createStaticStringFolder,
+  collectBindingNames as collectBindingNamesInto,
+  isScopeNode as isSpotScopeNode,
+  populateScopeBindings as populateSpotScopeBindings,
+} from './lib/ast-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(process.argv[2] ?? join(__dirname, '..', 'src'));
@@ -72,71 +80,30 @@ const S2_DATASET_ASSIGN_OPS = new Set([
 const FN_INVOKE_METHODS = new Set(['call', 'apply', 'bind']);
 const S3_LOW_LEVEL_FUNCS = new Set(['isVisibleColorOverprint', 'isTextFillOverprintActive']);
 const S4_LOW_LEVEL_FUNCS = new Set(['isZeroInkPrintColorSpec']);
+// S-5: ColorRegistry.getInstance()는 host-context.ts 및 color-registry.ts (+ 런타임 프로브)에만 허용
+const S5_ALLOWLIST = new Set([
+  'utils/host-context.ts',
+  'resource/color-registry.ts',
+  'components/layout/p72-runtime-contract-probe.ts',
+]);
+// S-6: FORBIDDEN_*_KEYS.has() 직접 호출은 정본 판정 모듈과 내부 스와치 키 순회(Section 8 오탐 판정)에만 허용
+const S6_ALLOWLIST = new Set([
+  'engine/spot-color/plate-identity.ts',
+  'engine/spot-color/safe-record.ts',
+  'engine/color-resolver.ts',
+]);
+// S-7: Math.ceil(expr * ppm) 직접 호출은 safe-record.ts(computePositivePxFromMm)에만 허용
+const S7_ALLOWLIST = new Set(['engine/spot-color/safe-record.ts']);
+// S-8: inlineStyleEqual 선언은 paragraph-text-utils.ts 정본에만 허용
+const S8_ALLOWLIST = new Set(['engine/paragraph-text-utils.ts']);
 
-function collectBindingNamesInto(nameNode, targetSet) {
-  if (!nameNode) return;
-  if (ts.isIdentifier(nameNode)) {
-    targetSet.add(nameNode.text);
-  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-    for (const el of nameNode.elements) {
-      if (ts.isBindingElement(el)) collectBindingNamesInto(el.name, targetSet);
-    }
-  }
-}
-
-function isSpotScopeNode(node) {
-  return (
-    ts.isSourceFile(node) ||
-    ts.isBlock(node) ||
-    ts.isModuleBlock(node) ||
-    ts.isFunctionLike(node) ||
-    ts.isForStatement(node) ||
-    ts.isForInStatement(node) ||
-    ts.isForOfStatement(node) ||
-    ts.isCatchClause(node)
-  );
-}
-
-function populateSpotScopeBindings(node, bindings) {
-  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
-    for (const stmt of node.statements) {
-      if (ts.isVariableStatement(stmt)) {
-        for (const decl of stmt.declarationList.declarations) {
-          collectBindingNamesInto(decl.name, bindings);
-        }
-      } else if (
-        (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) ||
-          ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) ||
-          ts.isEnumDeclaration(stmt)) &&
-        stmt.name
-      ) {
-        bindings.add(stmt.name.text);
-      } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
-        if (stmt.importClause.name) bindings.add(stmt.importClause.name.text);
-        const nb = stmt.importClause.namedBindings;
-        if (nb) {
-          if (ts.isNamespaceImport(nb)) bindings.add(nb.name.text);
-          else if (ts.isNamedImports(nb)) {
-            for (const spec of nb.elements) bindings.add(spec.name.text);
-          }
-        }
-      }
-    }
-  } else if (ts.isFunctionLike(node)) {
-    if (node.name && ts.isIdentifier(node.name)) bindings.add(node.name.text);
-    for (const param of node.parameters) collectBindingNamesInto(param.name, bindings);
-  } else if (
-    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-    node.initializer &&
-    ts.isVariableDeclarationList(node.initializer)
-  ) {
-    for (const decl of node.initializer.declarations) {
-      collectBindingNamesInto(decl.name, bindings);
-    }
-  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-    collectBindingNamesInto(node.variableDeclaration.name, bindings);
-  }
-}
+const isPpmExpression = (expr) => {
+  const u = unwrapExpression(expr);
+  if (!u) return false;
+  if (ts.isIdentifier(u)) return u.text === 'ppm' || u.text.endsWith('Ppm');
+  if (ts.isPropertyAccessExpression(u)) return u.name.text === 'ppm' || u.name.text.endsWith('Ppm');
+  return false;
+};
 
 function scanFile(file, rel) {
   const source = readFileSync(file, 'utf8');
@@ -854,6 +821,70 @@ function scanFile(file, rel) {
       }
     }
 
+    // S-5: ColorRegistry.getInstance() 싱글톤 우회 금지
+    if (!S5_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
+      const callee = unwrapExpression(node.expression);
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === 'getInstance' &&
+        ts.isIdentifier(unwrapExpression(callee.expression)) &&
+        unwrapExpression(callee.expression).text === 'ColorRegistry'
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-5 ${rel}:${line} — ColorRegistry.getInstance() 직접 호출 금지 (host-context.ts 경유 필수)`);
+      }
+    }
+
+    // S-6: FORBIDDEN_*_KEYS.has(...) 직접 조회 금지
+    if (!S6_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
+      const callee = unwrapExpression(node.expression);
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === 'has' &&
+        ts.isIdentifier(unwrapExpression(callee.expression)) &&
+        /^FORBIDDEN_.*_KEYS$/.test(unwrapExpression(callee.expression).text)
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-6 ${rel}:${line} — ${unwrapExpression(callee.expression).text}.has(...) 직접 호출 금지 (isPrototypePollutionKey/isForbiddenSwatchKey 사용)`);
+      }
+    }
+
+    // S-7: Math.ceil(expr * ppm) / Math.ceil(ppm * expr) 직접 계산 금지
+    if (!S7_ALLOWLIST.has(rel) && ts.isCallExpression(node) && node.arguments.length === 1) {
+      const callee = unwrapExpression(node.expression);
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === 'ceil' &&
+        ts.isIdentifier(unwrapExpression(callee.expression)) &&
+        unwrapExpression(callee.expression).text === 'Math'
+      ) {
+        const arg = unwrapExpression(node.arguments[0]);
+        if (
+          ts.isBinaryExpression(arg) &&
+          arg.operatorToken.kind === ts.SyntaxKind.AsteriskToken &&
+          (isPpmExpression(arg.left) || isPpmExpression(arg.right))
+        ) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          violations.push(`S-7 ${rel}:${line} — raw Math.ceil(... * ppm) 금지 (computePositivePxFromMm 사용)`);
+        }
+      }
+    }
+
+    // S-8: 중복 inlineStyleEqual 선언 금지
+    if (!S8_ALLOWLIST.has(rel)) {
+      if (ts.isFunctionDeclaration(node) && node.name?.text === 'inlineStyleEqual') {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-8 ${rel}:${line} — 중복 function inlineStyleEqual 선언 금지 (paragraph-text-utils.ts 정본 import)`);
+      } else if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'inlineStyleEqual'
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-8 ${rel}:${line} — 중복 const inlineStyleEqual 선언 금지 (paragraph-text-utils.ts 정본 import)`);
+      }
+    }
+
     ts.forEachChild(node, visit);
     if (isSpotScopeNode(node)) scopeStack.pop();
   };
@@ -874,4 +905,4 @@ if (violations.length > 0) {
   }
   process.exit(1);
 }
-console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (0 violations, S-1..S-4)');
+console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (0 violations, S-1..S-8)');

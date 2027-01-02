@@ -6,6 +6,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, clampLockupDelta, screenPointToContainerMm } from "@/utils";
+import { findHostDocument } from "@/utils/host-context";
 import { EditManager, type LayoutPreviewDetail } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, rotateDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument, lineFrameRectToEndpoints, resolveLineStyle, type LinePointMm } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
@@ -1924,7 +1925,7 @@ export class LayoutEditController {
       ancestor = ancestor.parentElement;
     }
 
-    const docHost = frame.closest('x-layout-document') as
+    const docHost = findHostDocument(frame) as
       | (HTMLElement & { data: DocumentData; engine?: DocumentEngine })
       | null;
     if (!docHost) return 'rejected';
@@ -2167,7 +2168,7 @@ export class LayoutEditController {
 
     // 드롭(reparent)으로 frame이 detached되기 전에 문서 요소를 캡처한다 — 드롭 후
     // foreign overlay 재계산이 잔상(이동한 이미지의 이전 위치 회피)을 소거한다.
-    const docEl = frame.closest('x-layout-document') as
+    const docEl = findHostDocument(frame) as
       | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
       | null;
 
@@ -2654,7 +2655,7 @@ export class LayoutEditController {
     if (!state || !state.isDragging) return;
     if (event.key !== 'Escape') return;
 
-    const docEl = frame.closest('x-layout-document') as
+    const docEl = findHostDocument(frame) as
       | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
       | null;
 
@@ -3084,7 +3085,7 @@ export class LayoutEditController {
     }
     if (event.key !== 'Escape') return;
 
-    const docEl = frame.closest('x-layout-document') as
+    const docEl = findHostDocument(frame) as
       | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
       | null;
 
@@ -3245,7 +3246,7 @@ export class LayoutEditController {
   }
 
   private _updateDragPageSpanFromFrame(frame: LayoutFrameElement): void {
-    const docEl = frame.closest('x-layout-document');
+    const docEl = findHostDocument(frame);
     if (!docEl) return;
     const ownerPage = frame.closest('x-layout-page') as LayoutPageElement | null;
     const frameRect = frame.getBoundingClientRect();
@@ -4214,7 +4215,7 @@ export class LayoutEditController {
    * @param dragTargets - 드래그 대상 frame 배열
    */
   private _syncControllerDraggedIds(frame: LayoutFrameElement, dragTargets: LayoutFrameElement[]): void {
-    const docEl = frame.closest('x-layout-document') as
+    const docEl = findHostDocument(frame) as
       | (HTMLElement & { engine?: DocumentEngine })
       | null;
     const engine = docEl?.engine;

@@ -7,6 +7,7 @@ import {
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { pageSpreadRowOf } from "./cross-page-geometry";
 import { isPositiveFiniteNumber } from "./color-resolver";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
 
 /** 면의 제본선 기준 방향. 'single'은 단면(좌/우), 'left'는 왼면(Verso), 'right'는 오른면(Recto). */
 export type FacingSide = "single" | "left" | "right";
@@ -306,7 +307,7 @@ export const applyMarginsAndBleedFromSlot = (page: PageData, slot: PageData): Pa
         changed = true;
       }
     } else if (key in next && next[key] !== undefined) {
-      delete next[key];
+      safeDeleteOwnProp(next, key);
       changed = true;
     }
   };
@@ -321,7 +322,7 @@ export const applyMarginsAndBleedFromSlot = (page: PageData, slot: PageData): Pa
         changed = true;
       }
     } else if (next[key] !== undefined) {
-      delete next[key];
+      safeDeleteOwnProp(next, key);
       changed = true;
     }
   };

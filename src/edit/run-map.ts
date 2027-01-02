@@ -2,6 +2,7 @@ import type { AtomicInlineTokenFields, NamedStyleDefinition, ParagraphBlockStyle
 import { hasAtomicTokenFields, hasLongDocTokenFields } from "@/types";
 import { INLINE_MARKER_SENTINEL } from "@/constants";
 import { mergeCoupledTextColorLayer } from "@/engine/text-color-inheritance";
+import { inlineStyleEqual } from "@/engine/paragraph-text-utils";
 import {
   cleanParagraphBlockStyle,
   normalizeParagraphBlocks,
@@ -397,35 +398,6 @@ export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
   }
   return result;
 }
-
-const inlineStyleEqual = (a: TextInlineStyle | undefined, b: TextInlineStyle | undefined): boolean => {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.fontFamily === b.fontFamily &&
-    a.fontSize === b.fontSize &&
-    a.fontWeight === b.fontWeight &&
-    a.fontStyle === b.fontStyle &&
-    a.color === b.color &&
-    a.colorTint === b.colorTint &&
-    a.colorOverprint === b.colorOverprint &&
-    a.letterSpacing === b.letterSpacing &&
-    a.widthRatio === b.widthRatio &&
-    a.spaceRatio === b.spaceRatio &&
-    a.underline === b.underline &&
-    a.breakline === b.breakline &&
-    a.outline === b.outline &&
-    a.underlineColor === b.underlineColor &&
-    a.underlineColorTint === b.underlineColorTint &&
-    a.underlineColorOverprint === b.underlineColorOverprint &&
-    a.breaklineColor === b.breaklineColor &&
-    a.breaklineColorTint === b.breaklineColorTint &&
-    a.breaklineColorOverprint === b.breaklineColorOverprint &&
-    a.outlineColor === b.outlineColor &&
-    a.outlineColorTint === b.outlineColorTint &&
-    a.outlineColorOverprint === b.outlineColorOverprint
-  );
-};
 
 /**
  * 런 맵을 문단 기본 스타일 기준으로 정규화한다.

@@ -13,22 +13,9 @@ import type {
   CMYKColorSet,
   ColorSwatchEntry,
   DocumentData,
-  FrameData,
   ImageData,
   MixedInkColorSwatch,
   MixedInkComponent,
-  NoteItemData,
-  PageData,
-  ParagraphBlockStyle,
-  ParagraphStyle,
-  StoryData,
-  TableCellData,
-  TableData,
-  TextData,
-  TextFrameData,
-  TextInlineData,
-  TextInlineStyle,
-  TextStyle,
 } from "@/types";
 import {
   MAX_DEVICEN_CHANNELS,
@@ -39,6 +26,15 @@ import {
   SYSTEM_SWATCH_PAPER,
 } from "@/types";
 import { forEachExistingArrayItem, mapDense } from "./dense-array";
+import { clampCmykByte, safeDeleteOwnProp, safeWriteOwnProp } from "./spot-color/safe-record";
+import {
+  walkDocumentColorSlots,
+  type DocumentColorSlotScope,
+} from "./spot-color/color-slot-walker";
+import {
+  removeColorSetKeys,
+  renameColorSetKey,
+} from "./spot-color/color-mutation-cleanup";
 import { collectPlacedSpotPlateKeys } from "./document-normalize";
 import {
   deduplicateMixedInkGroupInks,
@@ -52,7 +48,6 @@ import {
   isReservedSpotColorantName,
   isValidIdentifierString,
   isValidMixedInkSpotComponent,
-  MAX_RECURSION_DEPTH,
   normalizeReservedLookupName,
   normalizeSpotColorantName,
   normalizeSpotPlateKey,
@@ -73,9 +68,6 @@ import {
   isValidInkManagerKey,
 } from "./ink-alias";
 import { clampTintPercent } from "./tint";
-
-/** 스타일 객체에서 색상 이름을 보유하는 4개 필드. */
-const STYLE_COLOR_FIELDS = ["color", "underlineColor", "breaklineColor", "outlineColor"] as const;
 
 /**
  * 시스템 예약 스와치 또는 PDF 프로세스 원색 이름인지 판정한다.
@@ -133,25 +125,6 @@ const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
 type NameMapper = (name: string) => string;
 
-const safeWriteProp = (target: object, key: string, value: unknown): boolean => {
-  try {
-    if (Object.isFrozen(target)) return false;
-    (target as Record<string, unknown>)[key] = value;
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const safeDeleteProp = (target: object, key: string): boolean => {
-  if (Object.isFrozen(target)) return false;
-  try {
-    return Reflect.deleteProperty(target, key);
-  } catch {
-    return false;
-  }
-};
-
 /**
  * 스타일 객체의 4개 색상 필드를 변환한다.
  *
@@ -160,333 +133,7 @@ const safeDeleteProp = (target: object, key: string): boolean => {
  * @returns 없음 (제자리 변이)
  * @throws 없음
  */
-const visitStyle = (style: Partial<TextStyle> | Partial<TextInlineStyle> | undefined, mapper: NameMapper): void => {
-  if (!style || typeof style !== "object") return;
-  for (const field of STYLE_COLOR_FIELDS) {
-    const value = safeReadProp(style, field);
-    if (typeof value === "string" && value !== "") {
-      const next = mapper(value);
-      if (next !== value) safeWriteProp(style, field, next);
-    }
-  }
-};
-
-/**
- * 인라인 콘텐츠 배열의 textInlineStyle을 방문한다.
- *
- * @param content - 텍스트 콘텐츠 (문자열 또는 인라인 런 배열)
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitInlineContent = (
-  content: string | (string | TextInlineData)[] | undefined,
-  mapper: NameMapper,
-): void => {
-  forEachExistingArrayItem(content, (item) => {
-    if (!item || typeof item !== "object") return;
-    visitStyle((item as TextInlineData).textInlineStyle, mapper);
-  });
-};
-
-/**
- * ParagraphStyle의 `listStyle.markerStyle`을 방문한다.
- *
- * @param ps - 문단 스타일
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitParagraphStyle = (
-  ps: ParagraphStyle | undefined,
-  mapper: NameMapper,
-): void => {
-  if (!ps || typeof ps !== "object") return;
-  const listStyle = ps.listStyle;
-  if (!listStyle || typeof listStyle !== "object") return;
-  visitStyle(listStyle.markerStyle, mapper);
-};
-
-/**
- * 문단 블록 스타일 배열의 textStyle 및 paragraphStyle.listStyle.markerStyle을 방문한다.
- *
- * @param paragraphs - 문단 블록 배열
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitParagraphBlocks = (
-  paragraphs: ParagraphBlockStyle[] | undefined,
-  mapper: NameMapper,
-): void => {
-  forEachExistingArrayItem(paragraphs, (block) => {
-    if (!block || typeof block !== "object") return;
-    const b = block as ParagraphBlockStyle;
-    visitStyle(b.textStyle, mapper);
-    visitParagraphStyle(b.paragraphStyle, mapper);
-  });
-};
-
-/**
- * TextFrameData의 모든 색상 이름 슬롯을 방문한다.
- *
- * @param tf - 텍스트 프레임 데이터
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitTextFrame = (tf: TextFrameData, mapper: NameMapper): void => {
-  visitStyle(tf.textStyle, mapper);
-  visitParagraphStyle(tf.paragraphStyle, mapper);
-  visitParagraphBlocks(tf.paragraphs, mapper);
-  visitInlineContent(tf.content, mapper);
-  if (tf.columnRule && typeof tf.columnRule === "object" && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
-    const next = mapper(tf.columnRule.color);
-    if (next !== tf.columnRule.color) safeWriteProp(tf.columnRule, "color", next);
-  }
-};
-
-/**
- * TextData(레거시)의 textStyle을 방문한다.
- *
- * @param td - 레거시 텍스트 데이터
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitLegacyText = (td: TextData, mapper: NameMapper): void => {
-  visitStyle(td.textStyle, mapper);
-};
-
-/**
- * ImageData의 colorizeColor와 placedSpotInks를 방문한다.
- *
- * @param image - 이미지 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 데이터 콜백 (placedSpotInks 수집용)
- * @returns 없음
- * @throws 없음
- */
-const visitImage = (image: ImageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
-  if (typeof image.colorizeColor === "string" && image.colorizeColor !== "") {
-    const next = mapper(image.colorizeColor);
-    if (next !== image.colorizeColor) safeWriteProp(image, "colorizeColor", next);
-  }
-  onImage?.(image);
-};
-
-/**
- * TableCellData의 배경/대각선 색상과 내부 프레임을 방문한다.
- *
- * @param cell - 셀 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 콜백
- * @returns 없음
- * @throws 없음
- */
-const visitTableCell = (
-  cell: TableCellData,
-  mapper: NameMapper,
-  onImage: ((image: ImageData) => void) | undefined,
-  visited: WeakSet<object>,
-  depth: number,
-): void => {
-  if (!cell || typeof cell !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(cell)) return;
-  visited.add(cell);
-  if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
-    const next = mapper(cell.backgroundColor);
-    if (next !== cell.backgroundColor) safeWriteProp(cell, "backgroundColor", next);
-  }
-  if (typeof cell.diagonalColor === "string" && cell.diagonalColor !== "") {
-    const next = mapper(cell.diagonalColor);
-    if (next !== cell.diagonalColor) safeWriteProp(cell, "diagonalColor", next);
-  }
-  const children = safeReadProp(cell, "children");
-  forEachExistingArrayItem(children, (child) => {
-    if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
-  });
-};
-
-/**
- * TableData의 보더 면·셀·행을 방문한다.
- *
- * @param table - 테이블 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 콜백
- * @returns 없음
- * @throws 없음
- */
-const visitTable = (
-  table: TableData,
-  mapper: NameMapper,
-  onImage: ((image: ImageData) => void) | undefined,
-  visited: WeakSet<object>,
-  depth: number,
-): void => {
-  if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
-  visited.add(table);
-  if (table.borders && typeof table.borders === "object") {
-    for (const matrix of [table.borders.h, table.borders.v]) {
-      forEachExistingArrayItem(matrix, (row) => {
-        forEachExistingArrayItem(row, (face) => {
-          if (!face || typeof face !== "object") return;
-          const color = safeReadProp(face, "color");
-          if (typeof color === "string" && color !== "") {
-            const next = mapper(color);
-            if (next !== color) safeWriteProp(face, "color", next);
-          }
-        });
-      });
-    }
-  }
-  const rows = safeReadProp(table, "children");
-  forEachExistingArrayItem(rows, (row) => {
-    if (!row || typeof row !== "object") return;
-    const cells = safeReadProp(row, "children");
-    forEachExistingArrayItem(cells, (cell) => {
-      if (cell && typeof cell === "object") visitTableCell(cell as TableCellData, mapper, onImage, visited, depth + 1);
-    });
-  });
-};
-
-/**
- * FrameData의 배경/테두리/직선 색상과 자식 콘텐츠를 재귀 방문한다.
- *
- * @param frame - 프레임 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 콜백
- * @returns 없음
- * @throws 없음
- */
-const visitFrame = (
-  frame: FrameData,
-  mapper: NameMapper,
-  onImage: ((image: ImageData) => void) | undefined,
-  visited: WeakSet<object>,
-  depth: number,
-): void => {
-  if (!frame || typeof frame !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(frame)) return;
-  visited.add(frame);
-  if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
-    const next = mapper(frame.backgroundColor);
-    if (next !== frame.backgroundColor) safeWriteProp(frame, "backgroundColor", next);
-  }
-  if (typeof frame.borderColor === "string" && frame.borderColor !== "") {
-    const next = mapper(frame.borderColor);
-    if (next !== frame.borderColor) safeWriteProp(frame, "borderColor", next);
-  }
-  if (frame.lineStyle && typeof frame.lineStyle.strokeColor === "string" && frame.lineStyle.strokeColor !== "") {
-    const next = mapper(frame.lineStyle.strokeColor);
-    if (next !== frame.lineStyle.strokeColor) safeWriteProp(frame.lineStyle, "strokeColor", next);
-  }
-  const children = safeReadProp(frame, "children") as FrameData["children"];
-  if (!children) return;
-  if (Array.isArray(children)) {
-    forEachExistingArrayItem(children, (child) => {
-      if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
-    });
-    return;
-  }
-  if (typeof children !== "object") return;
-  if (children.type === "text-frame") {
-    visitTextFrame(children, mapper);
-  } else if (children.type === "text") {
-    visitLegacyText(children, mapper);
-  } else if (children.type === "image") {
-    visitImage(children, mapper, onImage);
-  } else if (children.type === "table") {
-    visitTable(children, mapper, onImage, visited, depth + 1);
-  }
-};
-
-/**
- * StoryData의 문단/인라인 스타일을 방문한다.
- *
- * @param story - 스토리 데이터
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitStory = (story: StoryData, mapper: NameMapper): void => {
-  visitParagraphBlocks(story.paragraphs, mapper);
-  visitInlineContent(story.content, mapper);
-};
-
-/**
- * Footnote/Endnote 본문 아이템의 스타일을 방문한다.
- *
- * @param note - 노트 아이템
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitNoteItem = (note: NoteItemData, mapper: NameMapper): void => {
-  visitParagraphBlocks(note.paragraphs, mapper);
-  visitInlineContent(note.content, mapper);
-};
-
-/**
- * 각주/미주 옵션의 구분선 색상(`rule`/`ruleAbove`/`continuationRuleAbove`)을 방문한다.
- *
- * @param options - 각주/미주 옵션 객체
- * @param mapper - 색상 이름 변환 함수
- * @returns 없음
- * @throws 없음
- */
-const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
-  if (typeof options !== "object" || options === null) return;
-  for (const key of ["rule", "ruleAbove", "continuationRuleAbove"] as const) {
-    const rule = safeReadProp(options, key);
-    if (typeof rule !== "object" || rule === null) continue;
-    const color = safeReadProp(rule, "color");
-    if (typeof color === "string" && color !== "") {
-      const next = mapper(color);
-      if (next !== color) {
-        safeWriteProp(rule, "color", next);
-      }
-    }
-  }
-};
-
-/**
- * 페이지의 기본 스타일·프레임·레거시 스토리를 방문한다.
- *
- * @param page - 페이지 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 콜백
- * @returns 없음
- * @throws 없음
- */
-const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
-  if (!page || typeof page !== "object") return;
-  visitStyle(page.textStyle, mapper);
-  visitParagraphStyle(page.paragraphStyle, mapper);
-  forEachExistingArrayItem(page.children, (child) => {
-    if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, new WeakSet(), 0);
-  });
-  forEachExistingArrayItem(page.stories, (story) => {
-    if (story && typeof story === "object") visitStory(story as StoryData, mapper);
-  });
-};
-
-/**
- * 문서의 모든 색상 이름 슬롯(15개 경로 + 확장 경로)을 단일 순회로 방문한다.
- *
- * @param doc - 문서 데이터
- * @param mapper - 색상 이름 변환 함수
- * @param onImage - 이미지 콜백 (선택)
- * @returns 없음
- * @throws 없음
- */
-/**
- * `visitDocumentColorSlots` 순회 범위.
- * - `"all"`: 문서의 모든 색상 참조 슬롯(본문 + 카테고리 계획 대상)을 순회한다.
- * - `"body"`: `book-sync.ts`에서 별도 카테고리 플래너(`planColors`, `planNamedStyles`,
- *   `planMasters`, `planOptionsObject`, `planMixedInkGroups`, `planInkManager`)로
- *   관리되지 않는 본문 슬롯(`textStyle`, `paragraphStyle`, `pages`/`children`,
- *   `stories`, `footnotes`, `endnotes`, `tableStories`)만 순회한다.
- */
-export type DocumentColorSlotScope = "all" | "body";
+export type { DocumentColorSlotScope };
 
 export const visitDocumentColorSlots = (
   doc: DocumentData,
@@ -496,180 +143,13 @@ export const visitDocumentColorSlots = (
   includeInkManager = true,
   scope: DocumentColorSlotScope = "all",
 ): void => {
-  // 구간 1: 본문 슬롯 SSOT (scope === "body" | "all" 공통)
-  visitStyle(doc.textStyle, mapper);
-  visitParagraphStyle(doc.paragraphStyle, mapper);
-
-  if (Array.isArray(doc.pages)) {
-    forEachExistingArrayItem(doc.pages, (page) => {
-      if (!page || typeof page !== "object") return;
-      visitPage(page as PageData, mapper, onImage);
-    });
-  } else if (Array.isArray(doc.children)) {
-    // WU-P58-03 (B-04): document-cleanup.ts와 대칭 — 비정규화 레거시 문서의 doc.children 순회
-    forEachExistingArrayItem(doc.children, (frame) => {
-      if (!frame || typeof frame !== "object") return;
-      visitFrame(frame as FrameData, mapper, onImage, new WeakSet(), 0);
-    });
-  }
-  forEachExistingArrayItem(doc.stories, (story) => {
-    if (!story || typeof story !== "object") return;
-    visitStory(story as StoryData, mapper);
+  walkDocumentColorSlots(doc, mapper, {
+    ...(onImage !== undefined ? { onImage } : {}),
+    readOnly,
+    includeInkManager,
+    scope,
+    onRemapInkManager: finalizeRemappedInkManagerInPlace,
   });
-  forEachExistingArrayItem(doc.footnotes, (note) => {
-    if (!note || typeof note !== "object") return;
-    visitNoteItem(note as NoteItemData, mapper);
-  });
-  forEachExistingArrayItem(doc.endnotes, (note) => {
-    if (!note || typeof note !== "object") return;
-    visitNoteItem(note as NoteItemData, mapper);
-  });
-  forEachExistingArrayItem(doc.tableStories, (tableStory) => {
-    if (!tableStory || typeof tableStory !== "object") return;
-    const table = (tableStory as { table?: TableData }).table;
-    if (table) visitTable(table, mapper, onImage, new WeakSet(), 0);
-  });
-
-  if (scope === "body") return;
-
-  // 구간 2: 카테고리-계획 슬롯 (scope === "all" 전용)
-  forEachExistingArrayItem(doc.masters, (master) => {
-    if (!master || typeof master !== "object") return;
-    const m = master as { textStyle?: Partial<TextStyle>; paragraphStyle?: ParagraphStyle; pages?: PageData[] };
-    if (m.textStyle !== undefined) visitStyle(m.textStyle, mapper);
-    visitParagraphStyle(m.paragraphStyle, mapper);
-    forEachExistingArrayItem(m.pages, (page) => {
-      if (!page || typeof page !== "object") return;
-      visitPage(page as PageData, mapper, onImage);
-    });
-  });
-  forEachExistingArrayItem(doc.styles, (style) => {
-    if (!style || typeof style !== "object") return;
-    const s = style as { textStyle?: Partial<TextStyle>; paragraphStyle?: ParagraphStyle };
-    visitStyle(s.textStyle, mapper);
-    visitParagraphStyle(s.paragraphStyle, mapper);
-  });
-  visitNoteOptions(doc.footnoteOptions, mapper);
-  visitNoteOptions(doc.endnoteOptions, mapper);
-
-  forEachExistingArrayItem(doc.mixedInkGroups, (group) => {
-    if (!group || typeof group !== "object") return;
-    const inks = safeReadProp(group, "inks");
-    forEachExistingArrayItem(inks, (ink) => {
-      if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
-        const next = mapper(ink.name);
-        if (next !== ink.name) safeWriteProp(ink, "name", next);
-      }
-    });
-  });
-
-  if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
-    for (const [key, value] of safeObjectEntries(doc.inkManager.inks)) {
-      if (key !== "") mapper(key);
-      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
-        mapper(value.aliasTo);
-      }
-    }
-  } else if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks)) {
-    const inks = doc.inkManager.inks;
-    let inkNeedsRemap = false;
-    for (const [key, value] of safeObjectEntries(inks)) {
-      const mappedKey = key !== "" ? mapper(key) : key;
-      if (mappedKey !== key) {
-        inkNeedsRemap = true;
-        break;
-      }
-      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
-        if (mapper(value.aliasTo) !== value.aliasTo) {
-          inkNeedsRemap = true;
-          break;
-        }
-      }
-    }
-    if (inkNeedsRemap) {
-      finalizeRemappedInkManagerInPlace(doc, mapper);
-    }
-  }
-
-  if (isPlainObjectRecord(doc.colors)) {
-    for (const [swatchKey, entry] of safeObjectEntries(doc.colors)) {
-      if (isForbiddenSwatchKey(swatchKey)) continue;
-      if (!isPlainObjectRecord(entry) || !("kind" in entry)) continue;
-      if (entry.kind === "tint") {
-        if (typeof entry.parentName === "string" && entry.parentName !== "") {
-          const next = mapper(entry.parentName);
-          if (next !== entry.parentName) safeWriteProp(entry, "parentName", next);
-        }
-      } else if (entry.kind === "mixed-ink" && Array.isArray(entry.components)) {
-        forEachExistingArrayItem(entry.components, (comp) => {
-          if (
-            isPlainObjectRecord(comp)
-            && comp.type === "spot"
-            && typeof comp.name === "string"
-            && comp.name !== ""
-          ) {
-            const next = mapper(comp.name);
-            if (next !== comp.name) safeWriteProp(comp, "name", next);
-          }
-        });
-      }
-    }
-  }
-};
-
-/**
- * `colors` 맵의 키를 이름 변경한다 (원본 불변).
- *
- * @param colors - 원본 색상 셋
- * @param from - 기존 키
- * @param to - 새 키
- * @returns 키가 교체된 새 색상 셋
- * @throws {Error} 대상 키가 이미 존재할 때
- */
-const renameColorSetKey = (
-  colors: CMYKColorSet | undefined,
-  from: string,
-  to: string,
-): CMYKColorSet | undefined => {
-  if (isForbiddenSwatchKey(to)) {
-    throw new Error(`Invalid target swatch name "${to}"`);
-  }
-  if (!colors || from === to) return colors;
-  if (!safeHasOwn(colors, from)) return colors;
-  if (safeHasOwn(colors, to)) {
-    throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
-  }
-  const next: CMYKColorSet = {};
-  for (const [key, value] of safeObjectEntries(colors)) {
-    if (isForbiddenSwatchKey(key)) continue;
-    if (key === from) {
-      next[to] = value as ColorSwatchEntry;
-      continue;
-    }
-    next[key] = value as ColorSwatchEntry;
-  }
-  return next;
-};
-
-/**
- * `colors` 맵에서 지정 키들을 제거한다 (원본 불변).
- *
- * @param colors - 원본 색상 셋
- * @param removeNames - 제거할 키 집합
- * @returns 키 제거된 새 색상 셋
- * @throws 없음
- */
-const removeColorSetKeys = (
-  colors: CMYKColorSet | undefined,
-  removeNames: ReadonlySet<string>,
-): CMYKColorSet | undefined => {
-  if (!colors) return colors;
-  const next: CMYKColorSet = {};
-  for (const [key, value] of safeObjectEntries(colors)) {
-    if (isForbiddenSwatchKey(key)) continue;
-    if (!removeNames.has(key)) next[key] = value as ColorSwatchEntry;
-  }
-  return next;
 };
 
 /**
@@ -725,7 +205,7 @@ export const decomposeProcessSwatch = (
   if (swatch.cmyk === undefined) return [];
   const safeComponentTint = Number.isFinite(componentTint) ? clampTintPercent(componentTint) : 0;
   const channelTint = (channel: number, channelName: string): MixedInkComponent[] => {
-    const safeChannel = Number.isFinite(channel) ? Math.max(0, Math.min(255, channel)) : 0;
+    const safeChannel = clampCmykByte(channel);
     const scaled = clampTintPercent(safeComponentTint * (safeChannel / 255));
     return scaled > 0 ? [{ name: channelName, type: "process", tint: scaled }] : [];
   };
@@ -812,11 +292,11 @@ const cleanupMixedInksAfterReplacement = (
 
     if (components.length === 0 || !hasSpot || components.length > MAX_DEVICEN_CHANNELS) {
       degenerateKeys.add(mixedKey);
-      safeDeleteProp(colors, mixedKey);
+      safeDeleteOwnProp(colors, mixedKey);
       continue;
     }
     normalized.components = components;
-    safeWriteProp(entry as object, "components", components);
+    safeWriteOwnProp(entry as object, "components", components);
   }
 
   if (degenerateKeys.size > 0) {
@@ -904,16 +384,16 @@ const cleanupMixedInkGroupsAfterReplacement = (
       changed = true;
       const hasSpot = deduped.some((ink) => ink.type === "spot");
       if (!hasSpot) return;
-      safeWriteProp(group, "inks", deduped);
+      safeWriteOwnProp(group, "inks", deduped);
     }
     nextGroups.push(group);
   });
 
   if (!changed) return;
   if (nextGroups.length === 0) {
-    safeDeleteProp(doc, "mixedInkGroups");
+    safeDeleteOwnProp(doc, "mixedInkGroups");
   } else {
-    safeWriteProp(doc, "mixedInkGroups", nextGroups);
+    safeWriteOwnProp(doc, "mixedInkGroups", nextGroups);
   }
 };
 
@@ -1127,7 +607,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
       // Case C: target is mixed-ink, [None]/[Paper], missing, or creates self-cycle -> remove tint & remap
       passDegenerateKeys.add(tintKey);
       totalDegenerateTintKeys.add(tintKey);
-      safeDeleteProp(colors, tintKey);
+      safeDeleteOwnProp(colors, tintKey);
     }
 
     if (passDegenerateKeys.size > 0) {
@@ -1265,16 +745,16 @@ const finalizeRemappedInkManagerInPlace = (doc: DocumentData, mapper: NameMapper
   breakInkAliasCycles(mappedInks);
   for (const [inkKey, override] of Object.entries(mappedInks)) {
     if (Object.keys(override).length === 0) {
-      safeDeleteProp(mappedInks, inkKey);
+      safeDeleteOwnProp(mappedInks, inkKey);
     }
   }
   if (Object.keys(mappedInks).length === 0) {
-    safeDeleteProp(inkManager, "inks");
+    safeDeleteOwnProp(inkManager, "inks");
     if (Object.keys(inkManager).length === 0) {
-      safeDeleteProp(doc, "inkManager");
+      safeDeleteOwnProp(doc, "inkManager");
     }
   } else {
-    safeWriteProp(inkManager, "inks", mappedInks);
+    safeWriteOwnProp(inkManager, "inks", mappedInks);
   }
 };
 
@@ -1624,8 +1104,9 @@ export const countSwatchReferences = (doc: DocumentData, name: string): number =
     true,
     true,
   );
-  if (doc.colors && safeHasOwn(doc.colors, name)) {
-    const normalized = tryNormalizeSwatchEntry(safeReadProp(doc.colors, name) as ColorSwatchEntry);
+  const colors = safeReadProp(doc, "colors");
+  if (isPlainObjectRecord(colors) && safeHasOwn(colors, name)) {
+    const normalized = tryNormalizeSwatchEntry(safeReadProp(colors, name) as ColorSwatchEntry);
     const linkedExternal = normalized ? safeReadProp(normalized, "linkedExternal") : undefined;
     const spotName = normalized ? safeReadProp(normalized, "spotName") : undefined;
     if (

@@ -12,6 +12,8 @@ import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName, getInkManagerKey } from "./color-resolver";
+import { arePaintResourcesEquivalent, buildPaintCacheKey, getColorRegistryRevision } from "./paint-cache-key";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { formatBlackFallbackTintHex } from "./spot-color/surface-paint-engine";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
 import {
@@ -259,10 +261,10 @@ export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): Text
   ) {
     return undefined;
   }
-  const insetTop = rule.insetTop !== undefined && Number.isFinite(rule.insetTop) && rule.insetTop > 0
+  const insetTop = isPositiveFiniteNumber(rule.insetTop)
     ? rule.insetTop
     : undefined;
-  const insetBottom = rule.insetBottom !== undefined && Number.isFinite(rule.insetBottom) && rule.insetBottom > 0
+  const insetBottom = isPositiveFiniteNumber(rule.insetBottom)
     ? rule.insetBottom
     : undefined;
   const tint = normalizeOptionalTint(rule.tint);
@@ -564,6 +566,7 @@ export class TextFrameEngine {
 
   private _data: TextFrameEngineData;
   private _resources: EngineResources;
+  private _lastColorRegistryRevision = 0;
 
   private _textWrapMode: TextFrameWrapMode = "bounding-box";
   private _columnRule: TextFrameColumnRule | undefined = undefined;
@@ -676,9 +679,7 @@ export class TextFrameEngine {
   get drawList(): TextFrameDrawList {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
     const layoutHash = this._computeLayoutInputHash();
-    const colorRev = this._resources.colorRegistry?.revision ?? 0;
-    const inkKey = getInkManagerKey(this._resources.inkManager);
-    const paintKey = `cr:${colorRev}\x00im:${inkKey}`;
+    const paintKey = buildPaintCacheKey(this._resources.colorRegistry, this._resources.inkManager);
     const hash = `${layoutHash}\x00${paintKey}`;
     const cached = this._drawListCache;
     if (cached !== null && cached.hash === hash) {
@@ -826,6 +827,7 @@ export class TextFrameEngine {
 
   private constructor(data: TextFrameEngineData) {
     this._resources = data.resources;
+    this._lastColorRegistryRevision = getColorRegistryRevision(data.resources?.colorRegistry);
     this._data = data;
     this.data = data;
   }
@@ -2528,7 +2530,7 @@ export class TextFrameEngine {
         || this._layoutCache.effParagraphStyleRef !== this.effectiveParagraphStyle
         || this._layoutCache.stylesRef !== this._namedStyles
         || this._layoutCache.paragraphsRef !== this._paragraphs
-        || this._layoutCache.colorRev !== (this._resources.colorRegistry.revision ?? 0)
+        || this._layoutCache.colorRev !== getColorRegistryRevision(this._resources.colorRegistry)
         || this._layoutCache.inkManagerKey !== getInkManagerKey(this._resources.inkManager)) {
         this._refreshInlineStylesOnly();
       }
@@ -2631,7 +2633,7 @@ export class TextFrameEngine {
       effParagraphStyleRef: this.effectiveParagraphStyle,
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
-      colorRev: this._resources.colorRegistry.revision ?? 0,
+      colorRev: getColorRegistryRevision(this._resources.colorRegistry),
       inkManagerKey: getInkManagerKey(this._resources.inkManager),
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
@@ -2710,7 +2712,7 @@ export class TextFrameEngine {
     this._computeVariableRects();
     this._drawListCache = null;
     if (this._layoutCache !== null) {
-      this._layoutCache.colorRev = this._resources.colorRegistry.revision ?? 0;
+      this._layoutCache.colorRev = getColorRegistryRevision(this._resources.colorRegistry);
       this._layoutCache.inkManagerKey = getInkManagerKey(this._resources.inkManager);
     }
   }
@@ -3135,7 +3137,7 @@ export class TextFrameEngine {
       effParagraphStyleRef: this.effectiveParagraphStyle,
       stylesRef: this._namedStyles,
       paragraphsRef: this._paragraphs,
-      colorRev: this._resources.colorRegistry.revision ?? 0,
+      colorRev: getColorRegistryRevision(this._resources.colorRegistry),
       inkManagerKey: getInkManagerKey(this._resources.inkManager),
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
@@ -5769,7 +5771,7 @@ export class TextFrameEngine {
     const { name, tint: outlineTint } =
       resolveTextRunPaintColor(inlineStyle, this.declaredTextStyle, this.inheritStyle ?? {}, "outline");
     const outlineColorName = isPositiveFiniteNumber(ol) ? name : '';
-    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}|r${this._resources.colorRegistry.revision ?? 0}`;
+    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}|${outlineTint}|r${getColorRegistryRevision(this._resources.colorRegistry)}`;
   }
 
   /**
@@ -7408,6 +7410,7 @@ export class TextFrameEngine {
     if (this._lineHeight !== 0 && this._dataInputEquivalent(options, this._data)) {
       this._data = options;
       this._resources = options.resources;
+      this._lastColorRegistryRevision = getColorRegistryRevision(options.resources?.colorRegistry);
       this._inheritStyle = options.inheritStyle;
       this._namedStyles = options.styles;
       this._paragraphs = options.paragraphs;
@@ -7425,6 +7428,7 @@ export class TextFrameEngine {
 
     this._data = options;
     this._resources = options.resources;
+    this._lastColorRegistryRevision = getColorRegistryRevision(options.resources?.colorRegistry);
     this._inheritStyle = options.inheritStyle;
     this._namedStyles = options.styles;
     this._paragraphs = options.paragraphs;
@@ -7507,13 +7511,7 @@ export class TextFrameEngine {
    * @throws 없음
    */
   private _resourcesEquivalent(next: EngineResources, prev: EngineResources): boolean {
-    if (next === prev) return true;
-    return (
-      next.ppm === prev.ppm &&
-      next.fontLoader === prev.fontLoader &&
-      next.colorRegistry === prev.colorRegistry &&
-      getInkManagerKey(next.inkManager) === getInkManagerKey(prev.inkManager)
-    );
+    return arePaintResourcesEquivalent(next, prev, this._lastColorRegistryRevision);
   }
 
   /**
@@ -8453,7 +8451,7 @@ export class TextFrameEngine {
     // undefined 키 제거 + DEFAULT_TEXT_STYLE에 정의된 non-undefined 기본값(colorTint: 100 등) 복원
     for (const key of Object.keys(result) as (keyof TextStyle)[]) {
       if (result[key] === undefined) {
-        delete (result as Record<string, unknown>)[key];
+        safeDeleteOwnProp(result, key);
       }
     }
     for (const [key, defaultValue] of Object.entries(DEFAULT_TEXT_STYLE)) {
@@ -8749,7 +8747,7 @@ export class TextFrameEngine {
         if (first) {
           if (val !== undefined) common[field] = val;
         } else if (common[field] !== val) {
-          delete common[field];
+          safeDeleteOwnProp(common, field);
         }
       }
       first = false;

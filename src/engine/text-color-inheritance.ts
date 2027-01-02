@@ -2,6 +2,7 @@ import type { InheritStyle, TextInlineStyle, TextStyle } from "@/types";
 import { clampTintPercent } from "./tint";
 import { firstDefinedBoolean } from "./paragraph-text-utils";
 import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName } from "./color-resolver";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
 
 const normalizeInheritedColorName = (raw: string | undefined): string => {
   if (typeof raw !== "string" || raw.trim() === "") return "";
@@ -59,8 +60,8 @@ export const mergeCoupledTextColorLayer = <
   }
   for (const [colorKey, tintKey, opKey] of COUPLED_TEXT_COLOR_CHANNELS) {
     if (isNonEmptyColor(override[colorKey])) {
-      if (override[tintKey] === undefined) delete merged[tintKey];
-      if (override[opKey] === undefined) delete merged[opKey];
+      if (override[tintKey] === undefined) safeDeleteOwnProp(merged, tintKey);
+      if (override[opKey] === undefined) safeDeleteOwnProp(merged, opKey);
     }
   }
   // 주 채널 `color`가 재지정되었을 때, base와 override 모두에 고유 `*Color`가 없어
@@ -69,8 +70,8 @@ export const mergeCoupledTextColorLayer = <
     for (let i = 1; i < COUPLED_TEXT_COLOR_CHANNELS.length; i += 1) {
       const [secColorKey, secTintKey, secOpKey] = COUPLED_TEXT_COLOR_CHANNELS[i]!;
       if (!isNonEmptyColor(base[secColorKey]) && !isNonEmptyColor(override[secColorKey])) {
-        if (override[secTintKey] === undefined) delete merged[secTintKey];
-        if (override[secOpKey] === undefined) delete merged[secOpKey];
+        if (override[secTintKey] === undefined) safeDeleteOwnProp(merged, secTintKey);
+        if (override[secOpKey] === undefined) safeDeleteOwnProp(merged, secOpKey);
       }
     }
   }

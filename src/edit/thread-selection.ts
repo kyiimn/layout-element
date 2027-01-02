@@ -18,6 +18,8 @@
  * @file src/edit/thread-selection.ts
  */
 
+import { isPositiveFiniteNumber } from "@/engine/spot-color/safe-record";
+
 import { TextFrameEngine } from "@/engine/text-frame-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
 import { threadtextFrameCoverageFromEngine } from "./thread-coverage";
@@ -166,7 +168,7 @@ export function mapPointToThreadtextFrames(
   const thread = (engine.data.stories ?? []).find(t => t.id === threadId);
   if (!thread) return null;
 
-  const effectiveScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const effectiveScale = isPositiveFiniteNumber(scale) ? scale : 1;
   for (const textFrameId of thread.textFrameIds ?? []) {
     const textFrame = pageEl.querySelector(`#${CSS.escape(textFrameId)}`);
     if (!(textFrame instanceof HTMLElement) || !textFrame.isConnected) continue;

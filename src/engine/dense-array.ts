@@ -13,20 +13,42 @@ export const MAX_DENSE_ARRAY_SCAN_LENGTH = 100_000;
 
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
-const collectSparseExistingIndices = (arr: readonly unknown[], length: number): number[] => {
-  const keys = Object.keys(arr);
+/**
+ * 희소 배열의 실제 존재하는 own 정수 인덱스를 오름차순으로 수집한다 (`RF-04`).
+ *
+ * `maxLength`는 호출자가 명시적으로 전달한다(예: `safe-record.ts`의 10,000 vs
+ * `dense-array.ts`/`mixed-ink-rules.ts`의 100,000 — 상한을 임의로 합치지 않는다).
+ *
+ * @param arr - 대상 배열
+ * @param maxLength - 스캔할 최대 상한(미포함)
+ * @returns 정렬된 own 정수 인덱스 배열
+ * @throws 없음
+ */
+export const collectSparseOwnIndices = (
+  arr: readonly unknown[],
+  maxLength: number = MAX_DENSE_ARRAY_SCAN_LENGTH,
+): number[] => {
+  let keys: string[];
+  try {
+    keys = Object.keys(arr);
+  } catch {
+    return [];
+  }
   const indices: number[] = [];
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
     const idx = Number(key);
-    if (Number.isInteger(idx) && idx >= 0 && idx < length) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < maxLength) {
       indices.push(idx);
     }
   }
   indices.sort((a, b) => a - b);
   return indices;
 };
+
+const collectSparseExistingIndices = (arr: readonly unknown[], length: number): number[] =>
+  collectSparseOwnIndices(arr, length);
 
 /**
  * 희소/거대 배열에서 null/undefined가 아닌 원소만 안전하게 수집한다.

@@ -23,6 +23,7 @@ import {
   safeDeepClonePlainValue,
 } from "./color-resolver";
 import { normalizeOptionalTint } from "./tint";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import { SYSTEM_SWATCH_BLACK, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
@@ -33,7 +34,8 @@ import type { ImageEngine } from "./image-engine";
 import type { AbsRect, ColorRegistryEngine } from "./types";
 import { createDirtyError, createNoParentError } from "./types";
 import type { AbsTransform } from "./affine-transform";
-import { applyTransform, composeTransform, translationTransform, isTranslationOnly, transformSegment, intersectRotatedClipRect, rotationFieldOf } from "./affine-transform";
+import { applyTransform, composeTransform, translationTransform, transformSegment } from "./affine-transform";
+import { intersectPrintClipRect, isPrintRotated, resolvePrintRotationField } from "./print-geometry";
 import { checkTextWrapMm } from "./overlap-engine";
 
 /** 부모 테이블 부재 시의 항등 변환 폴백 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다. */
@@ -451,7 +453,7 @@ export class TableCellEngine {
     >) {
       if (key === 'type' || key === 'children') continue;
       if (value === undefined) {
-        delete (next as Record<string, unknown>)[key];
+        safeDeleteOwnProp(next, key);
       } else {
         (next as Record<string, unknown>)[key] = value;
       }
@@ -1109,10 +1111,10 @@ export class TableEngine {
     // 승격된 absTransformS를 사용한다 (프레임-로컬 absTransform 적용 시 조상
     // 병진 이중 적용). 회전 없으면 기존 경로 (byte-identical).
     const tableTransform = this._parentFrame.absTransformS;
-    const rotated = !!tableTransform && !isTranslationOnly(tableTransform);
+    const rotated = isPrintRotated(tableTransform);
     const tPoint = (x: number, y: number): { x: number; y: number } =>
       rotated ? applyTransform(tableTransform, x, y) : { x, y };
-    const tableRotation = rotated ? rotationFieldOf(tableTransform) : undefined;
+    const tableRotation = rotated ? resolvePrintRotationField(tableTransform) : undefined;
 
     // 1. table 항목 + borderEdges
     const borderEdges: PrintPostBorderEdge[] = [];
@@ -1312,7 +1314,7 @@ export class TableEngine {
       };
       for (const item of data) {
         if (item.clipRect) {
-          item.clipRect = intersectRotatedClipRect(item.clipRect, frameClipRect, tableRotation);
+          item.clipRect = intersectPrintClipRect(item.clipRect, frameClipRect, tableRotation);
         } else {
           item.clipRect = frameClipRect;
         }

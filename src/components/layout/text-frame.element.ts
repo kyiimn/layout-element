@@ -1,6 +1,6 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
-import { FontLoader } from "@/resource";
+import { queryAllAcrossLightAndShadow, resolveHostFontLoaderInstance } from "@/utils/host-context";
 import {
   buildFootnoteGlyphAreas,
   type FootnoteBandRoute,
@@ -397,7 +397,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     const fontSize = this.textStyle.fontSize ?? foldedInherit.fontSize;
     const paddingTop = foldedInherit.paddingTop || 0;
 
-    const fontLoader = FontLoader.getInstance();
+    const fontLoader = resolveHostFontLoaderInstance(this);
 
     const hp = this._paragraphStyle?.hangingPunctuation ?? foldedInherit.hangingPunctuation;
     const hangOn = hp === true
@@ -470,6 +470,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       colorName: color,
       tint: colorTint,
       overprint: colorOverprint,
+      geometryVisible: isPositiveFiniteNumber(fontSize) && isPositiveFiniteNumber(this.absWidth) && isPositiveFiniteNumber(this.absHeight),
       preResolvedCssColor: hostColorCss,
     });
     syncDomOverprintAttr(this, hostFillPaint.overprintActive);
@@ -571,10 +572,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     this._layoutStructure();
     this._model?.refreshStyleResources();
     this._applyStyle();
-    const canvases = [
-      ...this.querySelectorAll('x-layout-canvas'),
-      ...(this.shadowRoot ? this.shadowRoot.querySelectorAll('x-layout-canvas') : []),
-    ];
+    const canvases = queryAllAcrossLightAndShadow(this, 'x-layout-canvas');
     for (const el of canvases) {
       const candidate = el as unknown as { invalidatePaintCache?: () => void };
       if (typeof candidate.invalidatePaintCache === 'function') {

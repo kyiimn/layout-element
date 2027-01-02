@@ -362,7 +362,7 @@ export const computeArrowheadGeometry = (
       ? strokeWidthMm
       : DEFAULT_LINE_STROKE_WIDTH_MM;
   const safeScale =
-    typeof arrowScale === "number" && Number.isFinite(arrowScale) && arrowScale > 0
+    isPositiveFiniteNumber(arrowScale)
       ? clamp(arrowScale, MIN_LINE_ARROW_SCALE, MAX_LINE_ARROW_SCALE)
       : DEFAULT_LINE_ARROW_SCALE;
   const t = Math.max(safeWidth, MIN_LINE_STROKE_WIDTH_MM);

@@ -3,6 +3,7 @@ import { resolveOptionalCssColor, resolveTextFillCssColor } from "../utils/css-c
 import { resolveDomSurfacePaint, syncDomOverprintAttr } from "../utils/dom-paint-applier";
 import { applyDomTextGlyphPaint, resolveTextGlyphPaint } from "../utils/text-paint-applier";
 import {
+  isPositiveFiniteNumber,
   isSkippableImplicitBlackPaintColorName,
 } from "@/engine/color-resolver";
 import { areStructuredValuesEqual, mergeCoupledTextColorLayer } from "@/engine";
@@ -2999,6 +3000,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         colorName,
         tint,
         overprint,
+        geometryVisible: isPositiveFiniteNumber(rect.width) && isPositiveFiniteNumber(rect.height),
         preResolvedCssColor: cssColor,
       });
       syncDomOverprintAttr(deco, paintResult.overprintActive);
@@ -3653,7 +3655,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       // 낙관적 span은 런 widthRatio 오버라이드가 적용된 scale을 가진다.
       // 생성 시점에 기록된 dataset.widthRatio(적용된 장평)로 레이아웃 폭을 복원한다.
       const wrApplied = Number(this._optimisticSpan.dataset.widthRatio);
-      const widthRatio = Number.isFinite(wrApplied) && wrApplied > 0
+      const widthRatio = isPositiveFiniteNumber(wrApplied)
         ? wrApplied
         : (this._textFrame.model?.widthRatio ?? 1);
       const layoutWidth = widthRatio > 0 ? visualWidth / widthRatio : visualWidth;

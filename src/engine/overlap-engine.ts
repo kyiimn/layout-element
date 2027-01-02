@@ -26,10 +26,10 @@ import {
   clipConvexPolygonToRect,
   composeTransform,
   inverseTransform,
-  isTranslationOnly,
   quadScanlineBand,
   rectCornersTransform,
 } from "./affine-transform";
+import { isPrintTranslationOnly } from "./print-geometry";
 import {
   computeRoundedRectOverlaySpanMm,
   hasNonZeroCornerRadius,
@@ -685,7 +685,7 @@ export function computeTransformedImageTextWrap(
     if (x2 <= x1) return { direction: 'NONE', parts: [] };
 
     if (clipMmRect && (hasEllipseClip || hasCornerClip)) {
-      if (isTranslationOnly(frameRel)) {
+      if (isPrintTranslationOnly(frameRel)) {
         const shiftedClip = {
           left: clipMmRect.left + frameRel.e - ox,
           right: clipMmRect.right + frameRel.e - ox,

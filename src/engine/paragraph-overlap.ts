@@ -53,8 +53,8 @@ import {
   pointInConvexQuad,
   effectiveRotationDeg,
   identityTransform,
-  isTranslationOnly,
 } from "./affine-transform";
+import { isPrintTranslationOnly } from "./print-geometry";
 
 /** 상대 회전 판정 엡실론 — 오버랩 fast-path(§4.2)의 각도 게이트. */
 const RELATIVE_ROTATION_EPSILON = 1e-9;
@@ -104,7 +104,7 @@ export function relativeTransform(
 export function isRelativeTranslationOnly(t: AbsTransform, epsilon: number = RELATIVE_ROTATION_EPSILON): boolean {
   // `a > 0 && d > 0`는 180°(선형부 −I)와 단독 반전을 병진 전용으로 오판하지 않게 한다
   // (`isTranslationOnly` 단일 게이트 위임 — RB-01 180° 누락 방지).
-  return isTranslationOnly(t, epsilon);
+  return isPrintTranslationOnly(t, epsilon);
 }
 
 /** 라인 내 텍스트 배치 가능 구간 (mm). */

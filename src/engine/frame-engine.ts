@@ -15,6 +15,8 @@ import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorder
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { isPositiveFiniteNumber, maxPositiveFiniteMm, resolveOptionalPrintPaint } from "./color-resolver";
+import { safeDeleteOwnProp } from "./spot-color/safe-record";
+import { clampOpacityUnit } from "./tint";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
@@ -43,12 +45,11 @@ import { foldNamedStyle, inheritStyleFieldsEqual, areStructuredValuesEqual } fro
 import {
   composeTransform,
   rotationAboutCenterTransform,
-  isTranslationOnly,
   applyTransform,
-  rotationFieldOf,
   rotatedAabb,
   type AbsTransform,
 } from "./affine-transform";
+import { isPrintRotated, resolvePrintRotationField } from "./print-geometry";
 
 /** 걸침 렌더 오버라이드 — 소유 면 기준 해석 기하(§9.1, rev 7 연속 공간). */
 export type CrossPageSpanOverride = {
@@ -440,7 +441,7 @@ export class FrameEngine {
       const value = out[key];
       const normalized = normalizeOptionalTint(value);
       if (normalized === undefined) {
-        delete out[key];
+        safeDeleteOwnProp(out, key);
         changed = true;
       } else if (normalized !== value) {
         out[key] = normalized;
@@ -449,7 +450,7 @@ export class FrameEngine {
     }
     for (const key of ["backgroundOverprint", "borderOverprint"] as const) {
       if (key in out && typeof out[key] !== "boolean") {
-        delete out[key];
+        safeDeleteOwnProp(out, key);
         changed = true;
       }
     }
@@ -1772,12 +1773,12 @@ export class FrameEngine {
     const inkManager = doc?.inkManager;
 
     const selfOpacity = this._data.opacity ?? 1;
-    const effectiveOpacity = Math.max(0, Math.min(1, inheritedOpacity * selfOpacity));
+    const effectiveOpacity = clampOpacityUnit(inheritedOpacity * selfOpacity);
     const hasOpacity = effectiveOpacity < 1 - 1e-9;
 
     const rect = this.absRect;
     const selfTransform = this.absTransform;
-    const rotated = !isTranslationOnly(selfTransform);
+    const rotated = isPrintRotated(selfTransform);
     // 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 rect.x/y = T·로컬 (0,0)
     // — 프레임 로컬 원점의 P 좌표. absTransform은 프레임-로컬 입력이므로 (0,0)을
     // 적용한다 (absRect 절대 원점을 적용하면 조상 병진 이중 적용).
@@ -1785,7 +1786,7 @@ export class FrameEngine {
     const entryOrigin = rotated
       ? applyTransform(selfTransform, 0, 0)
       : { x: rect.absLeft, y: rect.absTop };
-    const selfRotation = rotated ? rotationFieldOf(selfTransform) : undefined;
+    const selfRotation = rotated ? resolvePrintRotationField(selfTransform) : undefined;
     if (this.isLine) {
       const resolved = this.resolvedLineStyle;
       const lineStyle = this._data.lineStyle;
@@ -1877,7 +1878,7 @@ export class FrameEngine {
       }
       for (const item of items) {
         const nextOpacity = item.opacity !== undefined
-          ? Math.max(0, Math.min(1, item.opacity * effectiveOpacity))
+          ? clampOpacityUnit(item.opacity * effectiveOpacity)
           : effectiveOpacity;
         data.push({
           ...item,
