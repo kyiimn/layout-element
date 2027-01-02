@@ -4,6 +4,9 @@
  * 깊이 상한(`MAX_RECURSION_DEPTH = 128`)과 `WeakSet` 순환 참조 가드를 내장해
  * 비신뢰/손상 중첩 구조에서도 스택 오버플로 없이 동작한다 (`RF-05`).
  *
+ * 그룹 프레임(`children: FrameData[]`)과 표 프레임(`children: { type: 'table', children: rows -> cells -> frames }`)
+ * 및 일반 트리(`rows -> cells`)를 모두 지원한다.
+ *
  * @file src/engine/frame-tree.ts
  */
 
@@ -27,6 +30,9 @@ export type FrameTreeWalkOptions = {
 
 type FrameNodeLike = Record<string, unknown>;
 
+const isTableObject = (value: unknown): value is FrameNodeLike =>
+  Boolean(value && typeof value === "object" && safeReadProp(value, "type") === "table");
+
 const getDirectChildren = (
   node: FrameNodeLike,
   includeTableCells: boolean,
@@ -39,6 +45,31 @@ const getDirectChildren = (
       const child = children[i];
       if (child && typeof child === "object") {
         out.push(child as FrameNodeLike);
+      }
+    }
+  } else if (includeTableCells && isTableObject(children)) {
+    const tableRows = safeReadProp(children, "children");
+    if (safeIsArray(tableRows)) {
+      for (let r = 0; r < tableRows.length; r += 1) {
+        if (!(r in tableRows)) continue;
+        const row = tableRows[r];
+        if (!row || typeof row !== "object") continue;
+        const cells = safeReadProp(row, "children");
+        if (!safeIsArray(cells)) continue;
+        for (let c = 0; c < cells.length; c += 1) {
+          if (!(c in cells)) continue;
+          const cell = cells[c];
+          if (!cell || typeof cell !== "object") continue;
+          const cellFrames = safeReadProp(cell, "children");
+          if (!safeIsArray(cellFrames)) continue;
+          for (let f = 0; f < cellFrames.length; f += 1) {
+            if (!(f in cellFrames)) continue;
+            const cf = cellFrames[f];
+            if (cf && typeof cf === "object") {
+              out.push(cf as FrameNodeLike);
+            }
+          }
+        }
       }
     }
   }
@@ -115,6 +146,8 @@ export const walkFrameTree = <T extends object>(
  * 변경이 발생한 분기만 새 배열/객체로 교체하는 구조 공유(structural sharing) 맵.
  *
  * 미변경 노드는 원본 참조(`===`)를 그대로 보존한다.
+ * 그룹 프레임(`children[]`), `publix` 표 프레임(`children: { type: 'table', children: rows -> cells -> frames }`),
+ * 일반 `rows -> cells` 트리를 모두 지원한다.
  *
  * @param nodes - 루트 노드 배열
  * @param mapper - 각 노드를 변환하는 함수
@@ -146,6 +179,53 @@ export const mapFrameTreeShallow = <T extends object>(
     return changed ? out : list;
   };
 
+  const mapTableObject = (tableObj: FrameNodeLike, depth: number): FrameNodeLike => {
+    const rawRows = safeReadProp(tableObj, "children");
+    if (!safeIsArray(rawRows)) return tableObj;
+    let rowsChanged = false;
+    const nextRows = new Array(rawRows.length);
+    for (let r = 0; r < rawRows.length; r += 1) {
+      if (!(r in rawRows)) continue;
+      const row = rawRows[r] as FrameNodeLike;
+      if (!row || typeof row !== "object") {
+        nextRows[r] = row;
+        continue;
+      }
+      const rawCells = safeReadProp(row, "children");
+      if (!safeIsArray(rawCells)) {
+        nextRows[r] = row;
+        continue;
+      }
+      let cellsChanged = false;
+      const nextCells = new Array(rawCells.length);
+      for (let c = 0; c < rawCells.length; c += 1) {
+        if (!(c in rawCells)) continue;
+        const cell = rawCells[c] as FrameNodeLike;
+        if (!cell || typeof cell !== "object") {
+          nextCells[c] = cell;
+          continue;
+        }
+        const rawCellFrames = safeReadProp(cell, "children");
+        if (safeIsArray(rawCellFrames)) {
+          const nextCellFrames = mapList(rawCellFrames as ReadonlyArray<T>, depth + 1);
+          if (nextCellFrames !== rawCellFrames) {
+            nextCells[c] = { ...cell, children: nextCellFrames };
+            cellsChanged = true;
+            continue;
+          }
+        }
+        nextCells[c] = cell;
+      }
+      if (cellsChanged) {
+        nextRows[r] = { ...row, children: nextCells };
+        rowsChanged = true;
+      } else {
+        nextRows[r] = row;
+      }
+    }
+    return rowsChanged ? { ...tableObj, children: nextRows } : tableObj;
+  };
+
   const mapNode = (node: T, depth: number): T => {
     if (!node || typeof node !== "object") return node;
     if (depth > maxDepth) return node;
@@ -167,6 +247,11 @@ export const mapFrameTreeShallow = <T extends object>(
       const nextChildren = mapList(rawChildren as ReadonlyArray<T>, depth + 1);
       if (nextChildren !== rawChildren) {
         ensureClone().children = nextChildren;
+      }
+    } else if (includeTableCells && isTableObject(rawChildren)) {
+      const nextTable = mapTableObject(rawChildren, depth);
+      if (nextTable !== rawChildren) {
+        ensureClone().children = nextTable;
       }
     }
 

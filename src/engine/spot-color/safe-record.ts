@@ -8,6 +8,8 @@
  * @file src/engine/spot-color/safe-record.ts
  */
 
+import { tryCollectSparseOwnIndices } from "../dense-array";
+
 /** 재귀 복제 시 허용하는 최대 깊이. */
 export const MAX_RECURSION_DEPTH = 128;
 
@@ -348,12 +350,6 @@ export const safeCloneArray = (
   onThrow: "abort" | "skip" = "skip",
   preserveSparseIndices = false,
 ): unknown[] | undefined => {
-  let keys: string[];
-  try {
-    keys = Object.keys(source);
-  } catch {
-    return onThrow === "abort" ? undefined : [];
-  }
   let sourceLength: number;
   try {
     sourceLength = source.length;
@@ -369,11 +365,17 @@ export const safeCloneArray = (
     preserveSparseIndices &&
     hasValidLength &&
     sourceLength <= MAX_SAFE_CLONE_ARRAY_LENGTH;
+  const maxIndexExclusive = preserveLength
+    ? MAX_SAFE_CLONE_ARRAY_LENGTH
+    : Number.MAX_SAFE_INTEGER;
+  const validIndices = tryCollectSparseOwnIndices(source, maxIndexExclusive);
+  if (validIndices === undefined) {
+    return onThrow === "abort" ? undefined : [];
+  }
   const out: unknown[] = preserveLength ? new Array<unknown>(sourceLength) : [];
   if (seen) seen.set(source, out);
-  for (const key of keys) {
-    const idx = Number(key);
-    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) continue;
+  for (let i = 0; i < validIndices.length; i += 1) {
+    const idx = validIndices[i]!;
     let elem: unknown;
     try {
       elem = source[idx];

@@ -104,4 +104,30 @@ describe("host-context", () => {
     expect(getOpacityHexSpy).not.toHaveBeenCalled();
     expect(spy).not.toHaveBeenCalled();
   });
+
+  it("applyDomBackgroundPaint sets overprintActive=false when geometryVisible is false (PU-06)", () => {
+    const div = document.createElement("div");
+    const res = applyDomBackgroundPaint(div.style, div, {
+      colorName: "SpotA",
+      overprint: true,
+      channelOpacity: 1,
+      preResolvedCssColor: "#336699",
+      geometryVisible: false,
+    });
+    expect(res.overprintActive).toBe(false);
+  });
+
+  it("findHostDocument traverses shadow roots for table/text-frame/controller nodes (PU-05)", () => {
+    const doc = document.createElement("x-layout-document");
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "open" });
+    const tableEl = document.createElement("x-layout-table");
+    const tfEl = document.createElement("x-layout-text-frame");
+    shadow.append(tableEl, tfEl);
+    doc.appendChild(host);
+    document.body.appendChild(doc);
+
+    expect(findHostDocument(tableEl)).toBe(doc);
+    expect(findHostDocument(tfEl)).toBe(doc);
+  });
 });

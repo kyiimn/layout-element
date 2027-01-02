@@ -35,6 +35,10 @@ import {
   removeColorSetKeys,
   renameColorSetKey,
 } from "./spot-color/color-mutation-cleanup";
+import {
+  hasConflictingInkOverrides,
+  remapInkManagerEntries,
+} from "./spot-color/ink-manager-engine";
 import { collectPlacedSpotPlateKeys } from "./document-normalize";
 import {
   deduplicateMixedInkGroupInks,
@@ -61,8 +65,6 @@ import {
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import {
-  breakInkAliasCycles,
-  remapInkOverridesMap,
   isValidCustomSpotAliasSwatch,
   isValidInkAliasTargetName,
   isValidInkManagerKey,
@@ -731,23 +733,15 @@ const cleanupDependentsFixpoint = (
 const finalizeRemappedInkManagerInPlace = (doc: DocumentData, mapper: NameMapper): void => {
   const inkManager = doc.inkManager;
   if (!isPlainObjectRecord(inkManager) || !isPlainObjectRecord(inkManager.inks)) return;
-  const mappedInks = remapInkOverridesMap(
-    inkManager.inks,
-    mapper,
-    {
-      isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
-      isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
-      isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
-      isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
-      nullPrototype: false,
-    },
-  );
-  breakInkAliasCycles(mappedInks);
-  for (const [inkKey, override] of Object.entries(mappedInks)) {
-    if (Object.keys(override).length === 0) {
-      safeDeleteOwnProp(mappedInks, inkKey);
-    }
-  }
+  const mappedInks = remapInkManagerEntries(inkManager.inks, mapper, {
+    isKeyAllowed: (_origKey, nextKey) => isValidInkManagerKey(nextKey),
+    isRemappedTargetAllowed: (nextKey) => !isNonSpotInkTarget(doc, nextKey),
+    isAliasTargetInvalid: (aliasTo) => isInvalidAliasTarget(doc, aliasTo),
+    isEntryValid: (_mappedKey, entry) => Object.keys(entry).length > 0,
+    nullPrototype: false,
+    breakCycles: true,
+    pruneEmpty: true,
+  });
   if (Object.keys(mappedInks).length === 0) {
     safeDeleteOwnProp(inkManager, "inks");
     if (Object.keys(inkManager).length === 0) {
@@ -788,28 +782,21 @@ export const renameColorInDocumentData = (
   if (isProtectedSwatchName(from) || isProtectedSwatchName(to)) {
     throw new Error(`Cannot rename protected swatch "${isProtectedSwatchName(from) ? from : to}"`);
   }
-  if (from !== to && doc.colors && safeHasOwn(doc.colors, to)) {
+  const docColors = safeReadProp(doc, "colors") as CMYKColorSet | undefined;
+  const docInkManager = safeReadProp(doc, "inkManager");
+  if (from !== to && isPlainObjectRecord(docColors) && safeHasOwn(docColors, to)) {
     throw new Error(`Cannot rename swatch "${from}" to existing swatch "${to}"`);
   }
   if (from !== to) {
-    const inks = doc.inkManager?.inks;
-    if (isPlainObjectRecord(inks)) {
-      const fromPlateKey = normalizeSpotPlateKey(from);
-      const toPlateKey = normalizeSpotPlateKey(to);
-      if (fromPlateKey !== toPlateKey) {
-        const inkKeys = safeObjectKeys(inks);
-        const hasFromOverride = inkKeys.some((key) => normalizeSpotPlateKey(key) === fromPlateKey);
-        const hasToOverride = inkKeys.some((key) => normalizeSpotPlateKey(key) === toPlateKey);
-        if (hasFromOverride && hasToOverride) {
-          throw new Error(
-            `Cannot rename swatch "${from}" to "${to}": inkManager.inks already has conflicting overrides`,
-          );
-        }
-      }
+    const docInks = isPlainObjectRecord(docInkManager) ? safeReadProp(docInkManager, "inks") : undefined;
+    if (hasConflictingInkOverrides(docInks, from, to)) {
+      throw new Error(
+        `Cannot rename swatch "${from}" to "${to}": inkManager.inks already has conflicting overrides`,
+      );
     }
   }
-  if (from !== to && doc.colors && safeHasOwn(doc.colors, from)) {
-    const rawFrom = safeReadProp(doc.colors, from);
+  if (from !== to && isPlainObjectRecord(docColors) && safeHasOwn(docColors, from)) {
+    const rawFrom = safeReadProp(docColors, from);
     const fromNorm = rawFrom !== undefined ? tryNormalizeSwatchEntry(rawFrom as ColorSwatchEntry) : undefined;
     const fromSpotName = fromNorm
       ? (safeReadProp(fromNorm, "spotName") as string | undefined)
@@ -946,7 +933,7 @@ export const replaceColorInDocumentData = (
     throw new Error(`Cannot delete or replace protected swatch "${from}"`);
   }
   const targetName = normalizeReservedLookupName(to);
-  assertReplacementTargetSafe(doc.colors, new Set([from]), targetName);
+  assertReplacementTargetSafe(safeReadProp(doc, "colors") as CMYKColorSet | undefined, new Set([from]), targetName);
   if (from === targetName) {
     const clone = cloneDocumentData(doc);
     stripForbiddenColorKeys(clone);
@@ -994,7 +981,7 @@ export const mergeColorsInDocumentData = (
       throw new Error(`Cannot merge protected swatch "${name}" as a source`);
     }
   }
-  assertReplacementTargetSafe(doc.colors, sourceSet, targetName);
+  assertReplacementTargetSafe(safeReadProp(doc, "colors") as CMYKColorSet | undefined, sourceSet, targetName);
   const clone = cloneDocumentData(doc);
   if (sourceSet.size === 0) {
     stripForbiddenColorKeys(clone);

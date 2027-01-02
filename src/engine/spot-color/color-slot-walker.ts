@@ -72,7 +72,7 @@ const visitInlineContent = (
 ): void => {
   forEachExistingArrayItem(content, (item) => {
     if (!item || typeof item !== "object") return;
-    visitStyle((item as TextInlineData).textInlineStyle, mapper);
+    visitStyle(safeReadProp(item, "textInlineStyle") as Partial<TextInlineStyle> | undefined, mapper);
   });
 };
 
@@ -81,9 +81,9 @@ const visitParagraphStyle = (
   mapper: ColorNameMapper,
 ): void => {
   if (!ps || typeof ps !== "object") return;
-  const listStyle = ps.listStyle;
+  const listStyle = safeReadProp(ps, "listStyle");
   if (!listStyle || typeof listStyle !== "object") return;
-  visitStyle(listStyle.markerStyle, mapper);
+  visitStyle(safeReadProp(listStyle, "markerStyle") as Partial<TextStyle> | undefined, mapper);
 };
 
 const visitParagraphBlocks = (
@@ -92,30 +92,28 @@ const visitParagraphBlocks = (
 ): void => {
   forEachExistingArrayItem(paragraphs, (block) => {
     if (!block || typeof block !== "object") return;
-    const b = block as ParagraphBlockStyle;
-    visitStyle(b.textStyle, mapper);
-    visitParagraphStyle(b.paragraphStyle, mapper);
+    visitStyle(safeReadProp(block, "textStyle") as Partial<TextStyle> | undefined, mapper);
+    visitParagraphStyle(safeReadProp(block, "paragraphStyle") as ParagraphStyle | undefined, mapper);
   });
 };
 
 const visitTextFrame = (tf: TextFrameData, mapper: ColorNameMapper): void => {
-  visitStyle(tf.textStyle, mapper);
-  visitParagraphStyle(tf.paragraphStyle, mapper);
-  visitParagraphBlocks(tf.paragraphs, mapper);
-  visitInlineContent(tf.content, mapper);
-  if (
-    tf.columnRule &&
-    typeof tf.columnRule === "object" &&
-    typeof tf.columnRule.color === "string" &&
-    tf.columnRule.color !== ""
-  ) {
-    const next = mapper(tf.columnRule.color);
-    if (next !== tf.columnRule.color) safeWriteOwnProp(tf.columnRule, "color", next);
+  visitStyle(safeReadProp(tf, "textStyle") as Partial<TextStyle> | undefined, mapper);
+  visitParagraphStyle(safeReadProp(tf, "paragraphStyle") as ParagraphStyle | undefined, mapper);
+  visitParagraphBlocks(safeReadProp(tf, "paragraphs") as ParagraphBlockStyle[] | undefined, mapper);
+  visitInlineContent(safeReadProp(tf, "content") as string | (string | TextInlineData)[] | undefined, mapper);
+  const columnRule = safeReadProp(tf, "columnRule");
+  if (columnRule && typeof columnRule === "object") {
+    const ruleColor = safeReadProp(columnRule, "color");
+    if (typeof ruleColor === "string" && ruleColor !== "") {
+      const next = mapper(ruleColor);
+      if (next !== ruleColor) safeWriteOwnProp(columnRule, "color", next);
+    }
   }
 };
 
 const visitLegacyText = (td: TextData, mapper: ColorNameMapper): void => {
-  visitStyle(td.textStyle, mapper);
+  visitStyle(safeReadProp(td, "textStyle") as Partial<TextStyle> | undefined, mapper);
 };
 
 const visitImage = (
@@ -123,9 +121,10 @@ const visitImage = (
   mapper: ColorNameMapper,
   onImage?: (image: ImageData) => void,
 ): void => {
-  if (typeof image.colorizeColor === "string" && image.colorizeColor !== "") {
-    const next = mapper(image.colorizeColor);
-    if (next !== image.colorizeColor) safeWriteOwnProp(image, "colorizeColor", next);
+  const colorizeColor = safeReadProp(image, "colorizeColor");
+  if (typeof colorizeColor === "string" && colorizeColor !== "") {
+    const next = mapper(colorizeColor);
+    if (next !== colorizeColor) safeWriteOwnProp(image, "colorizeColor", next);
   }
   onImage?.(image);
 };
@@ -139,13 +138,15 @@ const visitTableCell = (
 ): void => {
   if (!cell || typeof cell !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(cell)) return;
   visited.add(cell);
-  if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
-    const next = mapper(cell.backgroundColor);
-    if (next !== cell.backgroundColor) safeWriteOwnProp(cell, "backgroundColor", next);
+  const bg = safeReadProp(cell, "backgroundColor");
+  if (typeof bg === "string" && bg !== "") {
+    const next = mapper(bg);
+    if (next !== bg) safeWriteOwnProp(cell, "backgroundColor", next);
   }
-  if (typeof cell.diagonalColor === "string" && cell.diagonalColor !== "") {
-    const next = mapper(cell.diagonalColor);
-    if (next !== cell.diagonalColor) safeWriteOwnProp(cell, "diagonalColor", next);
+  const diag = safeReadProp(cell, "diagonalColor");
+  if (typeof diag === "string" && diag !== "") {
+    const next = mapper(diag);
+    if (next !== diag) safeWriteOwnProp(cell, "diagonalColor", next);
   }
   const children = safeReadProp(cell, "children");
   forEachExistingArrayItem(children, (child) => {
@@ -164,8 +165,9 @@ const visitTable = (
 ): void => {
   if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
   visited.add(table);
-  if (table.borders && typeof table.borders === "object") {
-    for (const matrix of [table.borders.h, table.borders.v]) {
+  const borders = safeReadProp(table, "borders");
+  if (borders && typeof borders === "object") {
+    for (const matrix of [safeReadProp(borders, "h"), safeReadProp(borders, "v")]) {
       forEachExistingArrayItem(matrix, (row) => {
         forEachExistingArrayItem(row, (face) => {
           if (!face || typeof face !== "object") return;
@@ -199,17 +201,23 @@ const visitFrame = (
 ): void => {
   if (!frame || typeof frame !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(frame)) return;
   visited.add(frame);
-  if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
-    const next = mapper(frame.backgroundColor);
-    if (next !== frame.backgroundColor) safeWriteOwnProp(frame, "backgroundColor", next);
+  const bg = safeReadProp(frame, "backgroundColor");
+  if (typeof bg === "string" && bg !== "") {
+    const next = mapper(bg);
+    if (next !== bg) safeWriteOwnProp(frame, "backgroundColor", next);
   }
-  if (typeof frame.borderColor === "string" && frame.borderColor !== "") {
-    const next = mapper(frame.borderColor);
-    if (next !== frame.borderColor) safeWriteOwnProp(frame, "borderColor", next);
+  const border = safeReadProp(frame, "borderColor");
+  if (typeof border === "string" && border !== "") {
+    const next = mapper(border);
+    if (next !== border) safeWriteOwnProp(frame, "borderColor", next);
   }
-  if (frame.lineStyle && typeof frame.lineStyle.strokeColor === "string" && frame.lineStyle.strokeColor !== "") {
-    const next = mapper(frame.lineStyle.strokeColor);
-    if (next !== frame.lineStyle.strokeColor) safeWriteOwnProp(frame.lineStyle, "strokeColor", next);
+  const lineStyle = safeReadProp(frame, "lineStyle");
+  if (lineStyle && typeof lineStyle === "object") {
+    const strokeColor = safeReadProp(lineStyle, "strokeColor");
+    if (typeof strokeColor === "string" && strokeColor !== "") {
+      const next = mapper(strokeColor);
+      if (next !== strokeColor) safeWriteOwnProp(lineStyle, "strokeColor", next);
+    }
   }
   const children = safeReadProp(frame, "children") as FrameData["children"];
   if (!children) return;
@@ -222,25 +230,26 @@ const visitFrame = (
     return;
   }
   if (typeof children !== "object") return;
-  if (children.type === "text-frame") {
-    visitTextFrame(children, mapper);
-  } else if (children.type === "text") {
-    visitLegacyText(children, mapper);
-  } else if (children.type === "image") {
-    visitImage(children, mapper, onImage);
-  } else if (children.type === "table") {
-    visitTable(children, mapper, onImage, visited, depth + 1);
+  const childType = safeReadProp(children, "type");
+  if (childType === "text-frame") {
+    visitTextFrame(children as TextFrameData, mapper);
+  } else if (childType === "text") {
+    visitLegacyText(children as TextData, mapper);
+  } else if (childType === "image") {
+    visitImage(children as ImageData, mapper, onImage);
+  } else if (childType === "table") {
+    visitTable(children as TableData, mapper, onImage, visited, depth + 1);
   }
 };
 
 const visitStory = (story: StoryData, mapper: ColorNameMapper): void => {
-  visitParagraphBlocks(story.paragraphs, mapper);
-  visitInlineContent(story.content, mapper);
+  visitParagraphBlocks(safeReadProp(story, "paragraphs") as ParagraphBlockStyle[] | undefined, mapper);
+  visitInlineContent(safeReadProp(story, "content") as string | (string | TextInlineData)[] | undefined, mapper);
 };
 
 const visitNoteItem = (note: NoteItemData, mapper: ColorNameMapper): void => {
-  visitParagraphBlocks(note.paragraphs, mapper);
-  visitInlineContent(note.content, mapper);
+  visitParagraphBlocks(safeReadProp(note, "paragraphs") as ParagraphBlockStyle[] | undefined, mapper);
+  visitInlineContent(safeReadProp(note, "content") as string | (string | TextInlineData)[] | undefined, mapper);
 };
 
 const visitNoteOptions = (options: unknown, mapper: ColorNameMapper): void => {
@@ -264,14 +273,14 @@ const visitPage = (
   onImage?: (image: ImageData) => void,
 ): void => {
   if (!page || typeof page !== "object") return;
-  visitStyle(page.textStyle, mapper);
-  visitParagraphStyle(page.paragraphStyle, mapper);
-  forEachExistingArrayItem(page.children, (child) => {
+  visitStyle(safeReadProp(page, "textStyle") as Partial<TextStyle> | undefined, mapper);
+  visitParagraphStyle(safeReadProp(page, "paragraphStyle") as ParagraphStyle | undefined, mapper);
+  forEachExistingArrayItem(safeReadProp(page, "children"), (child) => {
     if (child && typeof child === "object") {
       visitFrame(child as FrameData, mapper, onImage, new WeakSet(), 0);
     }
   });
-  forEachExistingArrayItem(page.stories, (story) => {
+  forEachExistingArrayItem(safeReadProp(page, "stories"), (story) => {
     if (story && typeof story === "object") visitStory(story as StoryData, mapper);
   });
 };

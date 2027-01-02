@@ -112,8 +112,8 @@ export interface DomBackgroundPaintInput {
   channelOpacity?: number;
   /** 배경 overprint */
   overprint?: boolean;
-  /** 기하 가시성 (기본 true) */
-  geometryVisible?: boolean;
+  /** 기하 가시성 (명시 필수 — RF-08 재발 방지) */
+  geometryVisible: boolean;
   /** 사전 해석된 CSS 색상 */
   preResolvedCssColor?: string;
   /** true면 배경을 명시적 `'transparent'`로 덮는다(타원/직선 shape) */
@@ -166,7 +166,7 @@ export const applyDomBackgroundPaint = (
     overprint: input.overprint,
     opacity: input.opacity,
     channelOpacity: input.channelOpacity,
-    geometryVisible: input.geometryVisible ?? true,
+    geometryVisible: input.geometryVisible,
     preResolvedCssColor: resolvedBgCss,
   });
   return { cssColor: backgroundCss, overprintActive: paint.overprintActive };

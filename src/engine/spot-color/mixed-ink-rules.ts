@@ -17,7 +17,7 @@ import {
   type MixedInkGroupDef,
 } from "@/types";
 import { clampTintPercent } from "../tint";
-import { collectSparseOwnIndices } from "../dense-array";
+import { collectSparseOwnIndices, MAX_DENSE_ARRAY_SCAN_LENGTH } from "../dense-array";
 import {
   compareSpotPlateKeys,
   isValidIdentifierString,
@@ -72,7 +72,7 @@ export const mergeMixedInkComponentsByPlate = (
 ): MixedInkComponent[] => {
   const merged: MixedInkComponent[] = [];
   if (!safeIsArray(components)) return merged;
-  const validIndices = collectSparseOwnIndices(components);
+  const validIndices = collectSparseOwnIndices(components, MAX_DENSE_ARRAY_SCAN_LENGTH);
 
   const indexByKey = new Map<string, number>();
   for (const idx of validIndices) {
@@ -186,7 +186,7 @@ export const deduplicateMixedInkGroupInks = (
 
   if (!safeIsArray(inks)) return [];
 
-  const validIndices = collectSparseOwnIndices(inks);
+  const validIndices = collectSparseOwnIndices(inks, MAX_DENSE_ARRAY_SCAN_LENGTH);
 
   const readInk = (idx: number): MixedInkGroupInk | undefined => {
     let ink: unknown;

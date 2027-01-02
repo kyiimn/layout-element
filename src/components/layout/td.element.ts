@@ -712,6 +712,7 @@ export class LayoutTableCellElement extends HTMLElement {
       tint: this._backgroundTint,
       overprint: this._backgroundOverprint,
       channelOpacity: this._backgroundOpacity,
+      geometryVisible: isPositiveFiniteNumber(width) && isPositiveFiniteNumber(height),
     });
     this._syncHostOverprintAttribute();
   }

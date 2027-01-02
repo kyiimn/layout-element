@@ -14,6 +14,7 @@ import type { ZIndexOrder, ZOrderChangeGroup } from "@/types/edit";
 import { isFrameData, readFrameId } from "@/types/layout/lockup-data";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { isPrototypePollutionKey } from "./color-resolver";
+import { mapFrameTreeShallow } from "./frame-tree";
 
 /** 테이블 데이터 최소 구조 (셀 내부 프레임 순회용). */
 type TableRowLike = { children?: TableCellLike[] };
@@ -134,27 +135,6 @@ const indexFrames = (pages: readonly PageData[]): Map<string, FrameEntry> => {
  * @returns 새 프레임
  * @throws 없음
  */
-const cloneFrame = (frame: FrameData): FrameData => {
-  const cloned: FrameData = { ...frame };
-  if (Array.isArray(frame.children)) {
-    cloned.children = frame.children.map(child => (isFrameData(child) ? cloneFrame(child) : child));
-  } else if (isTableData(frame.children)) {
-    cloned.children = {
-      ...frame.children,
-      children: (frame.children.children ?? []).map(row => ({
-        ...row,
-        children: (row.children ?? []).map(cell => ({
-          ...cell,
-          children: Array.isArray(cell.children)
-            ? cell.children.map(child => (isFrameData(child) ? cloneFrame(child) : child))
-            : cell.children,
-        })),
-      })),
-    };
-  }
-  return cloned;
-};
-
 /**
  * 페이지 배열을 변경 가능한 사본으로 복제한다.
  *
@@ -165,7 +145,15 @@ const cloneFrame = (frame: FrameData): FrameData => {
 const clonePages = (pages: readonly PageData[]): PageData[] =>
   pages.map(page => ({
     ...page,
-    ...(Array.isArray(page.children) ? { children: page.children.map(child => (isFrameData(child) ? cloneFrame(child) : child)) } : {}),
+    ...(Array.isArray(page.children)
+      ? {
+          children: mapFrameTreeShallow(
+            page.children as FrameData[],
+            (node) => (isFrameData(node) ? { ...node } : node),
+            { includeTableCells: true },
+          ) as PageData["children"],
+        }
+      : {}),
   }));
 
 /**

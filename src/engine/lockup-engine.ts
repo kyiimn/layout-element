@@ -12,6 +12,7 @@ import { normalizeDocumentData } from "./document-normalize";
 import { Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { collectFrameLocations, hasLockupDescendant, readFrameId, readParentChildOrder, reorderChildrenByOrder, rewritePages, type FrameLocation } from "@/types/layout/lockup-data";
 import { isComparableSibling } from "./z-order";
+import { mapFrameTreeShallow } from "./frame-tree";
 
 /**
  * lockup 생성 명령의 데이터 불변식(§6.1)을 검증한다.
@@ -291,11 +292,6 @@ export const buildDisbandLockupDocument = (
  * @returns 중첩 프레임까지 복제된 프레임
  * @throws 없음
  */
-const cloneFrameData = (frame: FrameData): FrameData =>
-  Array.isArray(frame.children)
-    ? { ...frame, children: frame.children.map(cloneFrameData) }
-    : { ...frame };
-
 /**
  * 페이지 데이터를 깊은 복제한다.
  *
@@ -305,7 +301,14 @@ const cloneFrameData = (frame: FrameData): FrameData =>
  */
 const clonePageData = (page: PageData): PageData =>
   Array.isArray(page.children)
-    ? { ...page, children: page.children.map(cloneFrameData) }
+    ? {
+        ...page,
+        children: mapFrameTreeShallow(
+          page.children,
+          (node) => ({ ...node }),
+          { includeTableCells: false },
+        ) as PageData["children"],
+      }
     : { ...page };
 
 /**

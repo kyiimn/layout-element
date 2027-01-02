@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-4).
+ * 공통 별색 엔진 SSOT 우회 정적 감시 게이트 (S-1..S-8).
  *
  * 비테스트 `src/**\/*.ts`를 TypeScript AST로 스캔하여:
  * - S-1: plate-identity.ts 외부의 `.normalize("NFC")` / `.normalize()` (기본 NFC) / 브래킷 우회 호출 차단
@@ -89,7 +89,6 @@ const S5_ALLOWLIST = new Set([
 // S-6: FORBIDDEN_*_KEYS.has() 직접 호출은 정본 판정 모듈과 내부 스와치 키 순회(Section 8 오탐 판정)에만 허용
 const S6_ALLOWLIST = new Set([
   'engine/spot-color/plate-identity.ts',
-  'engine/spot-color/safe-record.ts',
   'engine/color-resolver.ts',
 ]);
 // S-7: Math.ceil(expr * ppm) 직접 호출은 safe-record.ts(computePositivePxFromMm)에만 허용
@@ -460,6 +459,8 @@ function scanFile(file, rel) {
           const local = el.name.text;
           if (S3_LOW_LEVEL_FUNCS.has(orig) || S4_LOW_LEVEL_FUNCS.has(orig)) {
             topScope.localAliases.set(local, orig);
+          } else if (orig === 'ColorRegistry') {
+            topScope.localAliases.set(local, 'ColorRegistry');
           }
         }
       }
@@ -511,7 +512,19 @@ function scanFile(file, rel) {
           topScope.localAliases.set(name, 'normalize');
         }
         const memberName = extractMemberName(init);
-        if (
+        const initRecv =
+          init && (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init))
+            ? unwrapExpression(init.expression)
+            : undefined;
+        const initRecvName = initRecv && ts.isIdentifier(initRecv) ? initRecv.text : undefined;
+        const initRecvResolved = initRecvName
+          ? (resolveAlias(initRecvName) ?? initRecvName)
+          : undefined;
+        if (initRecvResolved === 'ColorRegistry' && memberName === 'getInstance') {
+          topScope.localAliases.set(name, 'ColorRegistry.getInstance');
+        } else if (initRecvName === 'Math' && isUnshadowedGlobal('Math') && memberName === 'ceil') {
+          topScope.localAliases.set(name, 'Math.ceil');
+        } else if (
           memberName &&
           (S2_SINGLE_ATTR_METHODS.has(memberName) ||
             S2_NS_ATTR_METHODS.has(memberName) ||
@@ -528,6 +541,15 @@ function scanFile(file, rel) {
         }
       } else if (ts.isObjectBindingPattern(node.name)) {
         const initializerIsStringPrototype = isStringPrototypeReceiver(node.initializer);
+        const initUnwrapped = unwrapExpression(node.initializer);
+        const initIdentName =
+          initUnwrapped && ts.isIdentifier(initUnwrapped) ? initUnwrapped.text : undefined;
+        const initIsForbiddenKeys =
+          typeof initIdentName === 'string' && /^FORBIDDEN_.*_KEYS$/.test(initIdentName);
+        const initIsMath = initIdentName === 'Math' && isUnshadowedGlobal('Math');
+        const initIsColorRegistry =
+          initIdentName !== undefined &&
+          (resolveAlias(initIdentName) ?? initIdentName) === 'ColorRegistry';
         for (const el of node.name.elements) {
           if (!ts.isIdentifier(el.name)) continue;
           const propName = el.propertyName
@@ -537,7 +559,13 @@ function scanFile(file, rel) {
                 ? extractStaticString(el.propertyName.expression)
                 : undefined
             : el.name.text;
-          if (
+          if (propName === 'has' && initIsForbiddenKeys) {
+            topScope.localAliases.set(el.name.text, 'FORBIDDEN_KEYS.has');
+          } else if (propName === 'ceil' && initIsMath) {
+            topScope.localAliases.set(el.name.text, 'Math.ceil');
+          } else if (propName === 'getInstance' && initIsColorRegistry) {
+            topScope.localAliases.set(el.name.text, 'ColorRegistry.getInstance');
+          } else if (
             propName &&
             (S2_SINGLE_ATTR_METHODS.has(propName) ||
               S2_NS_ATTR_METHODS.has(propName) ||
@@ -821,43 +849,51 @@ function scanFile(file, rel) {
       }
     }
 
-    // S-5: ColorRegistry.getInstance() 싱글톤 우회 금지
+    // S-5: ColorRegistry.getInstance() 싱글톤 우회 금지 (리네임 import / bracket / 별칭 포함)
     if (!S5_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
       const callee = unwrapExpression(node.expression);
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === 'getInstance' &&
+      const isDirectS5 =
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+        extractMemberName(callee) === 'getInstance' &&
         ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'ColorRegistry'
-      ) {
+        (resolveAlias(unwrapExpression(callee.expression).text) ??
+          unwrapExpression(callee.expression).text) === 'ColorRegistry';
+      const isAliasedS5 =
+        ts.isIdentifier(callee) && resolveAlias(callee.text) === 'ColorRegistry.getInstance';
+      if (isDirectS5 || isAliasedS5) {
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
         violations.push(`S-5 ${rel}:${line} — ColorRegistry.getInstance() 직접 호출 금지 (host-context.ts 경유 필수)`);
       }
     }
 
-    // S-6: FORBIDDEN_*_KEYS.has(...) 직접 조회 금지
+    // S-6: FORBIDDEN_*_KEYS.has(...) 직접 조회 금지 (bracket / 구조분해 포함)
     if (!S6_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
       const callee = unwrapExpression(node.expression);
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === 'has' &&
+      const isDirectS6 =
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+        extractMemberName(callee) === 'has' &&
         ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        /^FORBIDDEN_.*_KEYS$/.test(unwrapExpression(callee.expression).text)
-      ) {
+        /^FORBIDDEN_.*_KEYS$/.test(unwrapExpression(callee.expression).text);
+      const isAliasedS6 =
+        ts.isIdentifier(callee) && resolveAlias(callee.text) === 'FORBIDDEN_KEYS.has';
+      if (isDirectS6 || isAliasedS6) {
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-        violations.push(`S-6 ${rel}:${line} — ${unwrapExpression(callee.expression).text}.has(...) 직접 호출 금지 (isPrototypePollutionKey/isForbiddenSwatchKey 사용)`);
+        violations.push(`S-6 ${rel}:${line} — FORBIDDEN_*_KEYS.has(...) 직접 호출 금지 (isPrototypePollutionKey/isForbiddenSwatchKey 사용)`);
       }
     }
 
-    // S-7: Math.ceil(expr * ppm) / Math.ceil(ppm * expr) 직접 계산 금지
+    // S-7: Math.ceil(expr * ppm) / Math.ceil(ppm * expr) 직접 계산 금지 (bracket / 별칭 포함)
     if (!S7_ALLOWLIST.has(rel) && ts.isCallExpression(node) && node.arguments.length === 1) {
       const callee = unwrapExpression(node.expression);
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === 'ceil' &&
+      const isDirectS7 =
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+        extractMemberName(callee) === 'ceil' &&
         ts.isIdentifier(unwrapExpression(callee.expression)) &&
-        unwrapExpression(callee.expression).text === 'Math'
-      ) {
+        unwrapExpression(callee.expression).text === 'Math' &&
+        isUnshadowedGlobal('Math');
+      const isAliasedS7 =
+        ts.isIdentifier(callee) && resolveAlias(callee.text) === 'Math.ceil';
+      if (isDirectS7 || isAliasedS7) {
         const arg = unwrapExpression(node.arguments[0]);
         if (
           ts.isBinaryExpression(arg) &&
@@ -870,7 +906,7 @@ function scanFile(file, rel) {
       }
     }
 
-    // S-8: 중복 inlineStyleEqual 선언 금지
+    // S-8: 중복 inlineStyleEqual 선언/export 별칭/메서드 금지
     if (!S8_ALLOWLIST.has(rel)) {
       if (ts.isFunctionDeclaration(node) && node.name?.text === 'inlineStyleEqual') {
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -882,6 +918,20 @@ function scanFile(file, rel) {
       ) {
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
         violations.push(`S-8 ${rel}:${line} — 중복 const inlineStyleEqual 선언 금지 (paragraph-text-utils.ts 정본 import)`);
+      } else if (
+        ts.isMethodDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'inlineStyleEqual'
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-8 ${rel}:${line} — 중복 메서드 inlineStyleEqual 선언 금지 (paragraph-text-utils.ts 정본 import)`);
+      } else if (
+        ts.isExportSpecifier(node) &&
+        node.name.text === 'inlineStyleEqual' &&
+        node.propertyName !== undefined
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-8 ${rel}:${line} — export 별칭 inlineStyleEqual 금지 (paragraph-text-utils.ts 정본 사용)`);
       }
     }
 

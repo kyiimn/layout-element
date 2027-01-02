@@ -15,24 +15,23 @@ const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
 /**
  * 희소 배열의 실제 존재하는 own 정수 인덱스를 오름차순으로 수집한다 (`RF-04`).
- *
- * `maxLength`는 호출자가 명시적으로 전달한다(예: `safe-record.ts`의 10,000 vs
- * `dense-array.ts`/`mixed-ink-rules.ts`의 100,000 — 상한을 임의로 합치지 않는다).
+ * `Object.keys(arr)` 자체가 예외를 던지면(revoked Proxy / throwing `ownKeys` trap 등)
+ * `undefined`를 반환해 호출자가 `"abort"` vs `"skip"` 정책을 결정할 수 있게 한다.
  *
  * @param arr - 대상 배열
  * @param maxLength - 스캔할 최대 상한(미포함)
- * @returns 정렬된 own 정수 인덱스 배열
+ * @returns 정렬된 own 정수 인덱스 배열, `Object.keys` 예외 시 `undefined`
  * @throws 없음
  */
-export const collectSparseOwnIndices = (
+export const tryCollectSparseOwnIndices = (
   arr: readonly unknown[],
   maxLength: number = MAX_DENSE_ARRAY_SCAN_LENGTH,
-): number[] => {
+): number[] | undefined => {
   let keys: string[];
   try {
     keys = Object.keys(arr);
   } catch {
-    return [];
+    return undefined;
   }
   const indices: number[] = [];
   for (let i = 0; i < keys.length; i += 1) {
@@ -46,6 +45,22 @@ export const collectSparseOwnIndices = (
   indices.sort((a, b) => a - b);
   return indices;
 };
+
+/**
+ * 희소 배열의 실제 존재하는 own 정수 인덱스를 오름차순으로 수집한다 (`RF-04`).
+ *
+ * `maxLength`는 호출자가 명시적으로 전달한다(예: `safe-record.ts`의 10,000 vs
+ * `dense-array.ts`/`mixed-ink-rules.ts`의 100,000 — 상한을 임의로 합치지 않는다).
+ *
+ * @param arr - 대상 배열
+ * @param maxLength - 스캔할 최대 상한(미포함)
+ * @returns 정렬된 own 정수 인덱스 배열 (`Object.keys` 예외 시 빈 배열)
+ * @throws 없음
+ */
+export const collectSparseOwnIndices = (
+  arr: readonly unknown[],
+  maxLength: number = MAX_DENSE_ARRAY_SCAN_LENGTH,
+): number[] => tryCollectSparseOwnIndices(arr, maxLength) ?? [];
 
 const collectSparseExistingIndices = (arr: readonly unknown[], length: number): number[] =>
   collectSparseOwnIndices(arr, length);

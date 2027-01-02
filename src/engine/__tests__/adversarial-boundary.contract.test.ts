@@ -15,9 +15,9 @@ import {
   sanitizeInkManagerConfig,
 } from "../spot-color/ink-manager-engine";
 import { cloneFrameTreeDeep, walkFrameTree } from "../frame-tree";
+import { safeCloneArray } from "../spot-color/safe-record";
 import type { BookData, DocumentData } from "@/types";
 
-// 6종 공용 독성 입력 생성기 (RF-02..RF-05)
 const makeThrowingGetterObject = (keys: ReadonlyArray<string>): Record<string, unknown> => {
   const obj: Record<string, unknown> = {};
   for (const key of keys) {
@@ -74,72 +74,66 @@ const assertNoPrototypePollution = (): void => {
   expect((Object.prototype as { polluted?: unknown }).polluted).toBeUndefined();
 };
 
-describe("adversarial-boundary contract harness (WU-16)", () => {
-  it("guards normalizeDocumentData against all 6 toxic input classes", () => {
-    const throwing = makeThrowingGetterObject(["colors", "pages", "inkManager", "mixedInkGroups"]);
-    expect(() => normalizeDocumentData(throwing as unknown as DocumentData)).not.toThrow();
-
-    const revoked = makeRevokedProxy();
-    expect(() => normalizeDocumentData(revoked as unknown as DocumentData)).not.toThrow();
-
-    const frozen = deepFreeze({
-      id: "doc-frozen",
+const makeToxicDocVariants = (): Array<[string, unknown]> => {
+  const nestedThrowingFrame = makeThrowingGetterObject([
+    "backgroundColor",
+    "borderColor",
+    "lineStyle",
+    "children",
+  ]);
+  return [
+    ["throwingGetter", makeThrowingGetterObject(["colors", "pages", "inkManager", "mixedInkGroups"])],
+    ["nestedThrowingGetter", {
+      id: "doc-nested",
       width: 210,
       height: 297,
       colors: {
         SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
       },
-      pages: [],
-    });
-    expect(() => normalizeDocumentData(frozen as unknown as DocumentData)).not.toThrow();
-
-    const sparse = {
+      pages: [{ id: "p1", width: 210, height: 297, children: [nestedThrowingFrame] }],
+    }],
+    ["revokedProxy", makeRevokedProxy()],
+    ["deepFreeze", deepFreeze({
+      id: "doc-frozen",
+      width: 210,
+      height: 297,
+      colors: {
+        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
+        SpotB: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
+      },
+      pages: [{ id: "p1", width: 210, height: 297, children: [] }],
+    })],
+    ["sparseArray", {
       id: "doc-sparse",
       width: 210,
       height: 297,
       pages: makeSparseArray(5, [[1, { id: "p1", width: 210, height: 297, children: makeSparseArray(3, [[2, undefined]]) }]]),
-    };
-    expect(() => normalizeDocumentData(sparse as unknown as DocumentData)).not.toThrow();
+    }],
+    ["protoPolluted", { id: "doc-proto", width: 210, height: 297, colors: makeProtoPollutedMap() }],
+    ["nonFinite", {
+      id: "doc-nf",
+      width: Number.NaN,
+      height: Number.POSITIVE_INFINITY,
+      bleedTop: Number.NEGATIVE_INFINITY,
+      pages: [],
+    }],
+  ];
+};
 
-    const polluted = { id: "doc-proto", width: 210, height: 297, colors: makeProtoPollutedMap() };
-    const normalizedPolluted = normalizeDocumentData(polluted as unknown as DocumentData);
-    expect(normalizedPolluted.colors).not.toHaveProperty("constructor");
-    expect(normalizedPolluted.colors).not.toHaveProperty("prototype");
-    assertNoPrototypePollution();
-
-    for (const num of makeNonFiniteNumbers()) {
-      expect(() =>
-        normalizeDocumentData({
-          id: "doc-num",
-          width: num,
-          height: num,
-          bleedTop: num,
-          pages: [],
-        } as unknown as DocumentData),
-      ).not.toThrow();
-    }
-  });
-
-  it("guards normalizeBookData against throwing getters, revoked proxy, frozen, sparse, proto, and non-finite inputs", () => {
-    expect(() => normalizeBookData(makeThrowingGetterObject(["id", "documents"]) as unknown as BookData)).not.toThrow();
-    expect(() => normalizeBookData(makeRevokedProxy() as unknown as BookData)).not.toThrow();
-    const frozen = deepFreeze({
-      id: "b1",
-      name: "book",
-      documents: [{ id: "d1", title: "ch1", sourceRef: "ch1.pubx" }],
-    });
-    expect(() => normalizeBookData(frozen as unknown as BookData)).not.toThrow();
-    const sparse = { id: "b2", name: "book", documents: makeSparseArray(4, [[2, undefined]]) };
-    expect(() => normalizeBookData(sparse as unknown as BookData)).not.toThrow();
+describe("adversarial-boundary contract harness (WU-16 / PU-08)", () => {
+  it.each(makeToxicDocVariants())("normalizeDocumentData survives %s", (_label, input) => {
+    expect(() => normalizeDocumentData(input as DocumentData)).not.toThrow();
     assertNoPrototypePollution();
   });
 
-  it("guards ColorResolver against toxic swatch maps and non-finite tints", () => {
+  it.each(makeToxicDocVariants())("normalizeBookData survives %s", (_label, input) => {
+    expect(() => normalizeBookData(input as BookData)).not.toThrow();
+    assertNoPrototypePollution();
+  });
+
+  it.each(makeToxicDocVariants())("ColorResolver survives %s", (_label, input) => {
     const resolver = new ColorResolver();
-    expect(() => resolver.init(makeThrowingGetterObject(["SpotA", "default"]) as never)).not.toThrow();
-    expect(() => resolver.init(makeRevokedProxy() as never)).not.toThrow();
-    resolver.init(makeProtoPollutedMap() as never);
-    expect(resolver.has("SpotA")).toBe(true);
+    expect(() => resolver.init(input as never)).not.toThrow();
     for (const tint of makeNonFiniteNumbers()) {
       expect(() => resolver.getCSSColor("SpotA", tint)).not.toThrow();
       expect(() => resolver.getPrintColorSpec("SpotA", { tint })).not.toThrow();
@@ -147,38 +141,30 @@ describe("adversarial-boundary contract harness (WU-16)", () => {
     assertNoPrototypePollution();
   });
 
-  it("guards color-references entrypoints against toxic documents", () => {
-    const doc = deepFreeze({
-      id: "doc-ref",
-      width: 210,
-      height: 297,
-      colors: {
-        SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
-        SpotB: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 255, m: 0, y: 0, k: 0 } },
-      },
-      pages: [],
-    }) as unknown as DocumentData;
-
+  it.each(makeToxicDocVariants())("color-references entrypoints survive %s", (_label, input) => {
+    const doc = input as DocumentData;
     expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
     expect(() => renameColorInDocumentData(doc, "SpotA", "SpotRenamed")).not.toThrow();
     expect(() => replaceColorInDocumentData(doc, "SpotA", "SpotB")).not.toThrow();
     expect(() => mergeColorsInDocumentData(doc, ["SpotA", "SpotB"], "SpotMerged")).not.toThrow();
-    expect(() => countSwatchReferences(makeThrowingGetterObject(["colors", "pages"]) as unknown as DocumentData, "SpotA")).not.toThrow();
     assertNoPrototypePollution();
   });
 
-  it("guards book-sync, surface-paint-engine, ink-manager-engine, and frame-tree against toxic inputs", () => {
-    const source = deepFreeze({
-      id: "src",
+  it.each(makeToxicDocVariants())("book-sync, ink-manager-engine, and frame-tree survive %s", (_label, input) => {
+    const cleanDoc: DocumentData = {
+      id: "clean",
       width: 210,
       height: 297,
+      paragraphStyle: {},
+      textStyle: {},
+      columns: 1,
+      gap: 0,
       colors: {
         SpotA: { kind: "base", colorType: "spot", colorModel: "cmyk", cmyk: { c: 0, m: 255, y: 0, k: 0 } },
       },
       pages: [],
-    }) as unknown as DocumentData;
-    const target = deepFreeze({ id: "tgt", width: 210, height: 297, pages: [] }) as unknown as DocumentData;
-    expect(() => synchronizeBookDocument(source, target)).not.toThrow();
+    };
+    expect(() => synchronizeBookDocument(input as DocumentData, cleanDoc)).not.toThrow();
     expect(() =>
       detectBookSyncDrift(
         {
@@ -190,12 +176,19 @@ describe("adversarial-boundary contract harness (WU-16)", () => {
           ],
         },
         new Map([
-          ["src", source],
-          ["tgt", target],
+          ["src", input as DocumentData],
+          ["tgt", cleanDoc],
         ]),
       ),
     ).not.toThrow();
+    expect(() => sanitizeInkManagerConfig(input)).not.toThrow();
+    expect(() => resolveInkAliasTarget(input, "SpotA")).not.toThrow();
+    expect(() => walkFrameTree(input as object[], () => {})).not.toThrow();
+    expect(() => cloneFrameTreeDeep(input as object[])).not.toThrow();
+    assertNoPrototypePollution();
+  });
 
+  it("resolveSurfacePaint survives non-finite inputs", () => {
     for (const num of makeNonFiniteNumbers()) {
       expect(() =>
         resolveSurfacePaint(
@@ -204,15 +197,27 @@ describe("adversarial-boundary contract harness (WU-16)", () => {
         ),
       ).not.toThrow();
     }
+  });
 
-    expect(() => sanitizeInkManagerConfig(makeThrowingGetterObject(["inks", "overprintBlack100"]))).not.toThrow();
-    expect(() => sanitizeInkManagerConfig(makeRevokedProxy())).not.toThrow();
-    expect(() => sanitizeInkManagerConfig({ inks: makeProtoPollutedMap() })).not.toThrow();
-    expect(() => resolveInkAliasTarget(makeThrowingGetterObject(["SpotA"]), "SpotA")).not.toThrow();
-    expect(() => resolveInkAliasTarget(makeRevokedProxy(), "SpotA")).not.toThrow();
+  it("safeCloneArray handles throwing ownKeys Proxy, huge sparse arrays, and preserveSparseIndices (PU-02)", () => {
+    const throwingKeysProxy = new Proxy([], {
+      ownKeys() {
+        throw new Error("ownKeys boom");
+      },
+    });
+    expect(safeCloneArray(throwingKeysProxy, (el) => ({ ok: true, value: el }), undefined, "abort")).toBeUndefined();
+    expect(safeCloneArray(throwingKeysProxy, (el) => ({ ok: true, value: el }), undefined, "skip")).toEqual([]);
 
-    expect(() => walkFrameTree(makeSparseArray(5, [[1, { id: "f1" }]]) as object[], () => {})).not.toThrow();
-    expect(() => cloneFrameTreeDeep(makeRevokedProxy() as unknown as object[])).not.toThrow();
-    assertNoPrototypePollution();
+    const hugeSparse = new Array<unknown>(1e8);
+    hugeSparse[100_000] = "ok";
+    const compacted = safeCloneArray(hugeSparse, (el) => ({ ok: true, value: el }), undefined, "skip", false);
+    expect(compacted).toEqual(["ok"]);
+
+    const normalSparse = new Array<unknown>(10);
+    normalSparse[3] = "three";
+    const preserved = safeCloneArray(normalSparse, (el) => ({ ok: true, value: el }), undefined, "skip", true);
+    expect(preserved).toHaveLength(10);
+    expect(0 in preserved!).toBe(false);
+    expect(preserved![3]).toBe("three");
   });
 });

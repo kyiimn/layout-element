@@ -42,11 +42,15 @@ import {
 import { collectDenseNonNull } from "./dense-array";
 import { assembleBookSyncPlan } from "./book-sync-planner";
 import {
+  pruneInvalidInkAliasEntries,
+  remapInkManagerEntries,
+} from "./spot-color/ink-manager-engine";
+import {
   isAllowedInkAliasTarget,
   mergeMixedInkComponentsByPlate,
   normalizeMixedInkGroupIdentity,
 } from "./spot-color/mixed-ink-rules";
-import { compareSpotPlateKeys, mergeInkOverridesByPlate, remapInkOverridesMap } from "./ink-alias";
+import { compareSpotPlateKeys, mergeInkOverridesByPlate } from "./ink-alias";
 import { mapDense, mapDenseWithChange } from "./dense-array";
 import {
   indexColorsByEffectivePlate,
@@ -129,9 +133,7 @@ import {
 import {
   breakInkAliasCycles,
   INVALID_ALIAS_TARGETS,
-  isSameInkPlate,
   isValidCustomSpotAliasSwatch,
-  isValidInkAliasTargetName,
 } from "./ink-alias";
 import { isNfcCanonical, toNfcCanonical } from "./spot-color/plate-identity";
 
@@ -899,37 +901,15 @@ const planInkManager = (
     mergedInks[inkKey] = entry;
   }
   if (validPlateKeys !== undefined) {
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const [inkName, entry] of Object.entries(mergedInks)) {
-        const aliasTo = entry.aliasTo;
-        if (typeof aliasTo === "string" && aliasTo !== "") {
-          if (!isValidInkAliasTargetName(aliasTo) || isSameInkPlate(inkName, aliasTo)) {
-            delete entry.aliasTo;
-            changed = true;
-            continue;
-          }
-          const isAllowedAlias = isAllowedInkAliasTarget(aliasTo, {
-            deletedMixedPlateKeys,
-            demotedSpotPlateKeys,
-            definedPlateKeys,
-            validPlateKeys,
-            isValidCustomSpot: () => false,
-          });
-          if (!isAllowedAlias) {
-            delete entry.aliasTo;
-            changed = true;
-          }
-        } else if (aliasTo !== undefined) {
-          delete entry.aliasTo;
-          changed = true;
-        }
-      }
-      if (pruneEmptyInkEntries(mergedInks)) {
-        changed = true;
-      }
-    }
+    pruneInvalidInkAliasEntries(mergedInks, (_inkName, aliasTo) =>
+      isAllowedInkAliasTarget(aliasTo, {
+        deletedMixedPlateKeys,
+        demotedSpotPlateKeys,
+        definedPlateKeys,
+        validPlateKeys,
+        isValidCustomSpot: () => false,
+      }),
+    );
   }
   breakInkAliasCycles(mergedInks);
   pruneEmptyInkEntries(mergedInks);
@@ -1130,12 +1110,14 @@ const remapInkManagerByNfcMap = (
     return inkManager;
   }
   const cloned = clone(inkManager);
-  cloned.inks = remapInkOverridesMap(
+  cloned.inks = remapInkManagerEntries(
     cloned.inks as Record<string, unknown>,
     (name) => nfcMap.get(name) ?? name,
     {
       isEntryValid: (_mappedKey, entry) => sanitizeSpotInkOverride(entry) !== undefined,
       preserveInvalidSurvivingFallback: true,
+      breakCycles: false,
+      pruneEmpty: false,
     },
   );
   return cloned;
@@ -1283,34 +1265,22 @@ export const synchronizeBookDocument = (
   options: BookSyncOptions = {},
 ): BookSyncDocumentResult => {
   const working: DocumentData = clone(target);
+  const { plan, colorsOutcome } = computeBookDocumentSyncPlan(source, working, options);
   const tracker = createTracker();
-  const recordOutcome = <T>(outcome: BookSyncPlanOutcome<T>): T | undefined => {
-    for (const event of outcome.events) {
-      tracker.record(event.kind, formatBookSyncReportKey(event.category, event.key));
-    }
-    return outcome.next;
-  };
+  for (const event of plan.events) {
+    tracker.record(
+      event.kind as "added" | "updated" | "unchanged",
+      formatBookSyncReportKey(event.category as BookSyncCategory, event.key),
+    );
+  }
 
-  const colorsOutcome = planColors(source.colors, working.colors, options);
-  const bodyRemapKeys = collectRemappedBodyColorKeys(target, colorsOutcome.nfcRemapMap);
-  const colors = recordOutcome({
-    ...colorsOutcome,
-    events: promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys),
-  });
+  const colors = plan.outcomes.colors.next;
   if (colors !== undefined) working.colors = colors;
   else delete working.colors;
   if (colorsOutcome.nfcRemapMap && colorsOutcome.nfcRemapMap.size > 0) {
     const nfcMap = colorsOutcome.nfcRemapMap;
     remapEnabledColorSlicesInPlace(working, (name) => nfcMap.get(name) ?? name, options, true);
   }
-  const targetInkManagerSnapshot = remapInkManagerByNfcMap(
-    target.inkManager !== undefined ? clone(target.inkManager) : undefined,
-    colorsOutcome.nfcRemapMap,
-  );
-  const targetMixedInkGroupsSnapshot = remapMixedInkGroupsByNfcMap(
-    target.mixedInkGroups !== undefined ? clone(target.mixedInkGroups) : undefined,
-    colorsOutcome.nfcRemapMap,
-  );
   if (colorsOutcome.deletedMixedKeys && colorsOutcome.deletedMixedKeys.size > 0) {
     const deletedKeys = colorsOutcome.deletedMixedKeys;
     remapEnabledColorSlicesInPlace(
@@ -1320,10 +1290,6 @@ export const synchronizeBookDocument = (
       true,
     );
   }
-  // P2B-01: 기본 동기화(footnoteOptions/endnoteOptions 미지정)에서 삭제/이름변경
-  // (nfcRemapMap/deletedMixedKeys)된 스와치 키를 참조하는 각주/미주 구분선 색상
-  // (rule/ruleAbove/continuationRuleAbove.color)이 댕글링으로 잔존하지 않도록 정리한다.
-  // 명시적으로 비활성화(footnoteOptions/endnoteOptions === false)된 슬라이스는 보존한다 (P73-M-J).
   if (
     (colorsOutcome.nfcRemapMap !== undefined && colorsOutcome.nfcRemapMap.size > 0) ||
     (colorsOutcome.deletedMixedKeys !== undefined && colorsOutcome.deletedMixedKeys.size > 0)
@@ -1352,96 +1318,39 @@ export const synchronizeBookDocument = (
       "all",
     );
   }
-  const remappedSource = remapColorDependentSlices(
-    source,
-    colorsOutcome.nfcRemapMap,
-    colorsOutcome.deletedMixedKeys,
-    options,
-  );
 
-  const styles = recordOutcome(
-    planNamedStyles(remappedSource.styles, working.styles, options),
-  );
+  const styles = plan.outcomes.styles.next;
   if (styles !== undefined) working.styles = styles;
   else delete working.styles;
 
-  const mixedInkGroups = recordOutcome(
-    planMixedInkGroups(
-      remappedSource.mixedInkGroups,
-      targetMixedInkGroupsSnapshot,
-      options,
-      working.colors,
-    ),
-  );
+  const mixedInkGroups = plan.outcomes.mixedInkGroups.next;
   if (mixedInkGroups !== undefined) working.mixedInkGroups = mixedInkGroups;
   else delete working.mixedInkGroups;
 
-  const inkManager = recordOutcome(
-    planInkManager(
-      remappedSource.inkManager,
-      targetInkManagerSnapshot,
-      options,
-      buildValidColorNames(colors),
-      colors,
-      colorsOutcome.deletedMixedKeys,
-      colorsOutcome.demotedSpotKeys,
-    ),
-  );
+  const inkManager = plan.outcomes.inkManager.next;
   if (inkManager !== undefined) working.inkManager = inkManager;
   else delete working.inkManager;
 
-  const masters = recordOutcome(
-    planMasters(remappedSource.masters, working.masters, options),
-  );
+  const masters = plan.outcomes.masters.next;
   if (masters !== undefined) working.masters = masters;
   else delete working.masters;
 
-  const tocStyles = recordOutcome(
-    planNamedRegistry<TocStyleDefinition>(
-      source.tocStyles,
-      working.tocStyles,
-      options.tocStyles !== false,
-      "tocStyles",
-    ),
-  );
+  const tocStyles = plan.outcomes.tocStyles.next;
   if (tocStyles !== undefined) working.tocStyles = tocStyles;
   else delete working.tocStyles;
 
-  const xrefFormats = recordOutcome(
-    planNamedRegistry<CrossReferenceFormatData>(
-      source.crossReferenceFormats,
-      working.crossReferenceFormats,
-      options.crossReferenceFormats !== false,
-      "crossReferenceFormats",
-    ),
-  );
+  const xrefFormats = plan.outcomes.crossReferenceFormats.next;
   if (xrefFormats !== undefined) working.crossReferenceFormats = xrefFormats;
   else delete working.crossReferenceFormats;
 
-  const lists = recordOutcome(
-    planLists(source.lists, working.lists, options),
-  );
+  const lists = plan.outcomes.lists.next;
   if (lists !== undefined) working.lists = lists;
   else delete working.lists;
 
-  const footnoteOptions = recordOutcome(
-    planOptionsObject<FootnoteOptions>(
-      remappedSource.footnoteOptions,
-      working.footnoteOptions,
-      options.footnoteOptions === true,
-      "footnoteOptions",
-    ),
-  );
+  const footnoteOptions = plan.outcomes.footnoteOptions.next;
   if (footnoteOptions !== undefined) working.footnoteOptions = footnoteOptions;
 
-  const endnoteOptions = recordOutcome(
-    planOptionsObject<EndnoteOptions>(
-      remappedSource.endnoteOptions,
-      working.endnoteOptions,
-      options.endnoteOptions === true,
-      "endnoteOptions",
-    ),
-  );
+  const endnoteOptions = plan.outcomes.endnoteOptions.next;
   if (endnoteOptions !== undefined) working.endnoteOptions = endnoteOptions;
 
   return {
@@ -1529,22 +1438,22 @@ const remapColorDependentSlices = (
   const hasDeleted = deletedMixedKeys !== undefined && deletedMixedKeys.size > 0;
   if (!hasNfc && !hasDeleted) {
     return {
-      styles: doc.styles,
-      masters: doc.masters,
-      footnoteOptions: doc.footnoteOptions,
-      endnoteOptions: doc.endnoteOptions,
-      mixedInkGroups: doc.mixedInkGroups,
-      inkManager: doc.inkManager,
+      styles: safeReadProp(doc, "styles") as DocumentData["styles"],
+      masters: safeReadProp(doc, "masters") as DocumentData["masters"],
+      footnoteOptions: safeReadProp(doc, "footnoteOptions") as DocumentData["footnoteOptions"],
+      endnoteOptions: safeReadProp(doc, "endnoteOptions") as DocumentData["endnoteOptions"],
+      mixedInkGroups: safeReadProp(doc, "mixedInkGroups") as DocumentData["mixedInkGroups"],
+      inkManager: safeReadProp(doc, "inkManager") as DocumentData["inkManager"],
     };
   }
   if (options.colors === false) {
     return {
-      styles: doc.styles,
-      masters: doc.masters,
-      footnoteOptions: doc.footnoteOptions,
-      endnoteOptions: doc.endnoteOptions,
-      mixedInkGroups: doc.mixedInkGroups,
-      inkManager: doc.inkManager,
+      styles: safeReadProp(doc, "styles") as DocumentData["styles"],
+      masters: safeReadProp(doc, "masters") as DocumentData["masters"],
+      footnoteOptions: safeReadProp(doc, "footnoteOptions") as DocumentData["footnoteOptions"],
+      endnoteOptions: safeReadProp(doc, "endnoteOptions") as DocumentData["endnoteOptions"],
+      mixedInkGroups: safeReadProp(doc, "mixedInkGroups") as DocumentData["mixedInkGroups"],
+      inkManager: safeReadProp(doc, "inkManager") as DocumentData["inkManager"],
     };
   }
   const slice = {} as DocumentData;
@@ -1584,12 +1493,14 @@ const remapColorDependentSlices = (
   };
 };
 
-const planDocumentSyncEvents = (
+const computeBookDocumentSyncPlan = (
   source: DocumentData,
   target: DocumentData,
   options: BookSyncOptions,
-): BookSyncPlanEvent[] => {
-  const colorsOutcome = planColors(source.colors, target.colors, options);
+) => {
+  const sourceColors = safeReadProp(source, "colors") as CMYKColorSet | undefined;
+  const targetColors = safeReadProp(target, "colors") as CMYKColorSet | undefined;
+  const colorsOutcome = planColors(sourceColors, targetColors, options);
   const bodyRemapKeys = collectRemappedBodyColorKeys(target, colorsOutcome.nfcRemapMap);
   const colorEvents = promoteUnchangedColorEventsForBodyRemap(colorsOutcome.events, bodyRemapKeys);
   const validColorNames = buildValidColorNames(colorsOutcome.next);
@@ -1626,18 +1537,22 @@ const planDocumentSyncEvents = (
       ),
       masters: planMasters(remappedSource.masters, remappedTarget.masters, options),
       tocStyles: planNamedRegistry<TocStyleDefinition>(
-        source.tocStyles,
-        target.tocStyles,
+        safeReadProp(source, "tocStyles") as TocStyleDefinition[] | undefined,
+        safeReadProp(target, "tocStyles") as TocStyleDefinition[] | undefined,
         options.tocStyles !== false,
         "tocStyles",
       ),
       crossReferenceFormats: planNamedRegistry<CrossReferenceFormatData>(
-        source.crossReferenceFormats,
-        target.crossReferenceFormats,
+        safeReadProp(source, "crossReferenceFormats") as CrossReferenceFormatData[] | undefined,
+        safeReadProp(target, "crossReferenceFormats") as CrossReferenceFormatData[] | undefined,
         options.crossReferenceFormats !== false,
         "crossReferenceFormats",
       ),
-      lists: planLists(source.lists, target.lists, options),
+      lists: planLists(
+        safeReadProp(source, "lists") as ListDefinition[] | undefined,
+        safeReadProp(target, "lists") as ListDefinition[] | undefined,
+        options,
+      ),
       footnoteOptions: planOptionsObject<FootnoteOptions>(
         remappedSource.footnoteOptions,
         remappedTarget.footnoteOptions,
@@ -1664,8 +1579,15 @@ const planDocumentSyncEvents = (
       "endnoteOptions",
     ],
   );
-  return plan.events as BookSyncPlanEvent[];
+  return { plan, colorsOutcome };
 };
+
+const planDocumentSyncEvents = (
+  source: DocumentData,
+  target: DocumentData,
+  options: BookSyncOptions,
+): BookSyncPlanEvent[] =>
+  computeBookDocumentSyncPlan(source, target, options).plan.events as BookSyncPlanEvent[];
 
 /**
  * 북 스타일 소스 대비 대상 문서들의 동기화 드리프트를 판정한다.

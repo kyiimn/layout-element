@@ -17,6 +17,8 @@ import { resolveCustomSpotEntry, tryNormalizeSwatchEntry } from "../color-resolv
 import {
   breakInkAliasCycles,
   isValidCustomSpotAliasSwatch,
+  remapInkOverridesMap,
+  type RemapInkOverridesOptions,
 } from "../ink-alias";
 import { isAllowedInkAliasTarget } from "./mixed-ink-rules";
 import {
@@ -382,4 +384,125 @@ export const mergeInkManagerConfigs = (
   }
 
   return Object.keys(merged).length > 0 ? merged : undefined;
+};
+
+/**
+ * `inkManager.inks`에서 서로 다른 판 키(`from` / `to`)가 모두 오버라이드를 가져 충돌하는지 판정한다.
+ *
+ * @param inks - `inkManager.inks` 맵 (비신뢰 허용)
+ * @param from - 원본 스와치 이름
+ * @param to - 대상 스와치 이름
+ * @returns 충돌하면 `true`
+ * @throws 없음
+ */
+export const hasConflictingInkOverrides = (
+  inks: unknown,
+  from: string,
+  to: string,
+): boolean => {
+  if (!isPlainObjectRecord(inks)) return false;
+  const fromPlateKey = normalizeSpotPlateKey(from);
+  const toPlateKey = normalizeSpotPlateKey(to);
+  if (fromPlateKey === toPlateKey) return false;
+  let hasFrom = false;
+  let hasTo = false;
+  for (const [key] of safeObjectEntries(inks)) {
+    const plate = normalizeSpotPlateKey(key);
+    if (plate === fromPlateKey) hasFrom = true;
+    if (plate === toPlateKey) hasTo = true;
+    if (hasFrom && hasTo) return true;
+  }
+  return false;
+};
+
+/**
+ * `inkManager.inks`를 리매핑하고 순환 별칭·빈 엔트리를 단일 규칙으로 정리한다.
+ *
+ * @param inks - 원본 `inkManager.inks` 맵
+ * @param mapper - 키/aliasTo 이름 매퍼
+ * @param options - `remapInkOverridesMap` 옵션
+ * @returns 리매핑·정리된 새 `inks` 맵
+ * @throws 없음
+ */
+export const remapInkManagerEntries = (
+  inks: Record<string, unknown>,
+  mapper: (name: string) => string,
+  options: RemapInkOverridesOptions & { breakCycles?: boolean; pruneEmpty?: boolean },
+): Record<string, SpotInkOverride> => {
+  const mapped = remapInkOverridesMap(inks, mapper, options);
+  if (options?.breakCycles !== false) {
+    breakInkAliasCycles(mapped);
+  }
+  if (options?.pruneEmpty !== false) {
+    for (const [inkKey, override] of Object.entries(mapped)) {
+      if (Object.keys(override).length === 0) {
+        safeDeleteOwnProp(mapped, inkKey);
+      }
+    }
+  }
+  return mapped;
+};
+
+/**
+ * `mergedInks` 맵에서 유효하지 않거나 자기 자신을 가리키는 `aliasTo`를 고정점(fixpoint)으로 제거하고
+ * 빈 엔트리를 정리한다.
+ *
+ * @param inks - 제자리 정리할 `inks` 맵
+ * @param isAllowedAlias - `(inkName, aliasTo)` 허용 여부 판정 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+export const pruneInvalidInkAliasEntries = (
+  inks: Record<string, SpotInkOverride>,
+  isAllowedAlias: (inkName: string, aliasTo: string) => boolean,
+): void => {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [inkName, entry] of Object.entries(inks)) {
+      const aliasTo = safeReadAliasTo(entry);
+      if (typeof aliasTo === "string" && aliasTo !== "") {
+        if (
+          !isValidInkAliasTargetName(aliasTo) ||
+          isSameInkPlate(inkName, aliasTo) ||
+          !isAllowedAlias(inkName, aliasTo)
+        ) {
+          safeDeleteOwnProp(entry, "aliasTo");
+          changed = true;
+        }
+      } else if (aliasTo !== undefined) {
+        safeDeleteOwnProp(entry, "aliasTo");
+        changed = true;
+      }
+    }
+    for (const [inkName, entry] of Object.entries(inks)) {
+      if (Object.keys(entry).length === 0) {
+        safeDeleteOwnProp(inks, inkName);
+        changed = true;
+      }
+    }
+  }
+};
+
+/**
+ * `inkManager.inks` 원시 맵을 NFC 우선 + UTF-16 오름차순 판 키 맵으로 인덱싱한다.
+ *
+ * @param rawInks - 원본 `inkManager.inks`
+ * @returns 정규화 판 키 → 대표 엔트리 맵
+ * @throws 없음
+ */
+export const indexInkManagerOverridesByPlate = (
+  rawInks: unknown,
+): Map<string, { key: string; entry: unknown }> => {
+  const map = new Map<string, { key: string; entry: unknown }>();
+  if (!isPlainObjectRecord(rawInks)) return map;
+  for (const { name, entry } of orderInkEntriesNfcFirst(safeObjectEntries(rawInks))) {
+    if (isForbiddenSwatchKey(name) || !isValidInkManagerKey(name)) continue;
+    if (!isPlainObjectRecord(entry)) continue;
+    const plate = normalizeSpotPlateKey(name);
+    if (!map.has(plate)) {
+      map.set(plate, { key: name, entry });
+    }
+  }
+  return map;
 };

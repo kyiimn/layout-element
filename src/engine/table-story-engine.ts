@@ -18,6 +18,7 @@ import type { CellPlacement } from "./table-grid-resolver";
 import type { TableBorderStore } from "./border-store";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { TableEngine } from "./table-engine";
+import { walkFrameTree } from "./frame-tree";
 import { TextFrameEngine, type TextFrameFootnoteContext } from "./text-frame-engine";
 import { resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import {
@@ -415,20 +416,16 @@ const collectContentFootnoteIds = (
 };
 
 const walkCellFramesForFootnoteIds = (frame: FrameData, acc: string[]): void => {
-  const ch = frame.children;
-  if (ch === undefined) return;
-  if (!Array.isArray(ch)) {
-    if (ch.type === "text-frame") collectContentFootnoteIds(ch.content, acc);
-    else if (ch.type === "table") {
-      for (const row of ch.children ?? []) {
-        for (const cell of row.children ?? []) {
-          for (const cf of cell.children ?? []) walkCellFramesForFootnoteIds(cf, acc);
-        }
+  walkFrameTree(
+    [frame],
+    (node) => {
+      const ch = node.children;
+      if (ch && !Array.isArray(ch) && ch.type === "text-frame") {
+        collectContentFootnoteIds(ch.content, acc);
       }
-    }
-    return;
-  }
-  for (const child of ch) walkCellFramesForFootnoteIds(child, acc);
+    },
+    { order: "pre", includeTableCells: true },
+  );
 };
 
 /**

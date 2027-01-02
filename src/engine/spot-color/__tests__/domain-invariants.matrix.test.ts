@@ -138,5 +138,23 @@ describe("domain-invariants matrix (WU-17)", () => {
     expect(walkTintChainGeneric("T25", 0, (k) => tintMap.get(k)).effectiveTint).toBe(0);
     expect(walkTintChainGeneric("T25", Number.NaN, (k) => tintMap.get(k)).effectiveTint).toBe(0);
     expect(walkTintChainGeneric("T25", 150, (k) => tintMap.get(k)).effectiveTint).toBe(25);
+
+    // 네거티브 케이스: Tint 순환 및 끊어진 부모 참조
+    const negativeMap = new Map<string, { kind: string; parentName?: string; tint?: number }>([
+      ["CycleA", { kind: "tint", parentName: "CycleB", tint: 50 }],
+      ["CycleB", { kind: "tint", parentName: "CycleA", tint: 50 }],
+      ["DanglingTint", { kind: "tint", parentName: "MissingBase", tint: 50 }],
+    ]);
+    expect(walkTintChainGeneric("CycleA", 100, (k) => negativeMap.get(k))).toMatchObject({
+      rootSwatch: undefined,
+      cyclic: true,
+      missingParent: false,
+    });
+    expect(walkTintChainGeneric("DanglingTint", 100, (k) => negativeMap.get(k))).toMatchObject({
+      rootName: "MissingBase",
+      rootSwatch: undefined,
+      cyclic: false,
+      missingParent: true,
+    });
   });
 });

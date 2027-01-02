@@ -121,6 +121,16 @@ const mustFail = [
   ["components/layout/probe-s7-ceil-ppm.ts", 'export const f = (mm: number, ppm: number) => Math.ceil(mm * ppm);'],
   ["edit/probe-s8-dup-inline-eq.ts", 'export function inlineStyleEqual(a: unknown, b: unknown) { return a === b; }'],
   ["edit/probe-s8-dup-inline-eq-const.ts", 'const inlineStyleEqual = (a: unknown, b: unknown) => a === b;'],
+  // S-5..S-8 (PU-07) bypass hardening blocked cases
+  ["components/layout/probe-s5-bracket.ts", 'export const f = () => ColorRegistry["getInstance"]();'],
+  ["components/layout/probe-s5-rename-import.ts", 'import { ColorRegistry as CR } from "@/resource"; export const f = () => CR.getInstance();'],
+  ["components/layout/probe-s5-alias.ts", 'const getInst = ColorRegistry.getInstance; export const f = () => getInst();'],
+  ["edit/probe-s6-bracket.ts", 'export const f = (k: string) => FORBIDDEN_SWATCH_KEYS["has"](k);'],
+  ["edit/probe-s6-destruct.ts", 'const { has } = FORBIDDEN_SWATCH_KEYS; export const f = (k: string) => has(k);'],
+  ["components/layout/probe-s7-bracket.ts", 'export const f = (mm: number, ppm: number) => Math["ceil"](mm * ppm);'],
+  ["components/layout/probe-s7-alias.ts", 'const ceil = Math.ceil; export const f = (mm: number, ppm: number) => ceil(mm * ppm);'],
+  ["edit/probe-s8-method.ts", 'export const o = { inlineStyleEqual(a: unknown, b: unknown) { return a === b; } };'],
+  ["edit/probe-s8-export-alias.ts", 'const myEq = (a: unknown, b: unknown) => a === b; export { myEq as inlineStyleEqual };'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -176,6 +186,9 @@ const mustPass = [
   ["engine/spot-color/plate-identity.ts", 'export const f = (k: string) => FORBIDDEN_SWATCH_KEYS.has(k);'],
   ["engine/spot-color/safe-record.ts", 'export const f = (mm: number, ppm: number) => Math.ceil(mm * ppm);'],
   ["engine/paragraph-text-utils.ts", 'export function inlineStyleEqual(a: unknown, b: unknown) { return a === b; }'],
+  // PU-07 allowed cases
+  ["engine/probe-s6-safe-record-no-forbidden-has.ts", 'export const f = (k: string) => isForbiddenSwatchKey(k);'],
+  ["components/layout/probe-s7-non-ppm-alias.ts", 'const ceil = Math.ceil; export const f = (x: number, y: number) => ceil(x * y);'],
 ];
 
 for (const [relPath, code] of mustPass) {

@@ -63,4 +63,42 @@ describe("frame-tree", () => {
     expect(cloned).not.toBe(frozen);
     expect(cloned[0]).not.toBe(frozen[0]);
   });
+
+  it("walks and maps publix table frames (children.type === 'table' -> rows -> cells -> frames)", () => {
+    const tableFrame = {
+      id: "tf-table",
+      children: {
+        type: "table",
+        children: [
+          {
+            children: [
+              {
+                children: [{ id: "cell-frame-1" }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const seen: string[] = [];
+    walkFrameTree([tableFrame], (n) => {
+      seen.push((n as { id: string }).id);
+    }, { order: "pre", includeTableCells: true });
+    expect(seen).toEqual(["tf-table", "cell-frame-1"]);
+
+    const postSeen: string[] = [];
+    walkFrameTree([tableFrame], (n) => {
+      postSeen.push((n as { id: string }).id);
+    }, { order: "post", includeTableCells: true });
+    expect(postSeen).toEqual(["cell-frame-1", "tf-table"]);
+
+    const mapped = mapFrameTreeShallow(
+      [tableFrame],
+      (n) => ((n as { id: string }).id === "cell-frame-1" ? { ...n, id: "cell-frame-updated" } : n),
+      { includeTableCells: true },
+    );
+    expect(mapped).not.toBe([tableFrame]);
+    const updatedCellFrame = (mapped[0] as typeof tableFrame).children.children[0]!.children[0]!.children[0]!;
+    expect(updatedCellFrame.id).toBe("cell-frame-updated");
+  });
 });

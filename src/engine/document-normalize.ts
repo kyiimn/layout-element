@@ -332,9 +332,10 @@ const normalizeMasterFrameTree = (
       }
     }
 
-    if (Array.isArray(frame.children)) {
-      const nextNested = normalizeMasterFrameTree(frame.children, seenPrimary, visited, depth + 1);
-      if (nextNested !== frame.children) {
+    const nestedRaw = safeReadProp(frame, "children");
+    if (Array.isArray(nestedRaw)) {
+      const nextNested = normalizeMasterFrameTree(nestedRaw, seenPrimary, visited, depth + 1);
+      if (nextNested !== nestedRaw) {
         ensureCloned().children = nextNested;
       }
     }
@@ -1114,15 +1115,16 @@ const cleanFrameColorDefaults = (
     }
     return out;
   };
-  if (frame.lineStyle && typeof frame.lineStyle === "object") {
-    const ls = frame.lineStyle as unknown as Record<string, unknown>;
+  const frameLineStyle = safeReadProp(frame, "lineStyle");
+  if (frameLineStyle && typeof frameLineStyle === "object") {
+    const ls = frameLineStyle as Record<string, unknown>;
     const nextLs = cleanTintAndOverprintFields(ls, ["strokeTint"], ["strokeOverprint"]);
     if (nextLs !== ls) {
       if (Object.keys(nextLs).length === 0) delete ensureWritable().lineStyle;
       else ensureWritable().lineStyle = nextLs;
     }
   }
-  const children = frame.children;
+  const children = safeReadProp(frame, "children") as FrameData["children"];
   if (children) {
     if (Array.isArray(children)) {
       const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(

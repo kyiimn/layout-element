@@ -1,6 +1,6 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
-import { queryAllAcrossLightAndShadow, resolveHostFontLoaderInstance } from "@/utils/host-context";
+import { findHostDocument, queryAllAcrossLightAndShadow, resolveHostFontLoaderInstance } from "@/utils/host-context";
 import {
   buildFootnoteGlyphAreas,
   type FootnoteBandRoute,
@@ -756,7 +756,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
     const glyphAreas = buildFootnoteGlyphAreas(model);
     const fnStyles = model.resolveFootnoteEffectiveStyles();
-    const docEl = this.closest?.("x-layout-document") as
+    const docEl = findHostDocument(this) as
       | { colorRegistry?: unknown; resources?: { colorRegistry?: unknown } }
       | null
       | undefined;

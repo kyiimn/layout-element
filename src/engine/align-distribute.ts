@@ -16,6 +16,7 @@ import {
   translationTransform,
 } from "./affine-transform";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
+import { mapFrameTreeShallow } from "./frame-tree";
 import type { AbsRect } from "./types";
 import {
   buildRowTable,
@@ -1032,18 +1033,18 @@ export type BuildDistributeParams = {
 /**
  * 페이지 배열을 변경 가능한 사본으로 복제한다 (프레임 트리 포함).
  */
-const cloneFrameTree = (node: unknown): unknown => {
-  if (!isFrameData(node)) return node;
-  if (Array.isArray(node.children)) {
-    return { ...node, children: node.children.map(cloneFrameTree) };
-  }
-  return { ...node };
-};
-
 const clonePagesShallow = (pages: readonly PageData[]): PageData[] =>
   pages.map(page => ({
     ...page,
-    ...(Array.isArray(page.children) ? { children: page.children.map(cloneFrameTree) as PageData['children'] } : {}),
+    ...(Array.isArray(page.children)
+      ? {
+          children: mapFrameTreeShallow(
+            page.children as object[],
+            (node) => (isFrameData(node) ? { ...node } : node),
+            { includeTableCells: false },
+          ) as PageData['children'],
+        }
+      : {}),
   }));
 
 /**

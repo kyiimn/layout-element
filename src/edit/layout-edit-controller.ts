@@ -4178,7 +4178,7 @@ export class LayoutEditController {
   private _resolveDocHost(
     frame: LayoutFrameElement,
   ): (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] }) | null {
-    return frame.closest('x-layout-document') as
+    return findHostDocument(frame) as
       | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
       | null;
   }

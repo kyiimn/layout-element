@@ -738,6 +738,7 @@ export class LayoutFrameElement extends HTMLElement {
       opacity: this._opacity,
       channelOpacity: this._backgroundOpacity,
       overprint: this._backgroundOverprint,
+      geometryVisible: this._shape !== 'ellipse' && this._shape !== 'line' && isPositiveFiniteNumber(this.absWidth) && isPositiveFiniteNumber(this.absHeight),
       forceTransparent: this._shape === 'ellipse' || this._shape === 'line',
     });
     this._syncHostOverprintAttribute();

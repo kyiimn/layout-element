@@ -15,6 +15,7 @@ import { genUUID } from "@/utils/gen-uuid";
 import { normalizeParagraphBlocks } from "./style-resolver";
 import { collectEffectiveMasterFramesForSlot, resolvePageSlotPosMap } from "./master-resolver";
 import { forEachInlineBlockSegment } from "./document-walker";
+import { mapFrameTreeShallow } from "./frame-tree";
 
 /**
  * 두 데이터 병합 레코드의 얕은 동등 판정 (변경감지 전용).
@@ -250,74 +251,24 @@ const resolveFrameTreeContent = (
   return frame;
 };
 
-const stripLockupIdsFromFrame = (frame: FrameData): FrameData => {
-  const { lockupId: _lockupId, ...rest } = frame;
-  const children = rest.children;
-  if (children === undefined) return rest;
+const stripLockupIdsFromFrame = (frame: FrameData): FrameData =>
+  mapFrameTreeShallow([frame], (node) => {
+    const { lockupId: _lockupId, ...rest } = node;
+    return rest;
+  })[0]!;
 
-  if (Array.isArray(children)) {
-    return {
-      ...rest,
-      children: children.map(stripLockupIdsFromFrame),
-    };
-  }
-
-  if (children.type === 'table' && children.children !== undefined) {
-    return {
-      ...rest,
-      children: {
-        ...children,
-        children: children.children.map((row) => ({
-          ...row,
-          children: row.children.map((cell) => ({
-            ...cell,
-            children: cell.children.map(stripLockupIdsFromFrame),
-          })),
-        })),
-      },
-    };
-  }
-
-  return rest;
-};
-
-const stripMasterMarkers = (frame: FrameData): FrameData => {
-  const {
-    masterLayer: _masterLayer,
-    masterOriginId: _masterOriginId,
-    _masterProjected: _projected,
-    allowMasterOverride: _allowMasterOverride,
-    primaryFlow: _primaryFlow,
-    ...rest
-  } = frame;
-  const children = rest.children;
-  if (children === undefined) return rest;
-
-  if (Array.isArray(children)) {
-    return {
-      ...rest,
-      children: children.map(stripMasterMarkers),
-    };
-  }
-
-  if (children.type === 'table' && children.children !== undefined) {
-    return {
-      ...rest,
-      children: {
-        ...children,
-        children: children.children.map((row) => ({
-          ...row,
-          children: row.children.map((cell) => ({
-            ...cell,
-            children: cell.children.map(stripMasterMarkers),
-          })),
-        })),
-      },
-    };
-  }
-
-  return rest;
-};
+const stripMasterMarkers = (frame: FrameData): FrameData =>
+  mapFrameTreeShallow([frame], (node) => {
+    const {
+      masterLayer: _masterLayer,
+      masterOriginId: _masterOriginId,
+      _masterProjected: _projected,
+      allowMasterOverride: _allowMasterOverride,
+      primaryFlow: _primaryFlow,
+      ...rest
+    } = node;
+    return rest;
+  })[0]!;
 
 const stripPageMergeMeta = (
   sourcePage: PageData,

@@ -1,6 +1,7 @@
 import { genUUID } from "@/utils/gen-uuid";
 import { pickPositiveBleed } from "./bleed";
 import { safeDeleteOwnProp, safeStructuredClone } from "./spot-color/safe-record";
+import { mapFrameTreeShallow as mapSharedFrameTreeShallow } from "./frame-tree";
 import { safeDeepClonePlainValue } from "./spot-color";
 import type {
   DocumentData,
@@ -739,21 +740,25 @@ export const applyMasterToPages = (
   };
 };
 
-const stripLockupIdDeep = (frame: FrameData): FrameData => {
-  const { lockupId: _lid, ...rest } = frame;
-  if (Array.isArray(rest.children)) {
-    return { ...rest, children: rest.children.map(stripLockupIdDeep) };
-  }
-  return rest;
-};
+const stripLockupIdDeep = (frame: FrameData): FrameData =>
+  mapSharedFrameTreeShallow(
+    [frame],
+    (node) => {
+      const { lockupId: _lid, ...rest } = node;
+      return rest;
+    },
+    { includeTableCells: false },
+  )[0]!;
 
-const stripMasterAssociationDeep = (frame: FrameData): FrameData => {
-  const { masterOriginId: _moi, primaryFlow: _pf, ...rest } = frame;
-  if (Array.isArray(rest.children)) {
-    return { ...rest, children: rest.children.map(stripMasterAssociationDeep) };
-  }
-  return rest;
-};
+const stripMasterAssociationDeep = (frame: FrameData): FrameData =>
+  mapSharedFrameTreeShallow(
+    [frame],
+    (node) => {
+      const { masterOriginId: _moi, primaryFlow: _pf, ...rest } = node;
+      return rest;
+    },
+    { includeTableCells: false },
+  )[0]!;
 
 const cloneOverrideFrameTree = (
   origin: FrameData,

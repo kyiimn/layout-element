@@ -36,6 +36,10 @@ import {
   SYSTEM_SWATCH_PAPER,
   SYSTEM_SWATCH_REGISTRATION,
 } from "@/types";
+import {
+  indexInkManagerOverridesByPlate,
+  sanitizeSpotInkOverride,
+} from "./spot-color/ink-manager-engine";
 import { buildSpotAlternateSpec } from "./spot-color/alternate-spec";
 import {
   mergeDeviceNColorantEntry,
@@ -1700,16 +1704,8 @@ export class ColorResolver {
       key: string;
     }>();
     if (rawInks) {
-      for (const [key, rawVal] of safeObjectEntries(rawInks)) {
-        if (!isValidInkManagerKey(key) || !isPlainObjectRecord(rawVal)) {
-          continue;
-        }
-        const plateKey = normalizeSpotPlateKey(key);
-        const prev = overrideByPlate.get(plateKey);
-        if (prev !== undefined) {
-          // NFC 우선, 동률 시 UTF-16 코드포인트 오름차순으로 결정론적 유지 (SSOT)
-          if (compareSpotPlateKeys(key, prev.key) >= 0) continue;
-        }
+      for (const [plateKey, { key, entry: rawVal }] of indexInkManagerOverridesByPlate(rawInks)) {
+        const sanitized = sanitizeSpotInkOverride(rawVal);
         const entry: {
           convertToProcess?: boolean;
           aliasTo?: string;
@@ -1717,20 +1713,15 @@ export class ColorResolver {
           inkType?: NonNullable<BaseColorSwatch["inkType"]>;
           key: string;
         } = { key };
-        if (typeof rawVal.convertToProcess === "boolean") entry.convertToProcess = rawVal.convertToProcess;
-        if (
-          typeof rawVal.aliasTo === "string" &&
-          rawVal.aliasTo.length > 0 &&
-          isValidInkAliasTargetName(rawVal.aliasTo)
-        ) {
-          entry.aliasTo = rawVal.aliasTo;
+        if (sanitized?.convertToProcess !== undefined) entry.convertToProcess = sanitized.convertToProcess;
+        if (sanitized?.aliasTo !== undefined && isValidInkAliasTargetName(sanitized.aliasTo)) {
+          entry.aliasTo = sanitized.aliasTo;
         }
-        const normalizedSolidity = normalizeOptionalSolidity(rawVal.solidity);
-        if (normalizedSolidity !== undefined) {
-          entry.solidity = normalizedSolidity;
+        if (sanitized?.solidity !== undefined) {
+          entry.solidity = sanitized.solidity;
         }
-        if (isValidInkType(rawVal.inkType)) {
-          entry.inkType = rawVal.inkType;
+        if (sanitized?.inkType !== undefined) {
+          entry.inkType = sanitized.inkType;
         }
         overrideByPlate.set(plateKey, entry);
       }

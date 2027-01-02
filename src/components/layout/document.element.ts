@@ -19,7 +19,7 @@ import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
 import type { PageMountManager } from "@/utils/page-mount-manager";
 import { measurePpm } from "@/utils/measure-ppm";
-import { getDefaultColorRegistry, getDefaultFontLoader } from "@/utils/host-context";
+import { getDefaultColorRegistry, getDefaultFontLoader, queryAllAcrossLightAndShadow } from "@/utils/host-context";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -643,18 +643,18 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._markAllPagesStructureDirty();
     this.layout();
 
-    for (const el of this.querySelectorAll('x-layout-text-frame')) {
+    for (const el of queryAllAcrossLightAndShadow(this, 'x-layout-text-frame')) {
       (el as LayoutTextFrameElement).refreshStyleResources();
     }
-    for (const el of this.querySelectorAll('x-layout-frame, x-layout-td')) {
+    for (const el of queryAllAcrossLightAndShadow(this, 'x-layout-frame, x-layout-td')) {
       (el as unknown as { layout?: () => void }).layout?.();
     }
-    for (const el of this.querySelectorAll('x-layout-table')) {
+    for (const el of queryAllAcrossLightAndShadow(this, 'x-layout-table')) {
       const tbl = el as unknown as { refreshStyleResources?: () => void; layout?: () => void };
       if (typeof tbl.refreshStyleResources === 'function') tbl.refreshStyleResources();
       else tbl.layout?.();
     }
-    for (const el of this.querySelectorAll('x-layout-image')) {
+    for (const el of queryAllAcrossLightAndShadow(this, 'x-layout-image')) {
       const img = el as unknown as { refreshStyleResources?: () => void; render?: () => Promise<void> };
       if (typeof img.refreshStyleResources === 'function') img.refreshStyleResources();
       else void img.render?.();
