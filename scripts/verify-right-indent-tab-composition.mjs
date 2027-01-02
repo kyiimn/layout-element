@@ -5,15 +5,11 @@
  * 커서가 화면 밖으로 나가지 않는지 확인.
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const BASE = 'http://localhost:5175';
-let server = null;
-async function probe(url) { try { const r = await fetch(url + '/examples/bench.html'); if (!r.ok) return false; return (await r.text()).includes('Layout Element Benchmark'); } catch { return false; } }
-if (!await probe(BASE)) {
-  server = spawn('npx', ['vite', 'dev', '--port', '5175', '--strictPort'], { cwd: process.cwd(), stdio: 'pipe', shell: true });
-  for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
-}
+const pkgRoot = getPackageRoot(import.meta.url);
+const { baseUrl: BASE, stop } = await ensureDevServer({ port: 5175, pkgRoot, reuseCandidates: ['http://localhost:5175'] });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -22,11 +18,8 @@ await page.setViewportSize({ width: 1400, height: 900 });
 await page.goto(`${BASE}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
@@ -116,6 +109,6 @@ check('D5: 커밋 후 DOM 정합 (하늘 포함)', r.after.map(s => s.t).join(''
 check('D6: 조합 중 마지막 글자 우측 고정 (우측 정렬)', Math.abs(r.duringFinal[r.duringFinal.length - 1].rightMm - r.after[r.after.length - 1].rightMm) < 1, `during=${r.duringFinal[r.duringFinal.length - 1].rightMm?.toFixed(1)} after=${r.after[r.after.length - 1].rightMm?.toFixed(1)}`);
 
 await browser.close();
-if (server) server.kill();
+await stop();
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILURES: ${failures.join(', ')}`);
-process.exit(failures.length === 0 ? 0 : 1);
+harness.exit();

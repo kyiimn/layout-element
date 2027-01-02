@@ -20,6 +20,7 @@ import {
   computePositivePxFromMm,
   isEffectiveOpacityVisible,
   isPositiveFiniteNumber,
+  safeIsArray,
 } from "./safe-record";
 import {
   isSkippableImplicitBlackPaintColorName,
@@ -335,4 +336,4 @@ export const resolveSurfacePaint = (
  */
 export const resolveHostOverprintActive = (
   channels: readonly ResolvedSurfacePaint[],
-): boolean => Array.isArray(channels) && channels.some((channel) => channel.overprintActive);
+): boolean => safeIsArray(channels) && channels.some((channel) => channel.overprintActive);

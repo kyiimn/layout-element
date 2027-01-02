@@ -4,6 +4,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
+import { queryAllAcrossLightAndShadow, queryFirstAcrossLightAndShadow } from "@/utils/host-context";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
@@ -1061,7 +1062,7 @@ export class EditManager {
   set showPlaceholderBorders(value: boolean) {
     if (this._showPlaceholderBorders === value) return;
     this._showPlaceholderBorders = value;
-    const frames = this._pageEl.querySelectorAll('x-layout-frame');
+    const frames = queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-frame');
     for (const el of frames) {
       if (value) {
         el.setAttribute('show-placeholder-borders', '');
@@ -1069,7 +1070,7 @@ export class EditManager {
         el.removeAttribute('show-placeholder-borders');
       }
     }
-    const tds = this._pageEl.querySelectorAll('x-layout-td');
+    const tds = queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-td');
     for (const el of tds) {
       (el as unknown as { layout: () => void }).layout();
     }
@@ -1244,7 +1245,7 @@ export class EditManager {
     const sourceEngine = sourceFrame.engine;
     if (!sourceEngine) return;
     const sourceAabb = sourceEngine.rotatedAabbOf();
-    for (const tf of this._pageEl.querySelectorAll('x-layout-text-frame')) {
+    for (const tf of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-text-frame')) {
       if (!(tf instanceof LayoutTextFrameElement)) continue;
       const owner = tf.parentElement;
       if (!(owner instanceof LayoutFrameElement) || owner === sourceFrame) continue;
@@ -3099,7 +3100,7 @@ export class EditManager {
       if (fromInner) return fromInner;
       if (element.id && (
         tableStories.some((s) => s.frameIds.includes(element.id))
-        || element.querySelector(':scope > x-layout-table') !== null
+        || queryFirstAcrossLightAndShadow(element, ':scope > x-layout-table') !== null
       )) {
         return element.id;
       }
@@ -3126,7 +3127,7 @@ export class EditManager {
     if (focused?.id) return focused.id;
     for (const element of this._selectedLayouts) {
       if (element.localName !== 'x-layout-frame') continue;
-      const para = (element as LayoutFrameElement).querySelector('x-layout-text-frame');
+      const para = queryFirstAcrossLightAndShadow(element as LayoutFrameElement, 'x-layout-text-frame');
       const id = para?.id;
       if (id) return id;
     }
@@ -4415,7 +4416,7 @@ export class EditManager {
     }
 
     if (target instanceof LayoutFrameElement) {
-      const textFrame = target.querySelector('x-layout-text-frame');
+      const textFrame = queryFirstAcrossLightAndShadow(target, 'x-layout-text-frame');
       if (textFrame instanceof LayoutTextFrameElement) {
         this.focusTextFrame(textFrame);
       }
@@ -5335,7 +5336,7 @@ export class EditManager {
       this._hoveredElement.removeAttribute('hovered');
       this._hoveredElement = null;
     }
-    for (const h of this._pageEl.querySelectorAll('[hovered]')) {
+    for (const h of queryAllAcrossLightAndShadow(this._pageEl, '[hovered]')) {
       h.removeAttribute('hovered');
     }
   }
@@ -5356,7 +5357,7 @@ export class EditManager {
       const td = el.closest('x-layout-td');
       if (td) tdSet.add(td);
     }
-    for (const t of this._pageEl.querySelectorAll('x-layout-table')) {
+    for (const t of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-table')) {
       const kc = (t as unknown as {
         keyboardController?: {
           selection: unknown;
@@ -8380,7 +8381,7 @@ export class EditManager {
     }
     const seen = new Set<string>();
     const ids: string[] = [];
-    for (const el of this._pageEl.querySelectorAll('x-layout-text-frame, x-layout-table')) {
+    for (const el of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-text-frame, x-layout-table')) {
       if (el instanceof LayoutTextFrameElement && el.engine !== undefined) {
         for (const area of el.engine.footnoteAreaResults) {
           for (const blk of area.blocks) {
@@ -8889,7 +8890,7 @@ export class EditManager {
     const storyResults = streamEngine?.tableStoryResults ?? [];
     if (streamEngine !== undefined && storyResults.length > 0) {
       const mountedByEngine = new Map<TableEngine, LayoutTableElement>();
-      for (const el of this._pageEl.querySelectorAll('x-layout-table')) {
+      for (const el of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-table')) {
         const te = (el as LayoutTableElement).engine;
         if (te !== undefined) mountedByEngine.set(te, el as LayoutTableElement);
       }
@@ -8928,7 +8929,7 @@ export class EditManager {
     // 직접 순회한다(기존 경로).
     const streamEntries: NoteChainFrameEntry[] = [];
     let streamChainBase = 0;
-    for (const el of this._pageEl.querySelectorAll('x-layout-table')) {
+    for (const el of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-table')) {
       const tableElement = el as LayoutTableElement;
       const tableEngine = tableElement.engine;
       if (tableEngine === undefined) continue;
@@ -8953,7 +8954,7 @@ export class EditManager {
     if (streamEntries.length > 0) return streamEntries;
     const mounted = new Map<string, { el: LayoutTextFrameElement; engine: TextFrameEngine }>();
     let anchorId: string = '';
-    for (const el of this._pageEl.querySelectorAll('x-layout-text-frame')) {
+    for (const el of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-text-frame')) {
       const frameElement = el as LayoutTextFrameElement;
       const engine = frameElement.engine;
       if (engine === undefined || engine.getFootnotePrefix(footnoteId) === undefined) continue;
@@ -9042,7 +9043,7 @@ export class EditManager {
       if (owns && entry.frameElement === null) {
         this._materializeTextFrame(entry.frameId);
         if (entry.channel === 'stream') {
-          for (const tbl of this._pageEl.querySelectorAll('x-layout-table')) {
+          for (const tbl of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-table')) {
             if ((tbl as LayoutTableElement).engine === entry.tableEngine) return true;
           }
           return false;
@@ -10394,7 +10395,7 @@ export class EditManager {
   private _pagesShareRow(targets: readonly LayoutFrameElement[]): boolean {
     const host = this._resolveLockupCommitHost();
     if (!host) return false;
-    const pageEls = Array.from(host.querySelectorAll('x-layout-page'));
+    const pageEls = queryAllAcrossLightAndShadow(host, 'x-layout-page');
     if (pageEls.length <= 1) return true;
     const doc = this._readFullDocument(host);
     if (!doc) return false;
@@ -11562,7 +11563,7 @@ export class EditManager {
     const isImageMode = this._imageEditMode;
 
     let clearedCellSelection = false;
-    for (const t of (this._pageEl as HTMLElement).querySelectorAll('x-layout-table')) {
+    for (const t of queryAllAcrossLightAndShadow(this._pageEl as HTMLElement, 'x-layout-table')) {
       const kc = (t as unknown as { keyboardController?: { selection: TableCellSelection | null } }).keyboardController;
       if (kc?.selection) {
         kc.selection = null;

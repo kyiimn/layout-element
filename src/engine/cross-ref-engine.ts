@@ -22,7 +22,7 @@ import {
   type TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
-import { resolveBookNumbering } from "./book-numbering";
+import { iterExistingBookDocuments, resolveBookDocumentEntries } from "./book-numbering";
 import { FrameEngine } from "./frame-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import {
@@ -1066,15 +1066,9 @@ const buildBookCrossRefEntries = (
   docsById: ReadonlyMap<string, DocumentData>,
   enginesById?: ReadonlyMap<string, DocumentEngine>,
 ): Map<string, BookCrossRefDocEntry> => {
-  const numbering = resolveBookNumbering(book, docsById);
+  const { entries: resolvedEntries } = resolveBookDocumentEntries(book, docsById, enginesById);
   const entries = new Map<string, BookCrossRefDocEntry>();
-  for (let i = 0; i < book.documents.length; i++) {
-    const entry = book.documents[i];
-    if (entry === undefined) continue;
-    const doc = docsById.get(entry.id);
-    const num = numbering.documents[i];
-    if (doc === undefined || num === undefined) continue;
-    const engine = enginesById?.get(entry.id);
+  for (const { index: i, entry, doc, numbering: num, engine } of resolvedEntries) {
     entries.set(entry.id, {
       documentId: entry.id,
       documentIndex: i,
@@ -1107,9 +1101,7 @@ export const refreshBookCrossReferences = (
   const changed = new Map<string, DocumentData>();
   // Numbering and page counts do not change during cross-reference text refresh; compute once (O(N)).
   const entries = buildBookCrossRefEntries(book, working, enginesById);
-  for (const entry of book.documents) {
-    const doc = working.get(entry.id);
-    if (doc === undefined) continue;
+  for (const { entry, doc } of iterExistingBookDocuments(book, working)) {
     if (!doc.crossReferences || doc.crossReferences.length === 0) continue;
     const bookContext: BookCrossRefContext = {
       sourceDocumentId: entry.id,

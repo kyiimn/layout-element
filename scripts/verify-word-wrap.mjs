@@ -35,6 +35,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -50,25 +51,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-/**
- * 검증 어설션. 통과/실패를 카운트하고 콘솔에 기록한다.
- *
- * @param {boolean} condition - 검증 조건
- * @param {string} message - 결과 메시지
- * @returns 없음
- * @throws 없음
- */
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 /**
  * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
@@ -456,5 +440,5 @@ console.log('Test 17: endOfBlock/endOfText — 블록당 정확히 1회');
   assert(lastLine?.endOfText === true, '마지막 라인 endOfText');
 }
 
-console.log(`\n=== 결과: ${passCount} 통과, ${failCount} 실패 ===`);
-if (failCount > 0) process.exit(1);
+console.log(`\n=== 결과: ${harness.passCount} 통과, ${harness.failCount} 실패 ===`);
+if (harness.failCount > 0) process.exit(1);

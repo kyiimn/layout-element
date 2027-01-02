@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf')).toString('base64');
@@ -36,12 +37,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-function check(name, cond, detail = '') {
-  if (cond) { passCount++; console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ''}`); }
-  else { failCount++; console.log(`  ✗ FAIL ${name}${detail ? ` — ${detail}` : ''}`); }
-}
+const harness = createHarness();
+const { check } = harness;
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
 /** 문서를 만들고 print에서 이미지 항목을 찾는 헬퍼. */
@@ -188,5 +185,5 @@ console.log('\nTest 4: print rect === 이미지 프레임 contentAbsRect');
     `rect=(${imgPrint.rect.x},${imgPrint.rect.y},${imgPrint.rect.width},${imgPrint.rect.height})`);
 }
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-process.exit(failCount > 0 ? 1 : 0);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+harness.exit();

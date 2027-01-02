@@ -5,6 +5,7 @@ import type { EditManager } from "./edit-manager";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
 import { normalizeWidths } from "@/engine";
 import { computeLogicalColumns, findPhysicalCell, insertionIndexForLogicalColumn, planColumnDelete, type LogicalCellPosition } from "./table-structure-plan";
+import { getTableSelectionCoords } from "@/utils/table-selection";
 
 export class TableStructureEditor {
   private _tableEl: LayoutTableElement;
@@ -20,7 +21,7 @@ export class TableStructureEditor {
     if (!selection || selection.mode === 'single') return;
     const grid = this._tableEl.gridResolution;
     if (!grid) return;
-    const coords = this._getSelectionCoords(selection);
+    const coords = getTableSelectionCoords(selection);
     if (coords.length < 2) return;
 
     const minRow = Math.min(...coords.map(c => c.row));
@@ -646,20 +647,6 @@ export class TableStructureEditor {
 
   private _getPhysicalCell(coord: CellCoord, rows: TableRowData[]): LogicalCellPosition | null {
     return findPhysicalCell(rows, coord);
-  }
-
-  private _getSelectionCoords(selection: TableCellSelection): CellCoord[] {
-    const minRow = Math.min(selection.anchor.row, selection.focus.row);
-    const maxRow = Math.max(selection.anchor.row, selection.focus.row);
-    const minCol = Math.min(selection.anchor.col, selection.focus.col);
-    const maxCol = Math.max(selection.anchor.col, selection.focus.col);
-    const coords: CellCoord[] = [];
-    for (let r = minRow; r <= maxRow; r++) {
-      for (let c = minCol; c <= maxCol; c++) {
-        coords.push({ row: r, col: c });
-      }
-    }
-    return coords;
   }
 
   private _createEmptyCell(): TableCellData {

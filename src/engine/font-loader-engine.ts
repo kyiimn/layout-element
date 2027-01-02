@@ -76,6 +76,7 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
   private _parsedFonts: Map<string, ParsedFont> = new Map();
   private _fonts: Font[] = [];
   private _ready: boolean = false;
+  private _revision: number = 0;
 
   /**
    * 정적 팩토리 메서드.
@@ -92,6 +93,11 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
     return this._ready;
   }
 
+  /** 폰트 목록/파싱 결과가 변경될 때마다 단조 증가하는 리비전 */
+  get revision(): number {
+    return this._revision;
+  }
+
   /**
    * 폰트 배열로 초기화한다.
    * `base64Data`가 있는 폰트만 파싱한다.
@@ -103,6 +109,7 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
   async init(fonts: Font[]): Promise<void> {
     this._fonts = fonts;
     this._parsedFonts.clear();
+    this._revision++;
 
     const opentype = await getOpenType();
 
@@ -124,6 +131,7 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
     }
 
     this._ready = true;
+    this._revision++;
   }
 
   /**

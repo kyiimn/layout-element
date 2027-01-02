@@ -18,16 +18,12 @@
  *    (별도 정렬 재계산 코드가 DOM/print 어느 쪽에도 없는지)
  */
 import { readFileSync } from 'node:fs';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
 
-const BASE = 'http://localhost:5175';
-let server = null;
-async function probe(url) { try { const r = await fetch(url + '/examples/bench.html'); if (!r.ok) return false; return (await r.text()).includes('Layout Element Benchmark'); } catch { return false; } }
-if (!await probe(BASE)) {
-  server = spawn('npx', ['vite', 'dev', '--port', '5175', '--strictPort'], { cwd: process.cwd(), stdio: 'pipe', shell: true });
-  for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
-}
+const pkgRoot = getPackageRoot(import.meta.url);
+const { baseUrl: BASE, stop } = await ensureDevServer({ port: 5175, pkgRoot, reuseCandidates: ['http://localhost:5175'] });
 
 // ── 정적 검증: 엔진 외부(DOM/print)에 정렬 재계산 로직이 없는지 ──
 const columnSrc = readFileSync('src/components/layout/column.element.ts', 'utf-8');
@@ -75,11 +71,8 @@ await page.setViewportSize({ width: 1400, height: 900 });
 await page.goto(`${BASE}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
@@ -182,7 +175,7 @@ check('S2: printPostData에 탭 문자 미포함', r.printTabCount === 0, `tabCo
 console.log(`print local samples: ${r.printVsEngine.filter(x => x.char !== ' ').slice(0, 3).map(x => `${x.char}@${x.local?.toFixed(3)}`).join(', ')}`);
 
 await browser.close();
-if (server) server.kill();
+await stop();
 
 // ── Node 정밀 비교: print 좌표 === 엔진 charOffsets (같은 텍스트 재구성) ──
 // 브라우저 시나리오를 Node에서 동일하게 재구성해 수치 비교

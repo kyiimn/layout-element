@@ -23,38 +23,15 @@
  * @file scripts/verify-cross-page-straddle-converge-width.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5233;
 const VERIFY_PAGE = '/examples/bench.html';
 
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}${VERIFY_PAGE}`);
-    if (!res.ok) return false;
-    return (await res.text()).includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of ['http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], { cwd: pkgRoot, stdio: 'ignore' });
-  baseUrl = `http://localhost:${BASE_PORT}`;
-  for (let i = 0; i < 60; i++) {
-    if (await probe(baseUrl)) break;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  if (!(await probe(baseUrl))) { server.kill(); throw new Error('vite not ready'); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Layout Element Benchmark</title>' } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1800, height: 1500 } });
@@ -63,14 +40,8 @@ page.on('pageerror', (e) => pageErrors.push(e.message));
 await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.querySelector('x-layout-document') != null, { timeout: 30000 });
 
-let passCount = 0;
-let failCount = 0;
-const failures = [];
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else { failCount++; failures.push(name); }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 const TEXT = '드래그프레임내부콘텐츠입니다'.repeat(4);
 const TARGET = '타겟페이지텍스트회피검증입니다'.repeat(12);
@@ -172,10 +143,10 @@ check('커밋: 비걸침 + 콘텐츠·폭 보존 (83.5mm)', after.dragSpan === f
 check('런타임 에러 없음', pageErrors.length === 0, pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
 
 await browser.close();
-if (server) server.kill();
+await stop();
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-if (failCount > 0) {
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+if (harness.failCount > 0) {
   console.log('Failures:');
   for (const f of failures) console.log(`  - ${f}`);
   process.exit(1);

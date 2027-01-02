@@ -726,7 +726,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
     const components = safeReadProp(rawRecord, "components");
     const groupId = safeReadProp(rawRecord, "groupId");
     const description = safeReadProp(rawRecord, "description");
-    if (!Array.isArray(components)) {
+    if (!safeIsArray(components)) {
       throw new RangeError("Mixed-ink swatch components must be an array");
     }
     const componentCount = components.length;
@@ -813,7 +813,7 @@ export const sanitizeSwatchForSerialization = (entry: ColorSwatchEntry): ColorSw
 
   // Single-pass snapshot of allowed base-swatch fields to prevent getter TOCTOU.
   const snapshot: Record<string, unknown> = { kind: rawKind };
-  for (const key of Object.keys(rawRecord)) {
+  for (const key of safeObjectKeys(rawRecord)) {
     if (key === "kind" || !ALLOWED_BASE_SWATCH_KEYS.has(key)) continue;
     const value = safeReadProp(rawRecord, key);
     if (value !== undefined) {
@@ -1601,13 +1601,13 @@ export class ColorResolver {
       }
       case "mixed-ink": {
         const comps = (walked.entry as { components?: unknown }).components;
-        if (!Array.isArray(comps) || comps.length === 0) {
+        if (!safeIsArray(comps) || comps.length === 0) {
           return undefined;
         }
         const chainTint = walked.effectiveTint;
         const spec = this.getPrintColorSpec(walked.key, { tint: chainTint });
         if (spec === undefined || spec.kind === "none" || spec.kind === "paper") return undefined;
-        if (spec.kind === "devicen" && (!Array.isArray(spec.colorants) || spec.colorants.length === 0)) {
+        if (spec.kind === "devicen" && (!safeIsArray(spec.colorants) || spec.colorants.length === 0)) {
           return undefined;
         }
         const rgb = this._resolveRgb(walked.key, chainTint);
@@ -2638,7 +2638,7 @@ export class ColorResolver {
     components: unknown,
     mode: "strict" | "permissive-structure",
   ): boolean {
-    if (!Array.isArray(components)) return false;
+    if (!safeIsArray(components)) return false;
     const componentCount = components.length;
     if (componentCount < 1 || componentCount > MAX_DEVICEN_CHANNELS) return false;
     const seenNames = new Set<string>();

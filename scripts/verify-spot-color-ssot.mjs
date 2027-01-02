@@ -95,6 +95,8 @@ const S6_ALLOWLIST = new Set([
 const S7_ALLOWLIST = new Set(['engine/spot-color/safe-record.ts']);
 // S-8: inlineStyleEqual 선언은 paragraph-text-utils.ts 정본에만 허용
 const S8_ALLOWLIST = new Set(['engine/paragraph-text-utils.ts']);
+// S-10: src/engine/spot-color/ 내 원시 Array.isArray는 safe-record.ts에만 허용
+const S10_ALLOWLIST = new Set(['engine/spot-color/safe-record.ts']);
 
 const isPpmExpression = (expr) => {
   const u = unwrapExpression(expr);
@@ -524,6 +526,8 @@ function scanFile(file, rel) {
           topScope.localAliases.set(name, 'ColorRegistry.getInstance');
         } else if (initRecvName === 'Math' && isUnshadowedGlobal('Math') && memberName === 'ceil') {
           topScope.localAliases.set(name, 'Math.ceil');
+        } else if (initRecvName === 'Array' && isUnshadowedGlobal('Array') && memberName === 'isArray') {
+          topScope.localAliases.set(name, 'Array.isArray');
         } else if (
           memberName &&
           (S2_SINGLE_ATTR_METHODS.has(memberName) ||
@@ -547,6 +551,7 @@ function scanFile(file, rel) {
         const initIsForbiddenKeys =
           typeof initIdentName === 'string' && /^FORBIDDEN_.*_KEYS$/.test(initIdentName);
         const initIsMath = initIdentName === 'Math' && isUnshadowedGlobal('Math');
+        const initIsArray = initIdentName === 'Array' && isUnshadowedGlobal('Array');
         const initIsColorRegistry =
           initIdentName !== undefined &&
           (resolveAlias(initIdentName) ?? initIdentName) === 'ColorRegistry';
@@ -563,6 +568,8 @@ function scanFile(file, rel) {
             topScope.localAliases.set(el.name.text, 'FORBIDDEN_KEYS.has');
           } else if (propName === 'ceil' && initIsMath) {
             topScope.localAliases.set(el.name.text, 'Math.ceil');
+          } else if (propName === 'isArray' && initIsArray) {
+            topScope.localAliases.set(el.name.text, 'Array.isArray');
           } else if (propName === 'getInstance' && initIsColorRegistry) {
             topScope.localAliases.set(el.name.text, 'ColorRegistry.getInstance');
           } else if (
@@ -935,6 +942,23 @@ function scanFile(file, rel) {
       }
     }
 
+    // S-10: src/engine/spot-color/ 내 원시 Array.isArray 호출 금지 (safe-record.ts 제외)
+    if (rel.startsWith('engine/spot-color/') && !S10_ALLOWLIST.has(rel) && ts.isCallExpression(node)) {
+      const callee = unwrapExpression(node.expression);
+      const isDirectS10 =
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+        extractMemberName(callee) === 'isArray' &&
+        ts.isIdentifier(unwrapExpression(callee.expression)) &&
+        unwrapExpression(callee.expression).text === 'Array' &&
+        isUnshadowedGlobal('Array');
+      const isAliasedS10 =
+        ts.isIdentifier(callee) && resolveAlias(callee.text) === 'Array.isArray';
+      if (isDirectS10 || isAliasedS10) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        violations.push(`S-10 ${rel}:${line} — src/engine/spot-color/ 내 원시 Array.isArray 사용 금지 (safeIsArray 사용 필수)`);
+      }
+    }
+
     ts.forEachChild(node, visit);
     if (isSpotScopeNode(node)) scopeStack.pop();
   };
@@ -955,4 +979,4 @@ if (violations.length > 0) {
   }
   process.exit(1);
 }
-console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (0 violations, S-1..S-8)');
+console.log('✓ 공통 별색 엔진 SSOT 우회 없음 (0 violations, S-1..S-8, S-10)');

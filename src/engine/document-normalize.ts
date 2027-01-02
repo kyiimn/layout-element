@@ -101,7 +101,7 @@ const MAX_AREA_PERCENT_UNLIMITED = 100;
  * @throws 없음 — 잘못된 엔트리는 폐기로 치유한다
  */
 const normalizeNamedStyles = (raw: unknown): NamedStyles | undefined => {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!safeIsArray(raw) || raw.length === 0) return undefined;
 
   const seen = new Set<string>();
   const result: NamedStyles = [];
@@ -152,7 +152,7 @@ const normalizeNamedStyles = (raw: unknown): NamedStyles | undefined => {
  * 문서 레벨 명명 목록 정의(`DocumentData.lists`)를 정규화한다 (omit-when-empty + name 중복 치유).
  */
 const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined => {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!safeIsArray(raw) || raw.length === 0) return undefined;
 
   const seen = new Set<string>();
   const result: ListDefinition[] = [];
@@ -283,7 +283,7 @@ const normalizeMasterFrameTree = (
   visited: WeakSet<object> = new WeakSet(),
   depth = 0,
 ): FrameData[] | undefined => {
-  if (!Array.isArray(children) || children.length === 0) return children;
+  if (!safeIsArray(children) || children.length === 0) return children;
   if (depth > MAX_RECURSION_DEPTH) return [];
   let changed = false;
   const result: FrameData[] = [];
@@ -333,8 +333,8 @@ const normalizeMasterFrameTree = (
     }
 
     const nestedRaw = safeReadProp(frame, "children");
-    if (Array.isArray(nestedRaw)) {
-      const nextNested = normalizeMasterFrameTree(nestedRaw, seenPrimary, visited, depth + 1);
+    if (safeIsArray(nestedRaw)) {
+      const nextNested = normalizeMasterFrameTree(nestedRaw as FrameData[], seenPrimary, visited, depth + 1);
       if (nextNested !== nestedRaw) {
         ensureCloned().children = nextNested;
       }
@@ -377,7 +377,7 @@ const normalizePageMasterFields = (
     delete next.marginOverridden;
   }
 
-  if ((hasValidMaster || dedupePrimaryFlow) && Array.isArray(next.overriddenMasterFrameIds)) {
+  if ((hasValidMaster || dedupePrimaryFlow) && safeIsArray(next.overriddenMasterFrameIds)) {
     const deduped = Array.from(
       new Set(next.overriddenMasterFrameIds.filter((id): id is string => typeof id === 'string' && id.length > 0)),
     );
@@ -390,7 +390,7 @@ const normalizePageMasterFields = (
     delete next.overriddenMasterFrameIds;
   }
 
-  if (hasValidMaster && Array.isArray(next.detachedMasterFrameIds)) {
+  if (hasValidMaster && safeIsArray(next.detachedMasterFrameIds)) {
     const deduped = Array.from(
       new Set(next.detachedMasterFrameIds.filter((id): id is string => typeof id === 'string' && id.length > 0)),
     );
@@ -417,7 +417,7 @@ const normalizePageMasterFields = (
  * 유효 엔트리가 없거나 배열이 아니면 `undefined`를 반환해 `omit-when-empty`를 보장한다.
  */
 export const normalizePageGuides = (raw: unknown): PageGuide[] | undefined => {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!safeIsArray(raw) || raw.length === 0) return undefined;
 
   const result: PageGuide[] = [];
   const seenIds = new Set<string>();
@@ -454,7 +454,7 @@ export const normalizePageGuides = (raw: unknown): PageGuide[] | undefined => {
 };
 
 const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  if (!safeIsArray(raw) || raw.length === 0) return undefined;
 
   const seenIds = new Set<string>();
   const validMasters: MasterPageData[] = [];
@@ -466,7 +466,7 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
       typeof candidate.id !== 'string' || candidate.id.length === 0 ||
       typeof candidate.prefix !== 'string' || candidate.prefix.length === 0 ||
       typeof candidate.name !== 'string' || candidate.name.length === 0 ||
-      !Array.isArray(candidate.pages) || candidate.pages.length === 0
+      !safeIsArray(candidate.pages) || candidate.pages.length === 0
     ) {
       continue;
     }
@@ -722,7 +722,7 @@ const cleanParagraphBlocksColorDefaults = (
 const cleanInlineContentColorDefaults = (
   content: string | (string | TextInlineData)[] | undefined,
 ): string | (string | TextInlineData)[] | undefined => {
-  if (!Array.isArray(content)) return content;
+  if (!safeIsArray(content)) return content;
   const { items: next, changed } = mapDenseWithChange(content, (item) => {
     if (!item || typeof item !== "object" || item.textInlineStyle === undefined) return item;
     const cleaned = cleanStyleColorDefaults(item.textInlineStyle) as TextInlineStyle | undefined;
@@ -809,7 +809,7 @@ const VALID_PLACED_SPOT_FORMATS: ReadonlySet<string> = new Set([
 export const normalizePlacedSpotInks = (
   raw: unknown,
 ): PlacedSpotInkInfo[] | undefined => {
-  if (!Array.isArray(raw)) return undefined;
+  if (!safeIsArray(raw)) return undefined;
   const out: PlacedSpotInkInfo[] = [];
   forEachExistingArrayItem(raw, (item) => {
     if (!isPlainObjectRecord(item)) return;
@@ -899,7 +899,7 @@ export const arePlacedSpotInksEqual = (
   normalized: readonly PlacedSpotInkInfo[] | undefined,
 ): boolean => {
   if (normalized === undefined) return raw === undefined;
-  if (!Array.isArray(raw) || raw.length !== normalized.length) return false;
+  if (!safeIsArray(raw) || raw.length !== normalized.length) return false;
   for (let i = 0; i < normalized.length; i += 1) {
     if (!(i in raw)) return false;
     let a: unknown;
@@ -982,7 +982,7 @@ const cleanTableCellColorDefaults = (
   );
   let changed = cleaned !== record;
   let out = cleaned;
-  if (Array.isArray(cell.children)) {
+  if (safeIsArray(cell.children)) {
     const { items: children, changed: childrenChanged } = mapDenseWithChange(
       cell.children,
       (child) => cleanFrameColorDefaults(child, visited, depth + 1),
@@ -1024,10 +1024,10 @@ const cleanTableColorDefaults = (
       return next === record ? face : (next as unknown as import("@/types").BorderFace);
     };
     let hChanged = false;
-    const h = Array.isArray(table.borders.h)
+    const h = safeIsArray(table.borders.h)
       ? (() => {
           const { items: nextH, changed: outerHChanged } = mapDenseWithChange(table.borders.h, (row) => {
-            if (!Array.isArray(row)) return row;
+            if (!safeIsArray(row)) return row;
             const { items: nextRow, changed: rowChanged } = mapDenseWithChange(row, cleanFace);
             if (rowChanged) {
               hChanged = true;
@@ -1040,10 +1040,10 @@ const cleanTableColorDefaults = (
         })()
       : table.borders.h;
     let vChanged = false;
-    const v = Array.isArray(table.borders.v)
+    const v = safeIsArray(table.borders.v)
       ? (() => {
           const { items: nextV, changed: outerVChanged } = mapDenseWithChange(table.borders.v, (row) => {
-            if (!Array.isArray(row)) return row;
+            if (!safeIsArray(row)) return row;
             const { items: nextRow, changed: rowChanged } = mapDenseWithChange(row, cleanFace);
             if (rowChanged) {
               vChanged = true;
@@ -1061,9 +1061,9 @@ const cleanTableColorDefaults = (
     }
   }
   let children = table.children;
-  if (Array.isArray(table.children)) {
+  if (safeIsArray(table.children)) {
     const { items: nextChildren, changed: rowsChanged } = mapDenseWithChange(table.children, (row) => {
-      if (!row || !Array.isArray(row.children)) return row;
+      if (!row || !safeIsArray(row.children)) return row;
       const { items: cells, changed: cellsChanged } = mapDenseWithChange(row.children, (cell) => {
         if (!cell || typeof cell !== "object") return cell;
         return cleanTableCellColorDefaults(cell, visited, depth + 1);
@@ -1126,7 +1126,7 @@ const cleanFrameColorDefaults = (
   }
   const children = safeReadProp(frame, "children") as FrameData["children"];
   if (children) {
-    if (Array.isArray(children)) {
+    if (safeIsArray(children)) {
       const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
         children,
         (child) => cleanFrameColorDefaults(child, visited, depth + 1),
@@ -1246,7 +1246,7 @@ export const cleanMasterColorDefaults = (master: MasterPageData): MasterPageData
   const cleanedMasterParagraphStyle = cleanParagraphStyleColorDefaults(rawMasterParagraphStyle);
   let pagesChanged = false;
   let nextPages = master.pages;
-  if (Array.isArray(master.pages)) {
+  if (safeIsArray(master.pages)) {
     const { items: mappedPages, changed: mappedPagesChanged } = mapDenseWithChange(
       master.pages,
       (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p),
@@ -1280,7 +1280,7 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
   const textStyle = cleanStyleColorDefaults(page.textStyle);
   const paragraphStyle = cleanParagraphStyleColorDefaults(page.paragraphStyle);
   let children = page.children;
-  if (Array.isArray(page.children)) {
+  if (safeIsArray(page.children)) {
     const { items: nextChildren, changed: childrenChanged } = mapDenseWithChange(
       page.children,
       (c) => (c && typeof c === "object" ? cleanFrameColorDefaults(c, new WeakSet(), 0) : c),
@@ -1288,7 +1288,7 @@ const cleanPageColorDefaults = (page: PageData): PageData => {
     if (childrenChanged) children = nextChildren;
   }
   let stories = page.stories;
-  if (Array.isArray(page.stories)) {
+  if (safeIsArray(page.stories)) {
     const { items: nextStories, changed: storiesChanged } = mapDenseWithChange(
       page.stories,
       (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st),
@@ -1349,42 +1349,42 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
     base.paragraphStyle = cleanedDocParagraphStyle;
   }
 
-  if (Array.isArray(base.styles)) {
+  if (safeIsArray(base.styles)) {
     const { items: nextStyles, changed } = mapDenseWithChange(
       base.styles,
       (st) => (st && typeof st === "object" ? cleanNamedStyleColorDefaults(st) : st),
     );
     if (changed) base.styles = nextStyles;
   }
-  if (Array.isArray(base.pages)) {
+  if (safeIsArray(base.pages)) {
     const { items: nextPages, changed } = mapDenseWithChange(
       base.pages,
       (p) => (p && typeof p === "object" ? cleanPageColorDefaults(p) : p),
     );
     if (changed) base.pages = nextPages;
   }
-  if (Array.isArray(base.masters)) {
+  if (safeIsArray(base.masters)) {
     const { items: nextMasters, changed } = mapDenseWithChange(
       base.masters,
       (master) => cleanMasterColorDefaults(master),
     );
     if (changed) base.masters = nextMasters;
   }
-  if (Array.isArray(base.stories)) {
+  if (safeIsArray(base.stories)) {
     const { items: nextStories, changed } = mapDenseWithChange(
       base.stories,
       (st) => (st && typeof st === "object" ? cleanStoryColorDefaults(st) : st),
     );
     if (changed) base.stories = nextStories;
   }
-  if (Array.isArray(base.footnotes)) {
+  if (safeIsArray(base.footnotes)) {
     const { items: nextNotes, changed } = mapDenseWithChange(
       base.footnotes,
       (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n),
     );
     if (changed) base.footnotes = nextNotes;
   }
-  if (Array.isArray(base.endnotes)) {
+  if (safeIsArray(base.endnotes)) {
     const { items: nextNotes, changed } = mapDenseWithChange(
       base.endnotes,
       (n) => (n && typeof n === "object" ? cleanNoteItemColorDefaults(n) : n),
@@ -1403,7 +1403,7 @@ const cleanDocumentColorDefaults = (base: DocumentData): void => {
       base.endnoteOptions = cleanedEndnoteOptions;
     }
   }
-  if (Array.isArray(base.tableStories)) {
+  if (safeIsArray(base.tableStories)) {
     const { items: nextTableStories, changed } = mapDenseWithChange(base.tableStories, (story) => {
       if (!story || typeof story !== "object" || !story.table) return story;
       const cleaned = cleanTableColorDefaults(story.table, new WeakSet(), 0);
@@ -1609,7 +1609,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   } catch {
     const cloned = safeDeepClonePlainValue(raw, "skip");
     const safeRaw: Record<string, unknown> =
-      cloned !== null && typeof cloned === "object" && !Array.isArray(cloned)
+      cloned !== null && typeof cloned === "object" && !safeIsArray(cloned)
         ? (cloned as Record<string, unknown>)
         : {};
     rawSlotMode = safeRaw.slotMode as DocumentData["slotMode"];
@@ -1666,9 +1666,9 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   let mixedInkGroupsInput: unknown = rawWithoutSlotMode.mixedInkGroups;
   let inkManagerInput: unknown = rawWithoutSlotMode.inkManager;
   if (dedupedSpotRemap.size > 0) {
-    if (Array.isArray(rawWithoutSlotMode.mixedInkGroups)) {
+    if (safeIsArray(rawWithoutSlotMode.mixedInkGroups)) {
       mixedInkGroupsInput = mapDense(rawWithoutSlotMode.mixedInkGroups, (group) => {
-        if (!isPlainObjectRecord(group) || !Array.isArray(group.inks)) return group;
+        if (!isPlainObjectRecord(group) || !safeIsArray(group.inks)) return group;
         return {
           ...group,
           inks: mapDense(group.inks, (ink) =>
@@ -1735,13 +1735,13 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   for (const listKey of ["textAnchors", "crossReferenceFormats", "crossReferences", "tocStyles", "tocInstances", "indexTopics", "indexMarkers", "footnotes", "endnotes"] as const) {
     const list = base[listKey];
-    if (Array.isArray(list) && list.length > 0) {
+    if (safeIsArray(list) && list.length > 0) {
       if (listKey === "indexTopics") {
         (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>)
           .filter((topic) => topic !== null && typeof topic === "object")
           .map((topic) => {
             const topicLevels = safeReadProp(topic, "levels");
-            const rawLevels = Array.isArray(topicLevels) ? topicLevels : [];
+            const rawLevels = safeIsArray(topicLevels) ? topicLevels : [];
             const cleanLevels = rawLevels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
             const firstFallback = typeof rawLevels[0] === "string" ? rawLevels[0] : "";
             const levels = (cleanLevels.length > 0 ? cleanLevels : [firstFallback]) as [string, string?, string?, string?];
@@ -1753,7 +1753,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
             }
             next.levels = levels;
             const topicSortBy = safeReadProp(topic, "sortBy");
-            if (Array.isArray(topicSortBy)) {
+            if (safeIsArray(topicSortBy)) {
               const cleanSort = mapDense(topicSortBy, (s) => (typeof s === "string" && s.length > 0 ? s : undefined));
               while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
                 cleanSort.pop();
@@ -1784,7 +1784,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       const cleaned = { ...opt } as Record<string, unknown>;
       if (cleaned.replaceExisting === true) delete cleaned.replaceExisting;
       if (cleaned.includeHiddenEntries === false) delete cleaned.includeHiddenEntries;
-      if (Array.isArray(cleaned.levelStyleNames)) {
+      if (safeIsArray(cleaned.levelStyleNames)) {
         const cleanLevelStyles = mapDense(cleaned.levelStyleNames, (v) =>
           typeof v === "string" && v.length > 0 ? v : undefined,
         );
@@ -1853,7 +1853,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   // 페이지 단위 bleed 및 마스터 필드 정규화 (§3.1·§3.2) — 문서 최상위 bleed와 동일한
   // omit-when-zero·음수/비숫자 소거를 각 면에 적용한다. bleed/마스터 없는 페이지는
   // 키를 추가하지 않아 byte-identity를 유지한다.
-  base.pages = (Array.isArray(base.pages) ? base.pages : [])
+  base.pages = (safeIsArray(base.pages) ? base.pages : [])
     .filter((page): page is PageData => page !== null && typeof page === 'object')
     .map((page) => {
     // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
@@ -1874,14 +1874,14 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
   });
 
   if ('tableStories' in base) {
-    if (!Array.isArray(base.tableStories)) {
+    if (!safeIsArray(base.tableStories)) {
       delete base.tableStories;
     } else {
       const validStories = base.tableStories
         .map((s): NonNullable<DocumentData["tableStories"]>[number] | undefined => {
-          if (s === null || typeof s !== "object" || Array.isArray(s)) return undefined;
+          if (s === null || typeof s !== "object" || safeIsArray(s)) return undefined;
           const rawFrameIds = safeReadProp(s, "frameIds");
-          if (!Array.isArray(rawFrameIds)) return undefined;
+          if (!safeIsArray(rawFrameIds)) return undefined;
           const out: Record<string, unknown> = {};
           for (const k of safeObjectKeys(s)) {
             if (k === "frameIds" || isPrototypePollutionKey(k)) continue;

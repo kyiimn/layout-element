@@ -58,6 +58,7 @@ import {
   isValidMixedInkSpotComponent,
   normalizeSpotPlateKey,
   resolveCustomSpotEntry,
+  safeIsArray,
   safeObjectEntries,
   safeObjectKeys,
   safeReadProp,
@@ -255,11 +256,11 @@ const isCharacterStyle = (style: NamedStyleDefinition): boolean => style.type ==
  * ```
  */
 export const resolveBookStyleSourceId = (book: BookData): string | null => {
-  if (book === null || book === undefined || typeof book !== "object" || Array.isArray(book)) {
+  if (book === null || book === undefined || typeof book !== "object" || safeIsArray(book)) {
     return null;
   }
   try {
-    const docs = Array.isArray(book.documents) ? book.documents : [];
+    const docs = safeIsArray(book.documents) ? book.documents : [];
     const validDocs = docs.filter(
       (d) => d !== null && typeof d === "object" && typeof d.id === "string",
     );
@@ -365,7 +366,7 @@ const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
     if (normalized.kind === "tint") {
       return typeof normalized.parentName === "string" ? [normalized.parentName] : [];
     }
-    if (normalized.kind === "mixed-ink" && Array.isArray(normalized.components)) {
+    if (normalized.kind === "mixed-ink" && safeIsArray(normalized.components)) {
       const out: string[] = [];
       for (let i = 0; i < normalized.components.length; i += 1) {
         if (!(i in normalized.components)) continue;
@@ -465,12 +466,15 @@ const planColors = (
       }
       return entry;
     }
-    if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
+    if (rec.kind === "mixed-ink" && safeIsArray(rec.components)) {
       const { items: nextComponents, changed: compChanged } = mapDenseWithChange(rec.components, (comp) => {
-        if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
-          const mapped = nfcMap.get(comp.name);
-          if (mapped !== undefined && mapped !== comp.name) {
-            return { ...comp, name: mapped };
+        if (comp && typeof comp === "object") {
+          const c = comp as Record<string, unknown>;
+          if (c.type === "spot" && typeof c.name === "string") {
+            const mapped = nfcMap.get(c.name);
+            if (mapped !== undefined && mapped !== c.name) {
+              return { ...c, name: mapped };
+            }
           }
         }
         return comp;
@@ -621,11 +625,14 @@ const planColors = (
       if (rec.kind === "tint" && typeof rec.parentName === "string") {
         const mapped = nfcRemapMap.get(rec.parentName);
         if (mapped !== undefined) rec.parentName = mapped;
-      } else if (rec.kind === "mixed-ink" && Array.isArray(rec.components)) {
+      } else if (rec.kind === "mixed-ink" && safeIsArray(rec.components)) {
         for (const comp of rec.components) {
-          if (comp && typeof comp === "object" && comp.type === "spot" && typeof comp.name === "string") {
-            const mapped = nfcRemapMap.get(comp.name);
-            if (mapped !== undefined) comp.name = mapped;
+          if (comp && typeof comp === "object") {
+            const c = comp as Record<string, unknown>;
+            if (c.type === "spot" && typeof c.name === "string") {
+              const mapped = nfcRemapMap.get(c.name);
+              if (mapped !== undefined) c.name = mapped;
+            }
           }
         }
         rec.components = mergeMixedInkComponentsByPlate(
@@ -732,8 +739,8 @@ const planMixedInkGroups = (
   if (options.colors === false) {
     return { events: [], next: target };
   }
-  const sourceGroups = Array.isArray(source) ? source : [];
-  const targetGroups = Array.isArray(target) ? target : [];
+  const sourceGroups = safeIsArray(source) ? source : [];
+  const targetGroups = safeIsArray(target) ? target : [];
   if (sourceGroups.length === 0 && targetGroups.length === 0) {
     return { events: [], next: target };
   }
@@ -1215,12 +1222,12 @@ const remapMixedInkGroupsByNfcMap = (
   groups: readonly MixedInkGroupDef[] | undefined,
   nfcMap: ReadonlyMap<string, string> | undefined,
 ): MixedInkGroupDef[] | undefined => {
-  if (!Array.isArray(groups) || !nfcMap || nfcMap.size === 0) {
+  if (!safeIsArray(groups) || !nfcMap || nfcMap.size === 0) {
     return groups as MixedInkGroupDef[] | undefined;
   }
   const cloned = clone(groups) as MixedInkGroupDef[];
   for (const group of cloned) {
-    if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+    if (!group || typeof group !== "object" || !safeIsArray(group.inks)) continue;
     for (const ink of group.inks) {
       if (ink && typeof ink === "object" && ink.type === "spot" && typeof ink.name === "string") {
         const mapped = nfcMap.get(ink.name);
@@ -1398,7 +1405,7 @@ export const synchronizeBook = (
   const safeDocs = toDenseNonNullArray<BookData["documents"][number]>(book?.documents);
   const candidateIds =
     targetDocIds !== undefined
-      ? (Array.isArray(targetDocIds) ? [...targetDocIds] : [])
+      ? (safeIsArray(targetDocIds) ? [...targetDocIds] : [])
       : safeDocs.map((d) => d.id).filter((id) => id !== sourceId);
 
   const documents = new Map<string, DocumentData>();

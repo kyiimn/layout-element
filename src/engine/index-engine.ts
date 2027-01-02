@@ -20,7 +20,7 @@ import type {
   TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
-import { resolveBookNumbering } from "./book-numbering";
+import { resolveBookDocumentEntries } from "./book-numbering";
 import {
   buildStoryByFrameId,
   collectTextFramesInReadingOrder,
@@ -480,30 +480,20 @@ export const buildBookIndexScope = (
   docsById: ReadonlyMap<string, DocumentData>,
   enginesById?: ReadonlyMap<string, DocumentEngine>,
 ): IndexSourceScope => {
-  const numbering = resolveBookNumbering(book, docsById);
-  const scope: IndexSourceDocument[] = [];
-  for (let i = 0; i < book.documents.length; i++) {
-    const entry = book.documents[i];
-    if (entry === undefined) continue;
-    const doc = docsById.get(entry.id);
-    if (doc === undefined) continue;
-    const num = numbering.documents[i];
-    const engine = enginesById?.get(entry.id);
+  const { entries } = resolveBookDocumentEntries(book, docsById, enginesById);
+  return entries.map(({ entry, doc, numbering: num, engine }) => {
     const format = entry.numbering?.pageNumberFormat ?? "decimal";
     const prefix = entry.numbering?.pageNumberPrefix ?? "";
-    scope.push({
+    return {
       doc,
       ...(engine !== undefined && { documentEngine: engine }),
       documentId: entry.id,
-      ...(num !== undefined && {
-        formattedPageNumbers: num.formattedPageNumbers,
-        effectivePageNumbers: num.effectivePageNumbers,
-        effectiveSections: num.effectiveSections,
-      }),
+      formattedPageNumbers: num.formattedPageNumbers,
+      effectivePageNumbers: num.effectivePageNumbers,
+      effectiveSections: num.effectiveSections,
       pageNumberFormatKey: `${format}|${prefix}`,
-    });
-  }
-  return scope;
+    };
+  });
 };
 
 const mergeBookTopics = (

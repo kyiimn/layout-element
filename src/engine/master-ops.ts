@@ -1,6 +1,6 @@
 import { genUUID } from "@/utils/gen-uuid";
 import { pickPositiveBleed } from "./bleed";
-import { safeDeleteOwnProp, safeStructuredClone } from "./spot-color/safe-record";
+import { safeDeleteOwnProp, safeIsArray, safeStructuredClone } from "./spot-color/safe-record";
 import { mapFrameTreeShallow as mapSharedFrameTreeShallow } from "./frame-tree";
 import { safeDeepClonePlainValue } from "./spot-color";
 import type {
@@ -95,24 +95,24 @@ const mapFrameTreeShallow = (
 ): FrameData => {
   const cloned = { ...frame } as FrameData;
   visitors.onFrame(cloned);
-  if (Array.isArray(cloned.children)) {
+  if (safeIsArray(cloned.children)) {
     cloned.children = cloned.children.map((child) => mapFrameTreeShallow(child, visitors));
     return cloned;
   }
   if (cloned.children && typeof cloned.children === "object") {
     const childObj = cloned.children as unknown as Record<string, unknown>;
     visitors.onChildObject?.(childObj);
-    if (childObj.type === "table" && Array.isArray(childObj.children)) {
+    if (childObj.type === "table" && safeIsArray(childObj.children)) {
       childObj.children = (childObj.children as unknown[]).map((row) => {
         if (!row || typeof row !== "object") return row;
         const rowRecord = row as Record<string, unknown>;
         visitors.onRow?.(rowRecord);
-        if (Array.isArray(rowRecord.children)) {
+        if (safeIsArray(rowRecord.children)) {
           rowRecord.children = (rowRecord.children as unknown[]).map((cell) => {
             if (!cell || typeof cell !== "object") return cell;
             const cellRecord = cell as Record<string, unknown>;
             visitors.onCell?.(cellRecord);
-            if (Array.isArray(cellRecord.children)) {
+            if (safeIsArray(cellRecord.children)) {
               cellRecord.children = (cellRecord.children as FrameData[]).map((child) =>
                 mapFrameTreeShallow(child, visitors),
               );
@@ -777,7 +777,7 @@ const cloneOverrideFrameTree = (
   delete cloned._masterProjected;
   delete cloned.masterLayer;
   delete cloned.allowMasterOverride;
-  if (Array.isArray(origin.children)) {
+  if (safeIsArray(origin.children)) {
     cloned.children = origin.children.map((child) =>
       cloneOverrideFrameTree(child, effectiveOriginId, originToCreatedIdMap),
     );
@@ -922,7 +922,7 @@ export const overrideAllMasterFramesOnPage = (
 
 const containsFrameIdOrOriginId = (frame: FrameData, targetIdOrOriginId: string): boolean => {
   if (frame.id === targetIdOrOriginId || frame.masterOriginId === targetIdOrOriginId) return true;
-  if (Array.isArray(frame.children)) {
+  if (safeIsArray(frame.children)) {
     return frame.children.some((child) => containsFrameIdOrOriginId(child, targetIdOrOriginId));
   }
   return false;
@@ -1039,13 +1039,13 @@ export const detachAllMasterFramesOnPage = (
 };
 
 const isTextFrameData = (value: FrameData["children"]): value is TextFrameData =>
-  value !== undefined && !Array.isArray(value) && value.type === "text-frame";
+  value !== undefined && !safeIsArray(value) && value.type === "text-frame";
 
 const isImageData = (value: FrameData["children"]): value is ImageData =>
-  value !== undefined && !Array.isArray(value) && value.type === "image";
+  value !== undefined && !safeIsArray(value) && value.type === "image";
 
 const isTableData = (value: FrameData["children"]): boolean =>
-  value !== undefined && !Array.isArray(value) && value.type === "table";
+  value !== undefined && !safeIsArray(value) && value.type === "table";
 
 const syncOptionalFrameField = <K extends keyof FrameData>(
   target: FrameData,
@@ -1176,7 +1176,7 @@ export const mergeFrameLayoutFromMaster = (
     }
   } else if (isTableData(localFrame.children) && isTableData(masterFrame.children)) {
     next.children = localFrame.children;
-  } else if (Array.isArray(localFrame.children) && Array.isArray(masterFrame.children)) {
+  } else if (safeIsArray(localFrame.children) && safeIsArray(masterFrame.children)) {
     const usedLocalIndices = new Set<number>();
     const mergedChildren: FrameData[] = [];
 
@@ -1357,7 +1357,7 @@ export const setMasterFramePrimaryFlow = (
         nextFrame = rest;
       }
 
-      if (Array.isArray(nextFrame.children)) {
+      if (safeIsArray(nextFrame.children)) {
         return { ...nextFrame, children: updateFrames(nextFrame.children) };
       }
       return nextFrame;
@@ -1388,7 +1388,7 @@ const findPrimaryTextOrigin = (
     if (frame.primaryFlow === "text" && frame.id && curRoot) {
       return { rootOriginId: curRoot, targetOriginId: frame.id };
     }
-    if (Array.isArray(frame.children)) {
+    if (safeIsArray(frame.children)) {
       const nested = findPrimaryTextOrigin(frame.children, curRoot);
       if (nested) return nested;
     }
@@ -1402,7 +1402,7 @@ const findFrameByIdOrOriginDeep = (
 ): FrameData | undefined => {
   for (const frame of frames) {
     if (predicate(frame)) return frame;
-    if (Array.isArray(frame.children)) {
+    if (safeIsArray(frame.children)) {
       const found = findFrameByIdOrOriginDeep(frame.children, predicate);
       if (found) return found;
     }
@@ -1417,7 +1417,7 @@ const replaceFrameByIdDeep = (
 ): FrameData[] =>
   frames.map((frame) => {
     if (frame.id === targetId) return replacement;
-    if (Array.isArray(frame.children)) {
+    if (safeIsArray(frame.children)) {
       return {
         ...frame,
         children: replaceFrameByIdDeep(frame.children, targetId, replacement),
@@ -1443,7 +1443,7 @@ export const connectPrimaryTextFlow = (
   const addedPageIds: string[] = [];
 
   let targetPageIds: string[];
-  if (Array.isArray(pageIdsOrStartPageId)) {
+  if (safeIsArray(pageIdsOrStartPageId)) {
     targetPageIds = [...pageIdsOrStartPageId];
   } else {
     const startIdx = workingDoc.pages!.findIndex((p) => p.id === pageIdsOrStartPageId);

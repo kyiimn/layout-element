@@ -18,6 +18,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf')).toString('base64');
@@ -33,11 +34,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0, failCount = 0;
-function check(name, cond, detail = '') {
-  if (cond) { passCount++; console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ''}`); }
-  else { failCount++; console.log(`  ✗ FAIL ${name}${detail ? ` — ${detail}` : ''}`); }
-}
+const harness = createHarness();
+const { check } = harness;
 
 // ── Test 1: 순수 함수 computeTextWrapSizeMm — 'none' → NONE ──
 console.log('\nTest 1: computeTextWrapSizeMm textWrapMode none');
@@ -113,5 +111,5 @@ console.log('\nTest 3: end-to-end — textWrapMode 전환별 문단 라인 수 �
   check("'frame' 복원: 라인 수 회복", lineCount() === linesFrame, `라인 ${linesFrame} → ${lineCount()}`);
 }
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-process.exit(failCount > 0 ? 1 : 0);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+harness.exit();

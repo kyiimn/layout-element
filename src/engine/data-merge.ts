@@ -16,6 +16,7 @@ import { normalizeParagraphBlocks } from "./style-resolver";
 import { collectEffectiveMasterFramesForSlot, resolvePageSlotPosMap } from "./master-resolver";
 import { forEachInlineBlockSegment } from "./document-walker";
 import { mapFrameTreeShallow } from "./frame-tree";
+import { safeIsArray, safeObjectKeys } from "./spot-color/safe-record";
 
 /**
  * 두 데이터 병합 레코드의 얕은 동등 판정 (변경감지 전용).
@@ -24,8 +25,8 @@ import { mapFrameTreeShallow } from "./frame-tree";
 export const dataRecordsEqual = (a: DataRecord | undefined, b: DataRecord | undefined): boolean => {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
-  const ak = Object.keys(a);
-  const bk = Object.keys(b);
+  const ak = safeObjectKeys(a);
+  const bk = safeObjectKeys(b);
   if (ak.length !== bk.length) return false;
   return ak.every((k) => a[k] === b[k]);
 };
@@ -200,7 +201,7 @@ const resolveFrameTreeContent = (
   const children = frame.children;
   if (children === undefined) return frame;
 
-  if (Array.isArray(children)) {
+  if (safeIsArray(children)) {
     return {
       ...frame,
       children: children.map((child) => resolveFrameTreeContent(child, record, options)),
@@ -209,7 +210,7 @@ const resolveFrameTreeContent = (
 
   if (children.type === 'text-frame') {
     const textFrame: TextFrameData = children;
-    if (textFrame.content === undefined || !Array.isArray(textFrame.content)) return frame;
+    if (textFrame.content === undefined || !safeIsArray(textFrame.content)) return frame;
 
     const { content: resolvedContent, paragraphs: resolvedParagraphs } = resolveTextContent(
       textFrame.content,
@@ -363,7 +364,7 @@ const cloneStoriesForRecord = (
     const { paragraphs: _origParagraphs, ...restStory } = story;
     const cloned: StoryData = { ...restStory, id: genUUID() };
 
-    if (Array.isArray(story.content)) {
+    if (safeIsArray(story.content)) {
       const { content, paragraphs } = resolveTextContent(story.content, story.paragraphs, record, options);
       cloned.content = content;
       if (paragraphs !== undefined) {

@@ -20,7 +20,7 @@ import {
   type InkType,
   type PrintColorSpec,
 } from "@/types";
-import { isPlainObjectRecord, safeObjectEntries } from "./safe-record";
+import { isPlainObjectRecord, safeIsArray, safeObjectEntries } from "./safe-record";
 
 /** 문서 스와치 맵 원본 키 (미트림·원본 대소문자 보존). */
 export type ExactSwatchKey = string;
@@ -559,7 +559,7 @@ export function isZeroInkPrintColorSpec(spec: PrintColorSpec): boolean {
     );
   }
   if (spec.kind === "devicen") {
-    if (!Array.isArray(spec.colorants)) return false;
+    if (!safeIsArray(spec.colorants)) return false;
     return (
       spec.colorants.length === 0 ||
       spec.colorants.every((c) => c !== null && typeof c === "object" && isZeroOrNonFiniteInkAmount(c.tint))

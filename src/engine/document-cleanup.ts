@@ -9,6 +9,7 @@
  */
 
 import type { DocumentData, FrameData, TableData, TextInlineData } from "../types";
+import { safeIsArray } from "./spot-color/safe-record";
 
 export type LongDocCleanupDocument = DocumentData;
 
@@ -27,14 +28,14 @@ const scanInlineContent = (
   content: string | (string | TextInlineData)[] | undefined,
   refs: ReferencedInlineIds,
 ): void => {
-  if (!Array.isArray(content)) return;
+  if (!safeIsArray(content)) return;
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
     if (item.footnoteId !== undefined) refs.footnoteIds.add(item.footnoteId);
     if (item.endnoteId !== undefined) refs.endnoteIds.add(item.endnoteId);
     if (item.crossReferenceId !== undefined) refs.crossReferenceIds.add(item.crossReferenceId);
     if (item.textAnchorId !== undefined) refs.textAnchorIds.add(item.textAnchorId);
-    if (Array.isArray(item.indexMarkerIds)) {
+    if (safeIsArray(item.indexMarkerIds)) {
       for (const id of item.indexMarkerIds) {
         if (typeof id === "string") refs.indexMarkerIds.add(id);
       }
@@ -57,19 +58,19 @@ const scanTable = (
   if (!table || typeof table !== "object" || depth > MAX_RECURSION_DEPTH || visited.has(table)) return;
   visited.add(table);
   const rows = safeReadProp(table, "children");
-  if (!Array.isArray(rows)) return;
+  if (!safeIsArray(rows)) return;
   for (let i = 0; i < rows.length; i += 1) {
     if (!(i in rows)) continue;
     const row = rows[i];
     if (!row || typeof row !== "object") continue;
     const cells = safeReadProp(row, "children");
-    if (!Array.isArray(cells)) continue;
+    if (!safeIsArray(cells)) continue;
     for (let j = 0; j < cells.length; j += 1) {
       if (!(j in cells)) continue;
       const cell = cells[j];
       if (!cell || typeof cell !== "object") continue;
       const frames = safeReadProp(cell, "children");
-      if (Array.isArray(frames)) scanFrames(frames as FrameData[], refs, visited, depth + 1);
+      if (safeIsArray(frames)) scanFrames(frames as FrameData[], refs, visited, depth + 1);
     }
   }
 };
@@ -80,7 +81,7 @@ const scanFrames = (
   visited: WeakSet<object> = new WeakSet(),
   depth = 0,
 ): void => {
-  if (!Array.isArray(frames) || depth > MAX_RECURSION_DEPTH) return;
+  if (!safeIsArray(frames) || depth > MAX_RECURSION_DEPTH) return;
   for (let i = 0; i < frames.length; i += 1) {
     if (!(i in frames)) continue;
     const frame = frames[i];
@@ -88,7 +89,7 @@ const scanFrames = (
     visited.add(frame);
     const ch = safeReadProp(frame, "children");
     if (!ch || typeof ch !== "object") continue;
-    if (Array.isArray(ch)) {
+    if (safeIsArray(ch)) {
       scanFrames(ch as FrameData[], refs, visited, depth + 1);
     } else if (safeReadProp(ch, "type") === "text-frame") {
       scanInlineContent(safeReadProp(ch, "content") as string | (string | TextInlineData)[] | undefined, refs);
@@ -125,43 +126,43 @@ export const collectReferencedInlineIds = (doc: LongDocCleanupDocument): Referen
   const refs = createEmptyReferencedInlineIds();
   if (!doc || typeof doc !== "object") return refs;
 
-  if (Array.isArray(doc.pages)) {
+  if (safeIsArray(doc.pages)) {
     for (const page of doc.pages) {
       if (!page || typeof page !== "object") continue;
       scanFrames(page.children, refs);
-      if (Array.isArray(page.stories)) {
+      if (safeIsArray(page.stories)) {
         for (const story of page.stories) {
           if (!story || typeof story !== "object") continue;
           scanInlineContent(story.content, refs);
         }
       }
     }
-  } else if (Array.isArray(doc.children)) {
+  } else if (safeIsArray(doc.children)) {
     scanFrames(doc.children, refs);
   }
 
-  if (Array.isArray(doc.stories)) {
+  if (safeIsArray(doc.stories)) {
     for (const story of doc.stories) {
       if (!story || typeof story !== "object") continue;
       scanInlineContent(story.content, refs);
     }
   }
 
-  if (Array.isArray(doc.tableStories)) {
+  if (safeIsArray(doc.tableStories)) {
     for (const ts of doc.tableStories) {
       if (!ts || typeof ts !== "object") continue;
       scanTable(ts.table, refs);
     }
   }
 
-  if (Array.isArray(doc.footnotes)) {
+  if (safeIsArray(doc.footnotes)) {
     for (const fn of doc.footnotes) {
       if (!fn || typeof fn !== "object") continue;
       scanInlineContent(fn.content, refs);
     }
   }
 
-  if (Array.isArray(doc.endnotes)) {
+  if (safeIsArray(doc.endnotes)) {
     for (const en of doc.endnotes) {
       if (!en || typeof en !== "object") continue;
       scanInlineContent(en.content, refs);
@@ -175,7 +176,7 @@ const filterByIdSet = <T extends IdEntry>(
   arr: readonly T[] | undefined,
   ids: ReadonlySet<string>,
 ): { changed: boolean; next: T[] | undefined } => {
-  if (!Array.isArray(arr) || arr.length === 0) {
+  if (!safeIsArray(arr) || arr.length === 0) {
     return { changed: arr !== undefined, next: undefined };
   }
   const filtered = arr.filter(

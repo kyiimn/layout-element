@@ -2,10 +2,8 @@ import {
   DEFAULT_LINE_STROKE_WIDTH_MM,
   LINE_MIN_LENGTH_MM,
   Z_INDEX_INSERT_PREVIEW,
-  Z_INDEX_MAX_LAYOUT,
-  Z_INDEX_ROLE_AD,
-  Z_INDEX_ROLE_HEADER,
 } from "@/constants";
+import { getNextLayoutZIndex, screenToContainerMmWithPadding } from "./container-geometry";
 import { EditManager } from "./edit-manager";
 import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
@@ -965,10 +963,11 @@ export class InsertController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    return screenPointToContainerMm(
+    return screenToContainerMmWithPadding(
       container, clientX, clientY,
       (px) => manager.screenPxToMm(px),
       containerPaddingLeft, containerPaddingTop,
+      { clampNonNegative: false },
     );
   }
 
@@ -1012,14 +1011,7 @@ export class InsertController {
    * _getNextZIndex(container); // → 6
    */
   private _getNextZIndex(container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): number {
-    const items = container.items;
-    if (items.length === 0) return 1;
-    const maxZ = Math.max(...items.map(i => {
-      const z = i.zIndex ?? 0;
-      if (z === Z_INDEX_ROLE_AD || z === Z_INDEX_ROLE_HEADER) return 0;
-      return z;
-    }));
-    return Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
+    return getNextLayoutZIndex(container.items);
   }
 
   /** 삽입 모드의 선언 FrameData를 만든다 (일반·걸침 인코더 공통 템플릿). */

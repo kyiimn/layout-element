@@ -17,12 +17,10 @@
  * @file scripts/verify-edit-manager-introspect.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5206;
 const PAGE_PATH = 'examples/threading.html';
 const PAGE_TITLE = 'Threading Demo — 텍스트 스레딩';
@@ -33,53 +31,15 @@ const PAGE_TITLE = 'Threading Demo — 텍스트 스레딩';
  * @param {string} url - 후보 base URL
  * @returns {Promise<boolean>} 서빙 여부
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/${PAGE_PATH}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes(`<title>${PAGE_TITLE}</title>`);
-  } catch { return false; }
-}
-
-/**
- * 스폰한 vite 서버가 응답할 때까지 폴링한다. 최대 30초.
- *
- * @param {string} url - 서버 base URL
- * @returns {Promise<boolean>} 준비 완료 여부
- */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of ['http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
 await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 // ═══ 1. placeGun 상태 머신 ═══
 console.log('\n[1] placeGun 상태 머신');
@@ -256,5 +216,5 @@ if (failures.length === 0) {
 }
 
 await browser.close();
-if (server) server.kill();
+await stop();
 if (failures.length > 0) process.exit(1);

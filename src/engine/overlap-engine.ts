@@ -18,6 +18,7 @@ import type {
   ImageEngineRef,
   ResolvedCornerRadii,
 } from "./types";
+import { clampFramePaddingMm } from "./corner-radius";
 import { absRectToMmRect } from "./types";
 import type { AbsTransform, AbsTransformPoint } from "./affine-transform";
 import {
@@ -133,10 +134,10 @@ export function computeTextWrapSizeMm(lineRectMm: MmRect, overlay: TextWrapInput
   let hasTextWrapOffset = false;
   const padding = overlay.textWrapOffset;
   if (padding !== undefined) {
-    padTop = typeof padding === 'number' ? padding : padding.top ?? 0;
-    padRight = typeof padding === 'number' ? padding : padding.right ?? 0;
-    padBottom = typeof padding === 'number' ? padding : padding.bottom ?? 0;
-    padLeft = typeof padding === 'number' ? padding : padding.left ?? 0;
+    ({ pTop: padTop, pRight: padRight, pBottom: padBottom, pLeft: padLeft } = clampFramePaddingMm(
+      padding,
+      { clampNegative: false },
+    ));
     hasTextWrapOffset = true;
   }
 
@@ -647,10 +648,10 @@ export function computeTransformedImageTextWrap(
   }
 
   const imgTransform = buildImageContentTransform(displayRect, img.flipX, img.flipY, img.rotation);
-  const padTop = padding?.top ?? 0;
-  const padRight = padding?.right ?? 0;
-  const padBottom = padding?.bottom ?? 0;
-  const padLeft = padding?.left ?? 0;
+  const { pTop: padTop, pRight: padRight, pBottom: padBottom, pLeft: padLeft } = clampFramePaddingMm(
+    padding,
+    { clampNegative: false },
+  );
   const ox = paraOrigin?.x ?? 0;
   const oy = paraOrigin?.y ?? 0;
 

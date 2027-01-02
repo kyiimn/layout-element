@@ -1,10 +1,11 @@
 import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, computePositivePxFromMm, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
-import { DEFAULT_IMAGE_DPI } from "@/constants";
+import { DEFAULT_IMAGE_DPI, MM_PER_INCH } from "@/constants";
 import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
 import { resolveHostColorRegistryInstance } from "@/utils/host-context";
+import { getInheritedAbsHeight, getInheritedAbsWidth, getInheritedRelLeft, getInheritedRelTop } from "@/utils/inherit-rect";
 import { GenerationGate } from "@/resource/resource-loader-base";
 
 /**
@@ -554,7 +555,7 @@ export class LayoutImageElement extends HTMLElement {
     if (typeof this._syncHostOverprintAttribute === "function") {
       this._syncHostOverprintAttribute();
     }
-    const ppm = this.dpi / 25.4;
+    const ppm = this.dpi / MM_PER_INCH;
     const canvas = this.canvas!;
 
     const canvasW = computePositivePxFromMm(this.absWidth, ppm);
@@ -1200,12 +1201,11 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   get relLeft() {
-    return this._inheritStyle?.paddingLeft || 0;
+    return getInheritedRelLeft(this._inheritStyle, this.parentModel);
   }
 
   get relTop() {
-    if (!this._inheritStyle || !this.parentModel) return 0;
-    return this._inheritStyle.paddingTop || 0;
+    return getInheritedRelTop(this._inheritStyle, this.parentModel);
   }
 
   get absLeft(): number {
@@ -1217,13 +1217,11 @@ export class LayoutImageElement extends HTMLElement {
   }
 
   get absWidth() {
-    if (!this._inheritStyle) return 0;
-    return this._inheritStyle.parentWidth;
+    return getInheritedAbsWidth(this._inheritStyle);
   }
 
   get absHeight() {
-    if (!this._inheritStyle) return 0;
-    return this._inheritStyle.parentHeight;
+    return getInheritedAbsHeight(this._inheritStyle);
   }
 }
 customElements.define("x-layout-image", LayoutImageElement);

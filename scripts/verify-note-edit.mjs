@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -40,17 +41,8 @@ const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 
-let passCount = 0;
-let failCount = 0;
-const check = (name, cond, detail = '') => {
-  if (cond) {
-    passCount++;
-    console.log(`  PASS ${name}`);
-  } else {
-    failCount++;
-    console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-};
+const harness = createHarness();
+const { check } = harness;
 
 const buildDoc = (footnoteContent, footnoteParagraphs) => ({
   id: 'doc-verify-note-edit',
@@ -282,5 +274,5 @@ console.log('[8] WU-E — engine chain (blocks) stays sorted and non-overlapping
 }
 
 console.log('');
-console.log(`verify-note-edit: ${passCount} pass, ${failCount} fail`);
-if (failCount > 0) process.exit(1);
+console.log(`verify-note-edit: ${harness.passCount} pass, ${harness.failCount} fail`);
+if (harness.failCount > 0) process.exit(1);

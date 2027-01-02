@@ -12,7 +12,12 @@ import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
 import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName, getInkManagerKey } from "./color-resolver";
-import { arePaintResourcesEquivalent, buildPaintCacheKey, getColorRegistryRevision } from "./paint-cache-key";
+import {
+  arePaintResourcesEquivalent,
+  buildPaintCacheKey,
+  getColorRegistryRevision,
+  getFontLoaderRevision,
+} from "./paint-cache-key";
 import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { formatBlackFallbackTintHex } from "./spot-color/surface-paint-engine";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
@@ -162,6 +167,7 @@ import {
   CursorPlacement,
   CursorPosition,
   EngineResources,
+  FontLoaderEngine,
   MmRect,
   mmRectFromOriginSize,
   TextFrameWrapMode,
@@ -174,6 +180,7 @@ import { normalizeOptionalTint } from "./tint";
 import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
+import { OVERFLOW_EPSILON_MM } from "./paragraph-column-iterator";
 import { _TEXT_DIGEST_BY_REF, _PLAIN_TEXT_BY_REF, _PARSED_CONTENTS_BY_REF, textContentSegs, computePrefixHashKey, overlayKeysFor } from "./paragraph-hash";
 import { computeFreeRegions, detectTextWrapWithCache, overlayHashKey, isRelativeTranslationOnly, FreeRegion } from "./paragraph-overlap";
 import {
@@ -567,6 +574,18 @@ export class TextFrameEngine {
   private _data: TextFrameEngineData;
   private _resources: EngineResources;
   private _lastColorRegistryRevision = 0;
+  private _lastFontLoaderRevision = 0;
+  private _lastFontLoaderRef: FontLoaderEngine | undefined = undefined;
+
+  private _syncFontLoaderRevision(fl: FontLoaderEngine | undefined): void {
+    const rev = getFontLoaderRevision(fl);
+    if (fl !== this._lastFontLoaderRef || rev !== this._lastFontLoaderRevision) {
+      this._charWidthCache = new _LRU(5000);
+      this._charWidthByFontCache.clear();
+      this._lastFontLoaderRef = fl;
+      this._lastFontLoaderRevision = rev;
+    }
+  }
 
   private _textWrapMode: TextFrameWrapMode = "bounding-box";
   private _columnRule: TextFrameColumnRule | undefined = undefined;
@@ -679,7 +698,11 @@ export class TextFrameEngine {
   get drawList(): TextFrameDrawList {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
     const layoutHash = this._computeLayoutInputHash();
-    const paintKey = buildPaintCacheKey(this._resources.colorRegistry, this._resources.inkManager);
+    const paintKey = buildPaintCacheKey(
+      this._resources.colorRegistry,
+      this._resources.inkManager,
+      this._resources.fontLoader,
+    );
     const hash = `${layoutHash}\x00${paintKey}`;
     const cached = this._drawListCache;
     if (cached !== null && cached.hash === hash) {
@@ -828,6 +851,7 @@ export class TextFrameEngine {
   private constructor(data: TextFrameEngineData) {
     this._resources = data.resources;
     this._lastColorRegistryRevision = getColorRegistryRevision(data.resources?.colorRegistry);
+    this._syncFontLoaderRevision(data.resources?.fontLoader);
     this._data = data;
     this.data = data;
   }
@@ -2175,7 +2199,7 @@ export class TextFrameEngine {
     const { cover, textWrapParts } = this._detectTextWrapWithCache(lineRectMm);
 
     const effectiveColumnHeight = this._effectiveColumnHeightMm(columnIndex);
-    const isOverflow = cumulativeTopMm + spaceBeforeMm + lineHeightMm > effectiveColumnHeight + 1e-6;
+    const isOverflow = cumulativeTopMm + spaceBeforeMm + lineHeightMm > effectiveColumnHeight + OVERFLOW_EPSILON_MM;
 
     if (cover) {
       const lineData: TextLineData = {
@@ -6071,7 +6095,7 @@ export class TextFrameEngine {
       const sb = line.spaceBefore ?? 0;
       const lineH = line.lineHeight ?? this._lineHeight;
       const sa = (line.endOfBlock && !line.clampTruncated) ? (line.spaceAfter ?? 0) : 0;
-      if (effectiveColumnHeightMm > 0 && cumulativeHeightMm + sb + lineH > effectiveColumnHeightMm + 1e-6) break;
+      if (effectiveColumnHeightMm > 0 && cumulativeHeightMm + sb + lineH > effectiveColumnHeightMm + OVERFLOW_EPSILON_MM) break;
       cumulativeHeightMm += sb + lineH + sa;
       visibleLineCount++;
     }
@@ -6828,7 +6852,8 @@ export class TextFrameEngine {
     const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, columnIdx, baseFontSizeMm);
 
     // visible 라인 판별 — renderText/column.element의 overflow 판정과 동일 산식:
-    // 누적 높이 + lineHeight > effectiveColumnHeight + 1e-6 이면 overflow
+    // 누적 높이 + lineHeight > effectiveColumnHeight + OVERFLOW_EPSILON_MM 이면 overflow
+    // (기존 inline line 계산과 동일)
     let lineIdx = -1;
     let bestLineDist = Infinity;
     let cumulativeTopMm = 0;
@@ -6842,7 +6867,7 @@ export class TextFrameEngine {
       const effHeight = this._effectiveColumnHeightMm(columnIdx);
       const isOverflow =
         effHeight === Number.NEGATIVE_INFINITY ||
-        (effHeight !== Number.POSITIVE_INFINITY && cumulativeTopMm + sb + lineH > effHeight + 1e-6);
+        (effHeight !== Number.POSITIVE_INFINITY && cumulativeTopMm + sb + lineH > effHeight + OVERFLOW_EPSILON_MM);
       cumulativeTopMm += sb + lineH + sa;
       if (isOverflow) continue; // 오버플로 라인은 매핑 대상 아님 (DOM도 span 부재)
       const center = (yStart + yEnd) / 2;
@@ -7304,7 +7329,7 @@ export class TextFrameEngine {
         // source offset 공간에 존재하므로 계속 전진해야 한다.
         const isOverflow: boolean = hasOverflowed
           || (effectiveColumnHeight !== Number.POSITIVE_INFINITY
-            && cumulativeTopMm + sb + lineH > effectiveColumnHeight + 1e-6);
+            && cumulativeTopMm + sb + lineH > effectiveColumnHeight + OVERFLOW_EPSILON_MM);
         hasOverflowed = hasOverflowed || isOverflow;
         if (isOverflow) {
           for (let p = 0; p < line.parts.length; p++) {
@@ -7411,6 +7436,7 @@ export class TextFrameEngine {
       this._data = options;
       this._resources = options.resources;
       this._lastColorRegistryRevision = getColorRegistryRevision(options.resources?.colorRegistry);
+      this._syncFontLoaderRevision(options.resources?.fontLoader);
       this._inheritStyle = options.inheritStyle;
       this._namedStyles = options.styles;
       this._paragraphs = options.paragraphs;
@@ -7429,6 +7455,7 @@ export class TextFrameEngine {
     this._data = options;
     this._resources = options.resources;
     this._lastColorRegistryRevision = getColorRegistryRevision(options.resources?.colorRegistry);
+    this._syncFontLoaderRevision(options.resources?.fontLoader);
     this._inheritStyle = options.inheritStyle;
     this._namedStyles = options.styles;
     this._paragraphs = options.paragraphs;
@@ -7511,7 +7538,12 @@ export class TextFrameEngine {
    * @throws 없음
    */
   private _resourcesEquivalent(next: EngineResources, prev: EngineResources): boolean {
-    return arePaintResourcesEquivalent(next, prev, this._lastColorRegistryRevision);
+    return arePaintResourcesEquivalent(
+      next,
+      prev,
+      this._lastColorRegistryRevision,
+      this._lastFontLoaderRevision,
+    );
   }
 
   /**
@@ -8147,7 +8179,7 @@ export class TextFrameEngine {
         const effectiveColumnHeight = effectiveColumnHeightByColumn[c];
         const isOverflow: boolean = hasOverflowed
           || (effectiveColumnHeight !== Number.POSITIVE_INFINITY
-            && accumulatedHeightMm + sb + lineHeightMm > effectiveColumnHeight + 1e-6);
+            && accumulatedHeightMm + sb + lineHeightMm > effectiveColumnHeight + OVERFLOW_EPSILON_MM);
         hasOverflowed = hasOverflowed || isOverflow;
         if (isOverflow && overflowBoundary === null && c === lastWalkColumnIndex) {
           // 경계는 오버플로 라인의 시작 offset 기준 — 마지막 컬럼의 첫 overflow

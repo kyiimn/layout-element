@@ -18,6 +18,13 @@ import { isPositiveFiniteNumber, maxPositiveFiniteMm, resolveOptionalPrintPaint 
 import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { clampOpacityUnit } from "./tint";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
+import {
+  appendFrameToContainer,
+  detachFrameFromContainer,
+  findOwningPageEngine,
+  reparentFrameBetweenContainers,
+  type ContainerTreeGuards,
+} from "./container-tree-ops";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
 import type { RgbaData } from "./image-engine";
@@ -50,6 +57,12 @@ import {
   type AbsTransform,
 } from "./affine-transform";
 import { isPrintRotated, resolvePrintRotationField } from "./print-geometry";
+
+const FRAME_TREE_GUARDS: ContainerTreeGuards<FrameEngine, FrameEngine, PageEngine, TableCellEngine> = {
+  isFrameContainer: (node): node is FrameEngine => node instanceof FrameEngine,
+  isPageContainer: (node): node is PageEngine => node instanceof PageEngine,
+  isTableCellContainer: (node): node is TableCellEngine => node instanceof TableCellEngine,
+};
 
 /** 걸침 렌더 오버라이드 — 소유 면 기준 해석 기하(§9.1, rev 7 연속 공간). */
 export type CrossPageSpanOverride = {
@@ -1904,19 +1917,7 @@ export class FrameEngine {
   }
 
   private _findPageEngine(): PageEngine | null {
-    let p: FrameEngineParent = this._parent;
-    while (!(p instanceof PageEngine)) {
-      if (p instanceof FrameEngine) {
-        p = p.parent;
-      } else if (p instanceof TableCellEngine) {
-        const owner = p.parentFrame;
-        if (!owner) return null;
-        p = owner.parent;
-      } else {
-        return null;
-      }
-    }
-    return p;
+    return findOwningPageEngine(this._parent, FRAME_TREE_GUARDS);
   }
 
   /**
@@ -2497,7 +2498,7 @@ export class FrameEngine {
     if (existingFrame) {
       const oldParent = existingFrame.parent;
       if (oldParent !== this) {
-        this._removeFrameFromParent(existingFrame, oldParent);
+        detachFrameFromContainer(existingFrame, oldParent, FRAME_TREE_GUARDS, { removeData: false });
       }
       existingFrame.data = childFrameData;
       existingFrame.parent = this;
@@ -2511,35 +2512,22 @@ export class FrameEngine {
     return childFrameEngine;
   }
 
-  /**
-   * 기존 부모 엔진에서 프레임 엔진 참조를 제거한다 (reparent 시).
-   */
-  private _removeFrameFromParent(frame: FrameEngine, oldParent: FrameEngineParent): void {
-    if (oldParent instanceof FrameEngine) {
-      const children = oldParent.childEngines;
-      const idx = children.indexOf(frame);
-      if (idx >= 0) children.splice(idx, 1);
-    } else if (oldParent instanceof PageEngine) {
-      const idx = oldParent.childFrameEngines.indexOf(frame);
-      if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
-    } else if (oldParent instanceof TableCellEngine) {
-      if (oldParent.frameEngine === frame) oldParent.frameEngine = null;
-    }
+  /** @internal */
+  _markDirtyAndBumpGeneration(): void {
+    this._generation++;
+    this._dirty = true;
+  }
+
+  /** @internal */
+  _setChildEngines(next: unknown[]): void {
+    this._childEngines = next as (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[];
   }
 
   /**
    * 자식 프레임 엔진을 추가한다. 다른 부모에 속해 있던 프레임인 경우 reparent된다.
    */
   appendChildFrameEngine(frameEngine: FrameEngine): void {
-    const oldParent = frameEngine.parent;
-    if (oldParent !== this) {
-      this._removeFrameFromParent(frameEngine, oldParent);
-      frameEngine.parent = this;
-    }
-    this._childEngines = [...this._childEngines, frameEngine];
-    this._appendChildFrameData(frameEngine.data);
-    this._generation++;
-    this._dirty = true;
+    appendFrameToContainer(frameEngine, this, FRAME_TREE_GUARDS);
   }
 
   /**
@@ -2586,31 +2574,19 @@ export class FrameEngine {
    * 프레임 엔진을 다른 부모로 이동시킨다 (reparent).
    */
   reparentFrameEngine(frameEngine: FrameEngine, newParent: FrameEngineParent): void {
+    if (
+      newParent instanceof PageEngine ||
+      newParent instanceof FrameEngine ||
+      newParent instanceof TableCellEngine
+    ) {
+      reparentFrameBetweenContainers(frameEngine, newParent, FRAME_TREE_GUARDS);
+      return;
+    }
     const oldParent = frameEngine.parent;
     if (oldParent === newParent) return;
-    const frameData = frameEngine.data;
-
-    // oldParent의 _childrenData에서 제거
-    if (oldParent instanceof PageEngine) {
-      if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
-    } else if (oldParent instanceof FrameEngine) {
-      oldParent._removeFrameDataFromChildren(frameData.id ?? '');
-    }
-
-    // 엔진 트리 수정
-    this._removeFrameFromParent(frameEngine, oldParent);
+    detachFrameFromContainer(frameEngine, oldParent, FRAME_TREE_GUARDS, { removeData: true });
     frameEngine.parent = newParent;
-
-    // newParent에 추가 (엔진 트리 + _childrenData)
-    if (newParent instanceof PageEngine) {
-      newParent.appendChildFrameEngine(frameEngine);
-    } else if (newParent instanceof FrameEngine) {
-      newParent.appendChildFrameEngine(frameEngine);
-    } else if (newParent instanceof TableCellEngine) {
-      newParent.frameEngine = frameEngine;
-    }
-    this._generation++;
-    this._dirty = true;
+    this._markDirtyAndBumpGeneration();
   }
 
   /**

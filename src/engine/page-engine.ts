@@ -15,6 +15,12 @@ import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, FrameEngineParent 
 import type { AbsTransform } from "./affine-transform";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, removeFrameDataFromChildren } from "./types";
+import {
+  appendFrameToContainer,
+  detachFrameFromContainer,
+  reparentFrameBetweenContainers,
+  type ContainerTreeGuards,
+} from "./container-tree-ops";
 import type { FlipLayoutOptions, FrameMetricsById } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
@@ -34,6 +40,12 @@ import { buildEngineResources, cloneInkManagerConfig } from "./color-resolver";
 import { pickPositiveBleed } from "./bleed";
 import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
+
+const PAGE_TREE_GUARDS: ContainerTreeGuards<FrameEngine, FrameEngine, PageEngine, TableCellEngine> = {
+  isFrameContainer: (node): node is FrameEngine => node instanceof FrameEngine,
+  isPageContainer: (node): node is PageEngine => node instanceof PageEngine,
+  isTableCellContainer: (node): node is TableCellEngine => node instanceof TableCellEngine,
+};
 
 let _engineIdCounter = 0;
 
@@ -689,7 +701,7 @@ export class PageEngine {
     parentEngine: FrameEngineParent,
   ): void {
     if (engine instanceof FrameEngine) {
-      this._removeFrameFromParent(engine, parentEngine);
+      detachFrameFromContainer(engine, parentEngine, PAGE_TREE_GUARDS, { removeData: false });
     } else {
       if (parentEngine instanceof FrameEngine) {
         const children = parentEngine.childEngines;
@@ -699,10 +711,26 @@ export class PageEngine {
     }
   }
 
-  /** 외부 엔진(FrameEngine)에서 reparent 시 _childrenData에서 프레임 데이터를 제거하기 위한 internal API. */
+  /** @internal 외부 엔진(FrameEngine)에서 reparent 시 _childrenData에서 프레임 데이터를 제거하기 위한 internal API. */
   _removeFrameDataFromChildren(frameId: string): void {
     const [, updated] = removeFrameDataFromChildren(this._childrenData, frameId);
     this._childrenData = updated as FrameData[];
+  }
+
+  /** @internal */
+  _appendChildFrameData(frameData: FrameData): void {
+    this._childrenData = [...this._childrenData, frameData];
+  }
+
+  /** @internal */
+  _markDirtyAndBumpGeneration(): void {
+    this._generation++;
+    this._dirty = true;
+  }
+
+  /** @internal */
+  _setChildFrameEngines(next: FrameEngine[]): void {
+    this._childFrameEngines = next;
   }
 
   /**
@@ -714,15 +742,7 @@ export class PageEngine {
    * @param frameEngine - 추가할 프레임 엔진
    */
   appendChildFrameEngine(frameEngine: FrameEngine): void {
-    const oldParent = frameEngine.parent;
-    if (oldParent !== this) {
-      this._removeFrameFromParent(frameEngine, oldParent);
-      frameEngine.parent = this;
-    }
-    this._childFrameEngines = [...this._childFrameEngines, frameEngine];
-    this._childrenData = [...this._childrenData, frameEngine.data];
-    this._generation++;
-    this._dirty = true;
+    appendFrameToContainer(frameEngine, this, PAGE_TREE_GUARDS);
   }
 
   /**
@@ -755,38 +775,19 @@ export class PageEngine {
    * @param newParent - 새 부모 엔진 (PageEngine | FrameEngine | TableCellEngine)
    */
   reparentFrameEngine(frameEngine: FrameEngine, newParent: FrameEngineParent): void {
+    if (
+      newParent instanceof PageEngine ||
+      newParent instanceof FrameEngine ||
+      newParent instanceof TableCellEngine
+    ) {
+      reparentFrameBetweenContainers(frameEngine, newParent, PAGE_TREE_GUARDS);
+      return;
+    }
     const oldParent = frameEngine.parent;
     if (oldParent === newParent) return;
-    const frameData = frameEngine.data;
-
-    // _childrenData에서 oldParent 쪽 제거
-    if (oldParent instanceof PageEngine) {
-      if (frameData.id) {
-        const [, updated] = removeFrameDataFromChildren(oldParent._childrenData, frameData.id);
-        oldParent._childrenData = updated as FrameData[];
-      }
-    } else if (oldParent instanceof FrameEngine) {
-      oldParent._removeFrameDataFromChildren(frameData.id ?? '');
-    }
-
-    // 엔진 트리 수정
-    this._removeFrameFromParent(frameEngine, oldParent);
+    detachFrameFromContainer(frameEngine, oldParent, PAGE_TREE_GUARDS, { removeData: true });
     frameEngine.parent = newParent;
-
-    // _childrenData에 newParent 쪽 추가 + 엔진 트리 추가
-    if (newParent instanceof PageEngine) {
-      newParent._childFrameEngines = [...newParent._childFrameEngines, frameEngine];
-      newParent._childrenData = [...newParent._childrenData, frameData];
-      newParent._generation++;
-      newParent._dirty = true;
-    } else if (newParent instanceof FrameEngine) {
-      newParent._appendChildFrameData(frameData);
-      newParent._markDirty();
-    } else if (newParent instanceof TableCellEngine) {
-      newParent.frameEngine = frameEngine;
-    }
-    this._generation++;
-    this._dirty = true;
+    this._markDirtyAndBumpGeneration();
   }
 
   /**
@@ -1377,30 +1378,6 @@ export class PageEngine {
   }
 
   /**
-   * 기존 부모 엔진에서 프레임 엔진 참조를 제거한다.
-   *
-   * `_buildFrameEngine`에서 reparent(동일 id 프레임가 다른 컨테이너로 이동) 시
-   * 기존 부모의 `childEngines`/`childFrameEngines`/`frameEngine`에서 제거하지 않으면
-   * 두 부모가 동일 child를 소유하여 `printPostData` 순회 시 잘못된 absRect 계산이
-   * 발생한다. 부모 타입에 따라 적절한 컬렉션에서 제거한다.
-   *
-   * @param frame - 제거할 프레임 엔진
-   * @param oldParent - 기존 부모 엔진 (FrameEngineParent 인터페이스)
-   */
-  private _removeFrameFromParent(frame: FrameEngine, oldParent: FrameEngineParent): void {
-    if (oldParent instanceof FrameEngine) {
-      const children = oldParent.childEngines;
-      const idx = children.indexOf(frame);
-      if (idx >= 0) children.splice(idx, 1);
-    } else if (oldParent instanceof PageEngine) {
-      const idx = oldParent.childFrameEngines.indexOf(frame);
-      if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
-    } else if (oldParent instanceof TableCellEngine) {
-      if (oldParent.frameEngine === frame) oldParent.frameEngine = null;
-    }
-  }
-
-  /**
    * 자식 프레임 데이터로부터 전체 엔진 트리를 구축한다.
    *
    * 최상위 FrameEngine을 생성/재사용하고 각각의 `layout()`을 호출하여
@@ -1437,7 +1414,7 @@ export class PageEngine {
       if (existingFrame) {
         const oldParent = existingFrame.parent;
         if (oldParent !== this) {
-          this._removeFrameFromParent(existingFrame, oldParent);
+          detachFrameFromContainer(existingFrame, oldParent, PAGE_TREE_GUARDS, { removeData: false });
         }
         existingFrame.data = childData;
         existingFrame.parent = this;

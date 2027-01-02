@@ -24,13 +24,11 @@
  * @file scripts/verify-alt-drag-clone.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5207;
 const BASE_URL_CANDIDATES = [
   'http://localhost:5174',
@@ -39,22 +37,8 @@ const BASE_URL_CANDIDATES = [
 ];
 const VERIFY_PAGE = '/examples/alt-drag-clone-verify.html';
 
-let passCount = 0;
-let failCount = 0;
-const failures = [];
-
-/**
- * 검증 항목을 기록한다.
- *
- * @param {string} name - 항목명
- * @param {boolean} ok - 통과 여부
- * @param {string} [detail] - 부가 정보
- */
-function check(name, ok, detail = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else { failCount++; failures.push(name); }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 /**
  * 데이터 트리의 모든 id를 수집한다 (children 유니온/배열 관통).
@@ -177,43 +161,7 @@ console.log('\n[1] 데이터 계층 — 전 자손 id 재발급');
  * @param {string} url - 후보 base URL
  * @returns {Promise<boolean>} 검증 페이지 서빙 여부
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}${VERIFY_PAGE}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Alt Drag Clone Verify</title>');
-  } catch { return false; }
-}
-
-/** 스폰한 vite 서버가 응답할 때까지 폴링한다. 최대 30초. */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot,
-    stdio: 'pipe',
-    shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) {
-    baseUrl = spawnedUrl;
-  } else {
-    server.kill();
-    throw new Error(`vite dev server not ready on ${spawnedUrl}`);
-  }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, reuseCandidates: BASE_URL_CANDIDATES, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Alt Drag Clone Verify</title>' } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1200, height: 1400 } });
@@ -452,11 +400,11 @@ console.log('\n[6] 다중 선택 Alt+드래그 복제');
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 
 await browser.close();
-if (server) server.kill();
+await stop();
 
 console.log(`\n${'='.repeat(60)}`);
-console.log(`verify-alt-drag-clone: ${passCount} passed, ${failCount} failed`);
-if (failCount > 0) {
+console.log(`verify-alt-drag-clone: ${harness.passCount} passed, ${harness.failCount} failed`);
+if (harness.failCount > 0) {
   console.log(`FAILED: ${failures.join(', ')}`);
   process.exit(1);
 }

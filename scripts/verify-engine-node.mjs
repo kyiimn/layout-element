@@ -24,19 +24,10 @@ import { FontLoaderEngineImpl } from '../src/engine/font-loader-engine.ts';
 import { ColorRegistryEngineImpl } from '../src/engine/color-registry-engine.ts';
 import { buildZOrderDocument } from '../src/engine/z-order.ts';
 import { buildCrossPageTransitionDocument } from '../src/engine/cross-page-transition.ts';
+import { createHarness } from './lib/harness.mjs';
 
-let passCount = 0;
-let failCount = 0;
-
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 console.log('\n=== Engine Node.js Compatibility Test ===\n');
 
@@ -65,8 +56,7 @@ try {
   assert(typeof grid.fontSize === 'number', 'fontSize is number');
   assert(typeof grid.lineGap === 'number', 'lineGap is number');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ GridCalculatorEngine threw: ${e.message}`);
+  assert(false, `GridCalculatorEngine threw: ${e.message}`);
 }
 
 // ── Test 2: ImageEngine with synthetic RGBA ──
@@ -96,8 +86,7 @@ try {
   assert(result.direction === 'COVERS' || result.direction === 'PART', `textWrap direction is COVERS or PART (got ${result.direction})`);
   assert(imgEngine.textWrapMode === 'contour', 'textWrapMode === path');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ ImageEngine threw: ${e.message}`);
+  assert(false, `ImageEngine threw: ${e.message}`);
 }
 
 // ── Test 3: computeTextWrapSizeMm (pure function) ──
@@ -117,8 +106,7 @@ try {
   assert(result.direction === 'PART', `frame mode PART (got ${result.direction})`);
   assert(result.parts.length > 0, 'parts not empty');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ computeTextWrapSizeMm threw: ${e.message}`);
+  assert(false, `computeTextWrapSizeMm threw: ${e.message}`);
 }
 
 // ── Test 4: checkTextWrapMm ──
@@ -131,8 +119,7 @@ try {
   const c = { absLeft: 200, absTop: 200, absWidth: 10, absHeight: 10 };
   assert(checkTextWrapMm(a, c) === false, 'non-textWrapping rects return false');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ checkTextWrapMm threw: ${e.message}`);
+  assert(false, `checkTextWrapMm threw: ${e.message}`);
 }
 
 // ── Test 5: FontLoaderEngineImpl ──
@@ -147,8 +134,7 @@ try {
   assert(fontEngine.getParsedFont() === null, 'getParsedFont returns null with no fonts');
   assert(fontEngine.getParsedFont('missing') === null, 'getParsedFont returns null for unknown font');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ FontLoaderEngineImpl threw: ${e.message}`);
+  assert(false, `FontLoaderEngineImpl threw: ${e.message}`);
 }
 
 // ── Test 6: ColorRegistryEngineImpl ──
@@ -163,8 +149,7 @@ try {
   const opacity = colorEngine.getOpacityHex(0.5);
   assert(opacity === '80', `getOpacityHex(0.5) === '80' (got ${opacity})`);
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ ColorRegistryEngineImpl threw: ${e.message}`);
+  assert(false, `ColorRegistryEngineImpl threw: ${e.message}`);
 }
 
 // ── Test 7: buildZOrderDocument (DOM-free z-order) ──
@@ -200,8 +185,7 @@ try {
   assert(doc.pages[0].children[0].zIndex === 1, 'input document is not mutated');
   assert(buildZOrderDocument(doc, ['b'], 'bring-to-front') === null, 'boundary no-op returns null');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ buildZOrderDocument threw: ${e.message}`);
+  assert(false, `buildZOrderDocument threw: ${e.message}`);
 }
 
 // ── Test 8: buildCrossPageTransitionDocument (DOM-free span transition) ──
@@ -239,8 +223,7 @@ try {
   const unchanged = buildCrossPageTransitionDocument(doc, ['a'], { crossPageCount: 0 }, false);
   assert(unchanged !== null && unchanged.changed === false, 'no-op transition reports unchanged');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ buildCrossPageTransitionDocument threw: ${e.message}`);
+  assert(false, `buildCrossPageTransitionDocument threw: ${e.message}`);
 }
 
 // ── Test 9: No DOM globals leaked ──
@@ -251,10 +234,9 @@ try {
   assert(typeof HTMLCanvasElement === 'undefined', 'HTMLCanvasElement is undefined');
   assert(typeof FontFace === 'undefined', 'FontFace is undefined');
 } catch (e) {
-  failCount++;
-  console.error(`  ✗ DOM leak check threw: ${e.message}`);
+  assert(false, `DOM leak check threw: ${e.message}`);
 }
 
 // ── Summary ──
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===\n`);
-process.exit(failCount > 0 ? 1 : 0);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===\n`);
+harness.exit();

@@ -14,6 +14,7 @@ import { ColorRegistry } from "@/resource/color-registry";
 import { ColorRegistryEngineImpl } from "@/engine/color-registry-engine";
 import { FontLoaderEngineImpl } from "@/engine/font-loader-engine";
 import type { CMYKColorSet, DocumentData } from "@/types";
+import { MM_PER_INCH } from "@/constants";
 
 /**
  * 경량 DOM 스텁을 설치하고 DOM 요소 런타임 계약을 검증한다.
@@ -122,7 +123,7 @@ export const runP72DomRuntimeContracts = async (): Promise<void> => {
       _resolveEllipseBgGeometryVisible(this: unknown, cx: number, cy: number): boolean;
       _rawData(this: unknown): Record<string, unknown>;
     };
-    const ppm = 96 / 25.4;
+    const ppm = 96 / MM_PER_INCH;
     const lineInfo = frameProto._resolveLineOverprintInput.call(
       {
         _lineStyle: { strokeColor: "SpotA", strokeWidth: 1 },
@@ -407,7 +408,7 @@ export const runP73DomRuntimeContracts = async (): Promise<void> => {
         geometryVisible: boolean;
       };
     };
-    const ppm = 96 / 25.4;
+    const ppm = 96 / MM_PER_INCH;
     const makeBorderHost = (top: number, right: number, bottom = 0, left = 0) => {
       const host = Object.create(LayoutFrameElement.prototype) as Record<string, unknown>;
       Object.assign(host, {
@@ -664,7 +665,7 @@ export const runP74DomRuntimeContracts = async (): Promise<void> => {
 
   try {
     const { LayoutFrameElement } = await import("@/components/layout/frame.element");
-    const ppm = 96 / 25.4;
+    const ppm = 96 / MM_PER_INCH;
     const host = Object.create(LayoutFrameElement.prototype) as Record<string, unknown>;
     let dataOverprint: string | null = null;
     Object.defineProperty(host, "absWidth", { configurable: true, value: 0 });

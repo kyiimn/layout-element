@@ -1,6 +1,6 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
-import { findHostDocument, queryAllAcrossLightAndShadow, resolveHostFontLoaderInstance } from "@/utils/host-context";
+import { findHostDocument, queryAllAcrossLightAndShadow, queryFirstAcrossLightAndShadow, resolveHostFontLoaderInstance } from "@/utils/host-context";
 import {
   buildFootnoteGlyphAreas,
   type FootnoteBandRoute,
@@ -15,6 +15,7 @@ import {
 } from "@/utils/note-band-routing";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
+import { getInheritedAbsHeight, getInheritedAbsWidth, getInheritedRelLeft, getInheritedRelTop } from "@/utils/inherit-rect";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName, resolveTextFillCssColor, resolveDomSurfacePaint, resolveDomRuleStrokePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
@@ -29,7 +30,7 @@ import {
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
 import type { TextFrameEngineData } from "@/engine";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
 
 /**
  * 다중 컬럼 텍스트 영역 요소. `<x-layout-text-frame>` 커스텀 엘리먼트.
@@ -405,37 +406,14 @@ export class LayoutTextFrameElement extends HTMLElement {
         hp.lineEnd === true || hp.lineEnd === 'always' || hp.lineStart === true
       ));
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
-
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-
-      styleEl.sheet.insertRule(":host {}", 0);
-
-      Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
-        (styleEl.sheet.cssRules[0] as CSSStyleRule).style,
-        {
-          display: 'flex',
-          flexDirection: 'row',
-          position: 'absolute',
-          overflow: "hidden",
-        }
-      );
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
-    }
+    const sheet = ensureHostStyleSheet(
+      this._shadowRoot,
+      [":host { display: flex; flex-direction: row; position: absolute; overflow: hidden; }"],
+      { ensureSlot: true },
+    );
     const hostColorCss = resolveTextFillCssColor(color, colorTint);
     // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
     // 전용 — 히트는 shadow root의 레이어가 단일 소유한다 (레이어는 상시 활성).
-    const sheet = styleEl?.sheet;
     if (sheet) {
       const slottedRule = Array.from(sheet.cssRules).find(
         (r) => r instanceof CSSStyleRule && r.selectorText === '::slotted(x-layout-column)',
@@ -680,7 +658,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       return;
     }
 
-    this.querySelector('x-layout-canvas')?.remove();
+    queryFirstAcrossLightAndShadow(this, 'x-layout-canvas')?.remove();
 
     const needsFullRecreate = this._perfShouldFullRecreate(lineCountBefore, overflowBefore, overflowAfter);
 
@@ -863,7 +841,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   };
 
   private _renderCanvas(): void {
-    const existing = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;
+    const existing = queryFirstAcrossLightAndShadow<LayoutCanvasElement>(this, 'x-layout-canvas');
     const canvasEl = existing ?? document.createElement('x-layout-canvas') as LayoutCanvasElement;
     if (!existing) {
       this.replaceChildren();
@@ -926,7 +904,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
     // 캔버스 무전력화 — 기존 요소와 이후 렌더가 생성하는 요소 모두 커버하기
     // 위해 속성을 보존하고 _renderCanvas가 신규 생성 시 이 값을 적용한다.
-    const canvasEl = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;
+    const canvasEl = queryFirstAcrossLightAndShadow<LayoutCanvasElement>(this, 'x-layout-canvas');
     if (canvasEl) canvasEl.pointerEvents = 'none';
     // 컬럼 무전력화 — pointer-events는 상속되지 않아 column shadow 내부의
     // line/part/span까지 무전력화해야 히트가 레이어로 수렴한다 (실측: span 히트).
@@ -1510,12 +1488,11 @@ export class LayoutTextFrameElement extends HTMLElement {
   }
 
   get relLeft() {
-    return this._inheritStyle?.paddingLeft || 0;
+    return getInheritedRelLeft(this._inheritStyle, this.parentModel);
   }
 
   get relTop() {
-    if (!this._inheritStyle || !this.parentModel) return 0;
-    return this._inheritStyle.paddingTop || 0;
+    return getInheritedRelTop(this._inheritStyle, this.parentModel);
   }
 
   get absLeft(): number {
@@ -1527,13 +1504,11 @@ export class LayoutTextFrameElement extends HTMLElement {
   }
 
   get absWidth() {
-    if (!this._inheritStyle) return 0;
-    return this._inheritStyle.parentWidth;
+    return getInheritedAbsWidth(this._inheritStyle);
   }
 
   get absHeight() {
-    if (!this._inheritStyle) return 0;
-    return this._inheritStyle.parentHeight;
+    return getInheritedAbsHeight(this._inheritStyle);
   }
 
   get type() { return 'text-frame' as const; }
@@ -1598,7 +1573,7 @@ export class LayoutTextFrameElement extends HTMLElement {
    * 보존되어 canvas 복귀 시 적용된다.
    */
   set drawMode(value: 'fillText' | 'glyph') {
-    const canvasEl = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;
+    const canvasEl = queryFirstAcrossLightAndShadow<LayoutCanvasElement>(this, 'x-layout-canvas');
     if (canvasEl) canvasEl.drawMode = value;
     this._drawMode = value;
   }

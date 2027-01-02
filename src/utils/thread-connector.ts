@@ -241,3 +241,25 @@ export const drawThreadConnectorSegment = (
   polygon.setAttribute('data-thread-connector', '');
   layer.appendChild(polygon);
 };
+
+/**
+ * 프레임 자신 또는 조상 프레임이 숨김(`visible === false`)인지 판정한다.
+ * 숨김 프레임은 `getBoundingClientRect()`가 0이 되어 연결선이 원점으로 뻗으므로 필터링한다.
+ *
+ * @param frame - 판정 대상 프레임 요소
+ * @returns 숨김이면 `true`
+ * @throws 없음
+ */
+export function isThreadFrameHidden(frame: Element): boolean {
+  let current: Element | null = frame;
+  while (current) {
+    if (
+      current.localName === 'x-layout-frame' &&
+      (current as Element & { visible?: boolean }).visible === false
+    ) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}

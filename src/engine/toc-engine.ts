@@ -35,7 +35,7 @@ import {
   extractPlainParagraphText,
   splitInlineContentIntoBlocks,
 } from "./document-walker";
-import { resolveBookNumbering } from "./book-numbering";
+import { resolveBookDocumentEntries } from "./book-numbering";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { resolveParagraphListMarkerTexts } from "./paragraph-list-marker";
 
@@ -74,26 +74,14 @@ export const buildBookTocScope = (
   docsById: ReadonlyMap<string, DocumentData>,
   enginesById?: ReadonlyMap<string, DocumentEngine>,
 ): TocSourceScope => {
-  const numbering = resolveBookNumbering(book, docsById);
-  const scope: TocSourceDocument[] = [];
-  for (let i = 0; i < book.documents.length; i++) {
-    const entry = book.documents[i];
-    if (entry === undefined) continue;
-    const doc = docsById.get(entry.id);
-    if (doc === undefined) continue;
-    const num = numbering.documents[i];
-    const engine = enginesById?.get(entry.id);
-    scope.push({
-      doc,
-      documentId: entry.id,
-      ...(engine !== undefined && { documentEngine: engine }),
-      ...(num !== undefined && {
-        formattedPageNumbers: num.formattedPageNumbers,
-        effectivePageNumbers: num.effectivePageNumbers,
-      }),
-    });
-  }
-  return scope;
+  const { entries } = resolveBookDocumentEntries(book, docsById, enginesById);
+  return entries.map(({ entry, doc, numbering: num, engine }) => ({
+    doc,
+    documentId: entry.id,
+    ...(engine !== undefined && { documentEngine: engine }),
+    formattedPageNumbers: num.formattedPageNumbers,
+    effectivePageNumbers: num.effectivePageNumbers,
+  }));
 };
 
 export type CollectedTocEntry = {

@@ -23,6 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -52,26 +53,8 @@ colorRegistry.init({});
 
 let passed = 0;
 let failed = 0;
-const failures = [];
-
-/**
- * 검증 assertion. 성공/실패를 기록하고 결과를 콘솔에 출력한다.
- *
- * @param {string} name - 검증 항목 이름
- * @param {boolean} ok - 통과 여부
- * @param {string} [detail=''] - 실패 시 상세
- * @returns {void}
- */
-function check(name, ok, detail = '') {
-  if (ok) {
-    passed++;
-    console.log(`PASS  ${name}`);
-  } else {
-    failed++;
-    failures.push(name);
-    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 /**
  * 해석 가능 프레임 id 집합을 만든다.

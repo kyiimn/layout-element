@@ -22,46 +22,17 @@
  * @file scripts/verify-rotation-edit-v2.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5221;
 
-const BASE_URL_CANDIDATES = ['http://localhost:5175', 'http://localhost:5173'];
-
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/rotation-edit-v2.html`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Rotation Edit v2 Verify</title>');
-  } catch { return false; }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({
+  port: BASE_PORT,
+  pkgRoot,
+  probeOptions: { path: '/examples/rotation-edit-v2.html', expectedText: '<title>Rotation Edit v2 Verify</title>' },
+});
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -69,13 +40,8 @@ await page.setViewportSize({ width: 1600, height: 1000 });
 const pageErrors = [];
 page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
 
-const failures = [];
-let totalChecks = 0;
-const check = (name, ok, detail = '') => {
-  totalChecks += 1;
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
 
 await page.goto(`${baseUrl}/examples/rotation-edit-v2.html`, { waitUntil: 'networkidle' });
@@ -888,5 +854,5 @@ if (failures.length > 0) {
 }
 console.log('ALL PASS');
 await browser.close();
-if (server) server.kill();
-process.exit(0);
+await stop();
+harness.exit();

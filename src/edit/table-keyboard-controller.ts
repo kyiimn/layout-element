@@ -5,6 +5,8 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { TableCellSelection, CellCoord } from "@/types";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, TABLE_KEYBOARD_RESIZE_STEP } from "@/constants";
 import { computeTargetMinRowHeight } from "@/engine";
+import { queryAllAcrossLightAndShadow } from "@/utils/host-context";
+import { getTableSelectionCoords } from "@/utils/table-selection";
 import type { TableStructureEditor } from "./table-structure-editor";
 
 export class TableKeyboardController {
@@ -58,7 +60,7 @@ export class TableKeyboardController {
     if (!coord) return;
 
     // EditManager는 per-document 인스턴스이므로 pageEl 하위 트리만 순회한다.
-    for (const t of this._editManager.pageEl.querySelectorAll('x-layout-table')) {
+    for (const t of queryAllAcrossLightAndShadow(this._editManager.pageEl, 'x-layout-table')) {
       const otherKc = (t as LayoutTableElement).keyboardController;
       if (otherKc && otherKc !== this && otherKc.selection) {
         otherKc.selection = null;
@@ -662,7 +664,7 @@ export class TableKeyboardController {
       const cell = this._getCellAt(this._selection.focus);
       return cell ? [cell] : [];
     }
-    const coords = this._getSelectionCoords(this._selection);
+    const coords = getTableSelectionCoords(this._selection);
     const cells: LayoutTableCellElement[] = [];
     const seen = new Set<string>();
     for (const coord of coords) {
@@ -673,20 +675,6 @@ export class TableKeyboardController {
       }
     }
     return cells;
-  }
-
-  private _getSelectionCoords(selection: TableCellSelection): CellCoord[] {
-    const minRow = Math.min(selection.anchor.row, selection.focus.row);
-    const maxRow = Math.max(selection.anchor.row, selection.focus.row);
-    const minCol = Math.min(selection.anchor.col, selection.focus.col);
-    const maxCol = Math.max(selection.anchor.col, selection.focus.col);
-    const coords: CellCoord[] = [];
-    for (let r = minRow; r <= maxRow; r++) {
-      for (let c = minCol; c <= maxCol; c++) {
-        coords.push({ row: r, col: c });
-      }
-    }
-    return coords;
   }
 
   private _updateSelection(

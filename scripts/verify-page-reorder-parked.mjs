@@ -4,33 +4,20 @@
 // → mounted만 appendChild 재정렬되고 placeholder는 낡은 인덱스에 잔류
 // → _collectPagesData(DOM 순서)가 잘못된 순서를 엔진에 주입.
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const PORT = 5206;
 
-function spawnDevServer() {
-  const child = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], {
-    stdio: 'pipe',
-    detached: true,
-  });
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('dev server timeout')), 30000);
-    child.stdout.on('data', (d) => {
-      if (d.toString().includes('Local:')) { clearTimeout(timer); resolve(child); }
-    });
-  });
-}
-
-let server;
-let failures = 0;
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures++;
-};
+let stop;
+const harness = createHarness();
+const { check } = harness;
 
 try {
-  server = await spawnDevServer();
+  const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
+  stop = srv.stop;
   await sleep(1200);
 
   const browser = await launchBrowser();
@@ -109,8 +96,8 @@ try {
 
   await browser.close();
 } finally {
-  if (server) process.kill(-server.pid);
+  if (stop) await stop();
 }
 
-console.log(failures === 0 ? 'ALL PASS' : `FAILED: ${failures}`);
-process.exit(failures === 0 ? 0 : 1);
+console.log(harness.failCount === 0 ? 'ALL PASS' : `FAILED: ${harness.failCount}`);
+harness.exit();

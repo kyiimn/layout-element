@@ -286,3 +286,11 @@ export const queryAllAcrossLightAndShadow = <T extends Element = Element>(
   }
   return out;
 };
+
+/**
+ * Light DOM과 open Shadow DOM 양쪽을 가로질러 첫 번째 일치 요소를 반환한다.
+ */
+export const queryFirstAcrossLightAndShadow = <T extends Element = Element>(
+  root: Element | ShadowRoot | null | undefined,
+  selector: string,
+): T | null => queryAllAcrossLightAndShadow<T>(root, selector)[0] ?? null;

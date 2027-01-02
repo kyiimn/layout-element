@@ -313,6 +313,9 @@ export const COMPOSITION_UNDERLINE_HEIGHT_PX = "1px";
  */
 export const CURSOR_WIDTH_PX = 2;
 
+/** 인치당 밀리미터 환산 상수 (ISO 국제 인치). */
+export const MM_PER_INCH = 25.4;
+
 /**
  * pixels-per-mm 기본 폴백값 (3.78 = 96dpi / 25.4mm).
  *

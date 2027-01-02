@@ -26,36 +26,13 @@
  * @file scripts/verify-note-navigation-anchor.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 const PORT = 5246;
 
-const probe = async (url) => {
-  try {
-    const res = await fetch(`${url}/examples/bench.html`);
-    return res.ok && (await res.text()).includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-};
-let server = null;
-let baseUrl = 'http://localhost:5175';
-if (!(await probe(baseUrl))) {
-  baseUrl = 'http://localhost:5173';
-  if (!(await probe(baseUrl))) {
-    server = spawn('npx', ['vite', 'dev', '--port', String(PORT), '--strictPort'], {
-      cwd: pkgRoot, stdio: 'pipe', shell: true,
-    });
-    baseUrl = `http://localhost:${PORT}`;
-    for (let i = 0; i < 60; i++) {
-      if (await probe(baseUrl)) break;
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    if (!(await probe(baseUrl))) { server.kill(); throw new Error('vite dev not ready'); }
-  }
-}
+const pkgRoot = getPackageRoot(import.meta.url);
+const { baseUrl, stop } = await ensureDevServer({ port: PORT, pkgRoot });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -64,11 +41,8 @@ page.on('pageerror', (e) => console.error('[pageerror]', String(e?.message ?? e)
 await page.goto(`${baseUrl}/examples/bench.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const settle = async () => {
@@ -373,5 +347,5 @@ try {
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILED: ${failures.join(', ')}`);
 await browser.close();
-if (server) server.kill();
+await stop();
 process.exitCode = failures.length === 0 ? 0 : 1;

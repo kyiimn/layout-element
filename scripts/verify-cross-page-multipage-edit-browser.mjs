@@ -8,35 +8,17 @@
  * ```
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5226;
 const CANDIDATES = ['http://localhost:5175', 'http://localhost:5173'];
 
-async function probe(url) {
-  try {
-    const r = await fetch(`${url}/examples/bench.html`);
-    if (!r.ok) return false;
-    return (await r.text()).includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-let baseUrl = null; let server = null;
-for (const c of CANDIDATES) if (await probe(c)) { baseUrl = c; break; }
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], { cwd: pkgRoot, stdio: 'ignore' });
-  baseUrl = `http://localhost:${BASE_PORT}`;
-  for (let i = 0; i < 60; i++) { if (await probe(baseUrl)) break; await new Promise(r => setTimeout(r, 500)); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 function mkPage(id, pageNumber, children = []) {
   return { id, pageNumber, width: 190, height: 200, columns: 6, gap: 3,
@@ -127,7 +109,7 @@ try {
 
   await browser.close();
 } finally {
-  if (server) server.kill();
+  await stop();
 }
 
 console.log('');

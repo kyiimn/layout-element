@@ -12,6 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf')).toString('base64');
@@ -31,26 +32,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-
-/**
- * 단언 결과를 집계한다.
- *
- * @param {boolean} condition - 단언 조건
- * @param {string} message - 표시할 메시지
- * @returns {void}
- * @throws 없음
- */
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 const SYLLABLES = '가나다라마바사아자차카타파하';
 const CONTENT = SYLLABLES.repeat(40);
@@ -644,5 +627,5 @@ console.log('\nT-16. 두 lockup 재정렬 — 내부 일관성 + lockup 간 무�
   );
 }
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-process.exit(failCount > 0 ? 1 : 0);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+harness.exit();

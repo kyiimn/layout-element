@@ -18,7 +18,7 @@ import {
   isSkippableImplicitBlackPaintColorName,
 } from "@/engine/color-resolver";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { DEFAULT_HOST_STYLE_ID, ensureReusableHostStyleElement, replaceStyleSheetRules } from "@/utils/host-style";
 
 /**
  * 인라인 스타일의 변경 감지용 키. 정의된 필드만 `key=value`로 직렬화한다.
@@ -860,7 +860,6 @@ export class LayoutColumnElement extends HTMLElement {
     if (!this.isConnected) return;
 
     // Preserve existing <style> element instead of innerHTML = ''
-    const existingStyleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
 
     if (!this.model || this._index === undefined) {
       // Early return: remove line elements only, keep <style>
@@ -881,18 +880,11 @@ export class LayoutColumnElement extends HTMLElement {
     const colorRev = getActiveColorRevision();
 
     // Reuse or create <style> element
-    const styleEl = existingStyleEl || document.createElement('style');
-    if (!existingStyleEl) {
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-    }
+    const styleEl = ensureReusableHostStyleElement(this._shadowRoot, DEFAULT_HOST_STYLE_ID);
     const rulesInvalidated = styleEl.sheet && styleEl.sheet.cssRules.length === 0;
     if (styleEl.sheet && (!areStructuredValuesEqual(colStyle, this._cachedColStyle) || rulesInvalidated)) {
       this._cachedColStyle = { ...colStyle };
-      while (styleEl.sheet.cssRules.length > 0) {
-        styleEl.sheet.deleteRule(0);
-      }
-      styleEl.sheet.insertRule(":host {}", 0);
+      replaceStyleSheetRules(styleEl.sheet, [":host {}"]);
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
       rule.style.cssText = '';
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(rule.style, colStyle);
@@ -1246,7 +1238,7 @@ export class LayoutColumnElement extends HTMLElement {
     this._cachedColStyle = null;
     // 스타일 재생성이 다음 renderText에서 일어나지만, 토글 즉시 반영이 필요한
     // 경우를 위해 연결 상태에서 직접 재적용한다.
-    const styleEl = this._shadowRoot?.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
+    const styleEl = this._shadowRoot?.querySelector<HTMLStyleElement>(`style#${DEFAULT_HOST_STYLE_ID}`);
     if (styleEl?.sheet) {
       const hasRule = Array.from(styleEl.sheet.cssRules).some(
         (r): r is CSSStyleRule => r instanceof CSSStyleRule && r.selectorText === '*',

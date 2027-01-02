@@ -27,6 +27,11 @@ import { safeDeleteOwnProp } from "./spot-color/safe-record";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import { SYSTEM_SWATCH_BLACK, type TableData, type TableRowData, type TableCellData, type TableRowHeightMode, type TableRowBreakBefore, type FrameData, type PrintPostData, type PrintPostBorderEdge, type PrintPostDiagonal, type TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
+import {
+  appendFrameToContainer,
+  findOwningPageEngine,
+  type ContainerTreeGuards,
+} from "./container-tree-ops";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { PageEngine } from "./page-engine";
 import type { TextFrameEngine } from "./text-frame-engine";
@@ -37,6 +42,12 @@ import type { AbsTransform } from "./affine-transform";
 import { applyTransform, composeTransform, translationTransform, transformSegment } from "./affine-transform";
 import { intersectPrintClipRect, isPrintRotated, resolvePrintRotationField } from "./print-geometry";
 import { checkTextWrapMm } from "./overlap-engine";
+
+const TABLE_TREE_GUARDS: ContainerTreeGuards<FrameEngine, FrameEngine, PageEngine, TableCellEngine> = {
+  isFrameContainer: (node): node is FrameEngine => node instanceof FrameEngine,
+  isPageContainer: (node): node is PageEngine => node instanceof PageEngine,
+  isTableCellContainer: (node): node is TableCellEngine => node instanceof TableCellEngine,
+};
 
 /** 부모 테이블 부재 시의 항등 변환 폴백 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다. */
 const IDENTITY_TRANSFORM_FALLBACK: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -272,29 +283,32 @@ export class TableCellEngine {
     this._dirty = false;
   }
 
+  /** @internal */
+  _detachFrameEngineWithoutReparent(frame: FrameEngine): void {
+    if (this._frameEngine === frame) {
+      this._frameEngine = null;
+      this._generation++;
+      this._dirty = true;
+    }
+  }
+
+  /** @internal */
+  _attachFrameEngineDirect(frame: FrameEngine): void {
+    this._frameEngine = frame;
+    this._generation++;
+    this._dirty = true;
+  }
+
   /** 셀 내용 프레임 엔진 */
   get frameEngine(): FrameEngine | null { return this._frameEngine; }
   set frameEngine(engine: FrameEngine | null) {
-    if (engine !== null && engine.parent !== this) {
-      const oldParent = engine.parent;
-      const frameData = engine.data;
-      if (oldParent instanceof FrameEngine) {
-        const children = oldParent.childEngines;
-        const idx = children.indexOf(engine);
-        if (idx >= 0) children.splice(idx, 1);
-        if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
-      } else if (oldParent instanceof PageEngine) {
-        const idx = oldParent.childFrameEngines.indexOf(engine);
-        if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
-        if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
-      } else if (oldParent instanceof TableCellEngine) {
-        if (oldParent._frameEngine === engine) oldParent._frameEngine = null;
-      }
-      engine.parent = this;
+    if (engine === null) {
+      this._frameEngine = null;
+      this._generation++;
+      this._dirty = true;
+      return;
     }
-    this._frameEngine = engine;
-    this._generation++;
-    this._dirty = true;
+    appendFrameToContainer(engine, this, TABLE_TREE_GUARDS);
   }
 
   /**
@@ -316,7 +330,7 @@ export class TableCellEngine {
    * 다른 부모에 속해 있던 프레임인 경우 reparent된다.
    */
   appendChildFrameEngine(frameEngine: FrameEngine): void {
-    this.frameEngine = frameEngine;
+    appendFrameToContainer(frameEngine, this, TABLE_TREE_GUARDS);
   }
 
   /**
@@ -764,19 +778,7 @@ export class TableEngine {
    * @throws 없음
    */
   private _findPageEngine(): PageEngine | null {
-    let p: import("./types").FrameEngineParent = this._parentFrame;
-    while (!(p instanceof PageEngine)) {
-      if (p instanceof FrameEngine) {
-        p = p.parent;
-      } else if (p instanceof TableCellEngine) {
-        const owner = p.parentFrame;
-        if (!owner) return null;
-        p = owner.parent;
-      } else {
-        return null;
-      }
-    }
-    return p;
+    return findOwningPageEngine(this._parentFrame, TABLE_TREE_GUARDS);
   }
 
   /**

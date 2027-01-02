@@ -26,6 +26,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -41,17 +42,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
@@ -306,5 +298,5 @@ console.log('\nTest 5: 오버랩 + 큰 글자 혼합 — 전 visible 글자가 �
   assert(inOverlay === 0, `visible 글자 중 하단 오버랩 영역 교차 0개 (got ${inOverlay})`);
 }
 
-console.log(`\n=== 결과: ${passCount} PASS / ${failCount} FAIL ===\n`);
-if (failCount > 0) process.exit(1);
+console.log(`\n=== 결과: ${harness.passCount} PASS / ${harness.failCount} FAIL ===\n`);
+if (harness.failCount > 0) process.exit(1);

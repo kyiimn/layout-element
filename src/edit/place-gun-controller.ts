@@ -5,8 +5,9 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid, screenPointToContainerMm } from "@/utils";
-import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid } from "@/utils";
+import { DEFAULT_IMAGE_DPI, MM_PER_INCH, Z_INDEX_INSERT_PREVIEW } from "@/constants";
+import { getNextLayoutZIndex, screenToContainerMmWithPadding } from "./container-geometry";
 import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "@/engine";
 import type {
   PlaceGunItem,
@@ -1248,8 +1249,8 @@ export class PlaceGunController {
     void frame;
     const data = imageEl.data;
     const dpi = image.dpi || data.dpi || DEFAULT_IMAGE_DPI;
-    const origWidthMm = (image.width / dpi) * 25.4;
-    const origHeightMm = (image.height / dpi) * 25.4;
+    const origWidthMm = (image.width / dpi) * MM_PER_INCH;
+    const origHeightMm = (image.height / dpi) * MM_PER_INCH;
 
     imageEl.data = {
       ...data,
@@ -1383,12 +1384,12 @@ export class PlaceGunController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    const mapped = screenPointToContainerMm(
+    return screenToContainerMmWithPadding(
       container, clientX, clientY,
       (px) => manager.screenPxToMm(px),
       containerPaddingLeft, containerPaddingTop,
+      { clampNonNegative: true },
     );
-    return { left: Math.max(0, mapped.left), top: Math.max(0, mapped.top) };
   }
 
   /**
@@ -1422,14 +1423,7 @@ export class PlaceGunController {
    * @returns 새 frame의 zIndex
    */
   private _getNextZIndex(container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): number {
-    const items = container.items;
-    if (items.length === 0) return 1;
-    const maxZ = Math.max(...items.map(i => {
-      const z = i.zIndex ?? 0;
-      if (z === Z_INDEX_ROLE_AD || z === Z_INDEX_ROLE_HEADER) return 0;
-      return z;
-    }));
-    return Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
+    return getNextLayoutZIndex(container.items);
   }
 
   /**

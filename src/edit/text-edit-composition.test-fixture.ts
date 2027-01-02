@@ -3,7 +3,7 @@ import "@/components";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { TextFrameEngine } from "@/engine/text-frame-engine";
-import { FontLoader } from "@/resource/font-loader";
+import { getDefaultFontLoader } from "@/utils/host-context";
 import type { DocumentData, TextInlineData } from "@/types";
 import { EditManager } from "./edit-manager";
 
@@ -32,7 +32,7 @@ const ensureJsdomShims = (): void => {
     rect: () => {},
     setTransform: () => {},
   } as unknown as CanvasRenderingContext2D);
-  const fontLoader = FontLoader.getInstance();
+  const fontLoader = getDefaultFontLoader();
   vi.spyOn(fontLoader, "ready", "get").mockReturnValue(true);
   vi.spyOn(fontLoader, "getParsedFont").mockReturnValue(null);
   vi.spyOn(fontLoader, "getFontFamily").mockReturnValue("sans-serif");

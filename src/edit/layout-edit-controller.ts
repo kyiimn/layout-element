@@ -1,4 +1,4 @@
-import { Z_INDEX_MAX_LAYOUT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
+import { getNextLayoutZIndex } from "./container-geometry";
 import { FramePosition } from "@/types";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -720,15 +720,13 @@ export class LayoutEditController {
       const siblings = Array.from(parent.children).filter(
         (c): c is LayoutFrameElement => c instanceof LayoutFrameElement && c !== target,
       );
-      const maxZ = siblings
-        .filter((c) => !c.lock && (c.zIndex ?? 0) < Z_INDEX_MAX_LAYOUT)
-        .reduce((max, c) => Math.max(max, c.zIndex ?? 0), 0);
+      const nextZ = getNextLayoutZIndex(siblings, { exclude: target, excludeLocked: true });
       // extractData의 children은 자식 엔진 id를 보유한다 — 루트만 교체하면
       // 전역 id 중복(DOM·엔진 조회·data reconcile 키)이 생기므로 전 자손 재발급.
       const cloned = stripLockupIds(cloneFrameDataWithNewIds(data));
       const newData: FrameData = {
         ...cloned,
-        zIndex: Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT),
+        zIndex: nextZ,
       };
       const created = parent.appendChildData(newData);
       if (created instanceof LayoutFrameElement) {
@@ -2058,14 +2056,7 @@ export class LayoutEditController {
       }
     }
 
-    const maxZ = newContainer.items.length === 0
-      ? 0
-      : Math.max(...newContainer.items.map(item => {
-        const z = item.zIndex ?? 0;
-        if (z === Z_INDEX_ROLE_AD || z === Z_INDEX_ROLE_HEADER) return 0;
-        return z;
-      }));
-    const sharedZIndex = Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
+    const sharedZIndex = getNextLayoutZIndex(newContainer.items);
 
     const previousParent = frame.parentElement as HTMLElement | null;
     const previousParentId = manager.getLockup(context.uid)?.parentId;
@@ -4486,15 +4477,7 @@ export class LayoutEditController {
 
     // 새 컨테이너 내에서 가장 높은 z-index + 1 (최댓값 Z_INDEX_MAX_LAYOUT 제한)
     // role=ad/header 고정 z-index(91000/91001)는 계산에서 제외
-    const siblings = newContainer.items;
-    const maxZ = siblings.length === 0
-      ? 0
-      : Math.max(...siblings.map(i => {
-        const z = i.zIndex ?? 0;
-        if (z === Z_INDEX_ROLE_AD || z === Z_INDEX_ROLE_HEADER) return 0;
-        return z;
-      }));
-    const newZIndex = Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
+    const newZIndex = getNextLayoutZIndex(newContainer.items);
 
     // 원래 position 유지: static은 static으로 스냅, absolute는 absolute로 좌표 변환
     if (frameData.position === 'static' && newContainer.model) {

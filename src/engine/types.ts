@@ -330,6 +330,8 @@ export type FrameEngineParent = {
 export type FontLoaderEngine = {
   /** 초기화 완료 여부 */
   readonly ready: boolean;
+  /** 폰트 목록/파싱 결과가 변경될 때마다 단조 증가하는 리비전 */
+  readonly revision?: number;
   /**
    * 폰트 배열로 초기화한다.
    * @param fonts - 폰트 메타데이터 + base64Data/ttfFilename

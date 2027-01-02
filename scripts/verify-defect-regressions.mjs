@@ -26,19 +26,10 @@ import { ColorRegistryEngineImpl } from '../src/engine/color-registry-engine.ts'
 import { FontLoaderEngineImpl } from '../src/engine/font-loader-engine.ts';
 import { applyTextReplacements } from '../src/engine/layout-document.ts';
 import { removeStyleFieldInRange } from '../src/edit/run-map.ts';
+import { createHarness } from './lib/harness.mjs';
 
-let failures = 0;
-/**
- * 단일 검증 항목을 출력·집계한다.
- * @param {string} name - 항목명
- * @param {boolean} ok - 판정
- * @param {string} detail - 실패 상세
- * @returns {void}
- */
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures++;
-};
+const harness = createHarness();
+const { check } = harness;
 
 const colorRegistry = {
   get: () => ({ c: 0, m: 0, y: 0, k: 255 }),
@@ -311,5 +302,5 @@ const makeLine = (parts, extra = {}) => ({
   check('문단 fontFamily 폴백 — ascent', Math.abs(ascent - 3.2) < 1e-9, `a=${ascent} (기대 3.2, 첫 폰트면 2.8)`);
 }
 
-console.log(`\n=== 결과: ${failures === 0 ? 'ALL PASS' : `${failures} FAIL`} ===`);
-process.exit(failures === 0 ? 0 : 1);
+console.log(`\n=== 결과: ${harness.failCount === 0 ? 'ALL PASS' : `${harness.failCount} FAIL`} ===`);
+harness.exit();

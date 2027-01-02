@@ -6,33 +6,20 @@
 // (사용자 보고: 지면편집 사이드바 동기화 이탈 + 스프레드 변경 시 페이지 소실)
 // 수정: adoptPageEngines가 마운트 + park 페이지 엔진을 pageNumber 순서로 편입.
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const PORT = 5213;
 
-function spawnDevServer() {
-  const child = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], {
-    stdio: 'pipe',
-    detached: true,
-  });
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('dev server timeout')), 30000);
-    child.stdout.on('data', (d) => {
-      if (d.toString().includes('Local:')) { clearTimeout(t); resolve(child); }
-    });
-  });
-}
-
-let server;
-let failures = 0;
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures++;
-};
+let stop;
+const harness = createHarness();
+const { check } = harness;
 
 try {
-  server = await spawnDevServer();
+  const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
+  stop = srv.stop;
   await sleep(1200);
 
   const browser = await launchBrowser();
@@ -241,8 +228,8 @@ try {
 
   await browser.close();
 } finally {
-  if (server) process.kill(-server.pid);
+  if (stop) await stop();
 }
 
-console.log(failures === 0 ? 'ALL PASS' : `FAILED: ${failures}`);
-process.exit(failures === 0 ? 0 : 1);
+console.log(harness.failCount === 0 ? 'ALL PASS' : `FAILED: ${harness.failCount}`);
+harness.exit();

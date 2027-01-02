@@ -20,9 +20,10 @@ import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
-import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment } from "@/utils/thread-connector";
+import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment, isThreadFrameHidden } from "@/utils/thread-connector";
+import { handleLayoutWindowKeydown } from "@/utils/host-keydown";
 import { measurePpm } from "@/utils/measure-ppm";
-import { resolveHostColorRegistry, resolveHostFontLoader } from "@/utils/host-context";
+import { queryAllAcrossLightAndShadow, resolveHostColorRegistry, resolveHostFontLoader } from "@/utils/host-context";
 import { genUUID, transformMmRectCorners } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 
@@ -52,6 +53,10 @@ export class FontLoaderSingletonAdapter implements FontLoaderEngine {
 
   get ready(): boolean {
     return this._fl.ready;
+  }
+
+  get revision(): number {
+    return this._fl.revision;
   }
 
   async init(fonts: Font[]): Promise<void> {
@@ -574,39 +579,18 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       frame instanceof HTMLElement && frame.closest('x-layout-td')
     );
 
-    if (event.key === 'F5') {
-      if (this.editManager.layoutEditMode && (inTable || hasSelectedFrameInTd)) {
-        event.preventDefault();
-      }
-    }
-    if (event.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-      if (!hasSelectedFrameInTd) return;
-      const focusedTable = this._findFocusedTable();
-      if (focusedTable) {
+    handleLayoutWindowKeydown(event, {
+      layoutEditMode: this.editManager.layoutEditMode,
+      inTable,
+      hasSelectedFrameInTd,
+      hasFocusedTableSelection: () => {
+        const focusedTable = this._findFocusedTable();
+        if (!focusedTable) return false;
         const kc = (focusedTable as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
-        if (kc && kc.selection) {
-          event.preventDefault();
-        }
-      }
-    }
-    if (event.key === 'Tab') {
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLButtonElement || active instanceof HTMLSelectElement) {
-        return;
-      }
-      // textFrame shadow DOM 내부의 편집 textarea: activeElement은 host로
-      // retarget되므로 위 검사를 통과한다. composedPath()[0]이 실제 이벤트
-      // 대상(편집 textarea)인지 검사하여 TextEditController가 Tab을 처리하게 한다.
-      const target = event.composedPath()[0];
-      if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
-        return;
-      }
-      const handled = this.editManager.navigateByTab(event.shiftKey);
-      if (handled) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    }
+        return Boolean(kc && kc.selection);
+      },
+      navigateByTab: (shiftKey) => this.editManager.navigateByTab(shiftKey),
+    });
   };
 
   private _findFocusedTable(): LayoutTableElement | null {
@@ -739,7 +723,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
             // 디바운스) 소유 PE를 건너뛰지만 parked 요소는 컨트롤러가 destroy된
             // detached 상태라 소유 경쟁이 없으므로 layoutText()로 커밋한다.
             this._engine?.ensureCommitted();
-            for (const p of parked.element.querySelectorAll('x-layout-text-frame')) {
+            for (const p of queryAllAcrossLightAndShadow(parked.element, 'x-layout-text-frame')) {
               const eng = (p as LayoutTextFrameElement).engine;
               if (eng?.hasPendingChanges) eng.layoutText();
             }
@@ -1097,7 +1081,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);
       // 숨김 프레임(자신 또는 조상) 세그먼트는 생략한다 — parked 생략과 동일한 필터.
-      if (this._isThreadFrameHidden(fromFrame) || this._isThreadFrameHidden(toFrame)) continue;
+      if (isThreadFrameHidden(fromFrame) || isThreadFrameHidden(toFrame)) continue;
       const fromPoint = this._threadPortPoint(fromFrame, 'out');
       const toPoint = this._threadPortPoint(toFrame, 'in');
       if (fromPoint === null || toPoint === null) continue;
@@ -1108,25 +1092,6 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         this._drawThreadSegment(layer, fromPoint, toPoint);
       }
     }
-  }
-
-  /**
-   * 프레임 자신 또는 조상 프레임이 숨김인지 판정한다 (연결선 세그먼트 유효성).
-   *
-   * `display: none` 하위의 프레임은 엔진 좌표가 남아 있어 세그먼트가 허공에
-   * 그려질 수 있으므로 DOM 조상 체인으로 판정한다 (docs/EDITING_LAYOUT.md §15, R-V2).
-   *
-   * @param frame - 판정 대상 프레임 요소
-   * @returns 숨김이면 true
-   * @throws 없음
-   */
-  private _isThreadFrameHidden(frame: Element): boolean {
-    let current: Element | null = frame;
-    while (current) {
-      if (current.localName === 'x-layout-frame' && (current as LayoutFrameElement).visible === false) return true;
-      current = current.parentElement;
-    }
-    return false;
   }
 
   /**
@@ -2100,7 +2065,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     });
     this._renderMarginGuide();
     this._renderUserGuides();
-    for (const tf of this.querySelectorAll('x-layout-text-frame')) {
+    for (const tf of queryAllAcrossLightAndShadow(this, 'x-layout-text-frame')) {
       const tfEl = tf as { model?: { hasVariableRects?: boolean }; render?: () => void };
       if (tfEl.model?.hasVariableRects) {
         tfEl.render?.();

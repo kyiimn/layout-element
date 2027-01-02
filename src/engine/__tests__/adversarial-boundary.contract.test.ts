@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { normalizeBookData } from "../book-normalize";
 import { normalizeDocumentData } from "../document-normalize";
-import { ColorResolver } from "../color-resolver";
+import { ColorResolver, sanitizeSwatchForSerialization } from "../color-resolver";
+import { isZeroInkPrintColorSpec } from "../spot-color/plate-identity";
 import {
   countSwatchReferences,
   mergeColorsInDocumentData,
@@ -9,7 +10,7 @@ import {
   replaceColorInDocumentData,
 } from "../color-references";
 import { detectBookSyncDrift, synchronizeBookDocument } from "../book-sync";
-import { resolveSurfacePaint } from "../spot-color/surface-paint-engine";
+import { resolveHostOverprintActive, resolveSurfacePaint } from "../spot-color/surface-paint-engine";
 import {
   resolveInkAliasTarget,
   sanitizeInkManagerConfig,
@@ -345,6 +346,50 @@ describe("adversarial-boundary contract harness (WU-16 / PU-08)", () => {
         backend,
       ),
     ).not.toThrow();
+    assertNoPrototypePollution();
+  });
+
+  it("NG-06: sanitizeSwatchForSerialization does not leak throwing ownKeys Proxy errors", () => {
+    const throwingOwnKeysProxy = new Proxy(
+      { kind: "base" },
+      {
+        ownKeys() {
+          throw new Error("ownKeys boom");
+        },
+      },
+    );
+    try {
+      sanitizeSwatchForSerialization(throwingOwnKeysProxy as never);
+    } catch (err) {
+      expect(String(err)).not.toContain("ownKeys boom");
+    }
+    assertNoPrototypePollution();
+  });
+
+  it("NG-06: isZeroInkPrintColorSpec survives revokedProxy colorants", () => {
+    expect(() =>
+      isZeroInkPrintColorSpec({
+        kind: "devicen",
+        colorants: makeRevokedProxy() as never,
+      } as never),
+    ).not.toThrow();
+    expect(
+      isZeroInkPrintColorSpec({
+        kind: "devicen",
+        colorants: makeRevokedProxy() as never,
+      } as never),
+    ).toBe(false);
+    assertNoPrototypePollution();
+  });
+
+  it("NG-06: resolveHostOverprintActive survives revokedProxy channels", () => {
+    expect(() => resolveHostOverprintActive(makeRevokedProxy() as never)).not.toThrow();
+    expect(resolveHostOverprintActive(makeRevokedProxy() as never)).toBe(false);
+    assertNoPrototypePollution();
+  });
+
+  it("NG-06: normalizeDocumentData survives revokedProxy root", () => {
+    expect(() => normalizeDocumentData(makeRevokedProxy() as never)).not.toThrow();
     assertNoPrototypePollution();
   });
 });

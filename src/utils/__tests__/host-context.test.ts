@@ -5,6 +5,8 @@ import { ColorRegistry } from "@/resource/color-registry";
 import { applyDomBackgroundPaint } from "@/utils/dom-paint-applier";
 import {
   findHostDocument,
+  queryAllAcrossLightAndShadow,
+  queryFirstAcrossLightAndShadow,
   resolveHostColorRegistry,
   resolveHostPpm,
 } from "@/utils/host-context";
@@ -129,5 +131,20 @@ describe("host-context", () => {
 
     expect(findHostDocument(tableEl)).toBe(doc);
     expect(findHostDocument(tfEl)).toBe(doc);
+  });
+
+  it("queryFirstAcrossLightAndShadow returns first match from light or shadow DOM (NG-14)", () => {
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "open" });
+    const shadowMatch = document.createElement("x-layout-canvas");
+    shadow.appendChild(shadowMatch);
+
+    expect(queryFirstAcrossLightAndShadow(host, "x-layout-canvas")).toBe(shadowMatch);
+    expect(queryAllAcrossLightAndShadow(host, "x-layout-canvas")).toEqual([shadowMatch]);
+
+    const lightMatch = document.createElement("x-layout-canvas");
+    host.appendChild(lightMatch);
+    expect(queryFirstAcrossLightAndShadow(host, "x-layout-canvas")).toBe(lightMatch);
+    expect(queryFirstAcrossLightAndShadow(host, "x-layout-missing")).toBeNull();
   });
 });

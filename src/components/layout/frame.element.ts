@@ -1,4 +1,4 @@
-import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
 import { opacityToHex } from "@/engine/color-conversion";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import { isPositiveFiniteNumber, isSkippableShapePaintColorName, maxPositiveFiniteMm } from "@/engine/color-resolver";
@@ -16,7 +16,8 @@ import { LayoutTableCellElement } from "./td.element";
 import { FrameEngine, PageEngine, GridCalculatorEngine, TextFrameEngine, ImageEngine, TableEngine, TableCellEngine, buildRowTable, rowPagesOf, convertSpanDescriptor, resolveCrossPage } from "@/engine";
 import type { FrameEngineParent, FrameBuildContext, DocumentEngine } from "@/engine";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
+import { getNextLayoutZIndex } from "@/edit/container-geometry";
 
 /**
  * 드래그/리사이즈 중 한 번이라도 오버랩된 단락 집합.
@@ -568,68 +569,50 @@ export class LayoutFrameElement extends HTMLElement {
   private _applyStyle() {
     if (!this.isConnected || !this.parentModel) return;
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
-
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-
-      styleEl.sheet.insertRule(":host {}", 0);
-      styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="top"] { top: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="bottom"] { bottom: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="left"] { left: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="right"] { right: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="nw"] { top: -4px; left: -4px; cursor: nwse-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="ne"] { top: -4px; right: -4px; cursor: nesw-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="sw"] { bottom: -4px; left: -4px; cursor: nesw-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="se"] { bottom: -4px; right: -4px; cursor: nwse-resize; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="start"] { left: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="end"] { right: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) { border: none !important; outline: none !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) .empty-guide { display: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; cursor: grab; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 152, 0, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .type-label:active, :host([editable-layout][hovered]) .type-label:active { cursor: grabbing; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([td-static]) .type-label { cursor: default; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) .type-label { background: rgba(255, 0, 0, 0.85); cursor: default; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([text-focused]) .type-label { display: none; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn:hover { opacity: 1; } }', styleEl.sheet.cssRules.length);
-      // 완전히 비어 있는 프레임(자식 없음)의 안내선 X — SVG 두 대각선을 회색으로 그려
-      // "내용이 비어 있음"을 표시한다. pointer-events는 none이라 편집 이벤트를 가로채지 않는다.
-      styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-align-key-object]) { outline: 2.5px solid #1d4ed8 !important; outline-offset: 1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-low-opacity][selected]), :host([data-low-opacity][hovered]) { opacity: 0.25 !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="image"][show-placeholder-borders])::before { content: "P·I"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #0891b2; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
-
-      const threadPortRules = [
+    const sheet = ensureHostStyleSheet(
+      this._shadowRoot,
+      [
+        ":host {}",
+        '@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }',
+        '@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }',
+        '@media screen { :host([td-static]) .resize-handle { display: none !important; } }',
+        '@media screen { .resize-handle[data-handle="top"] { top: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }',
+        '@media screen { .resize-handle[data-handle="bottom"] { bottom: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }',
+        '@media screen { .resize-handle[data-handle="left"] { left: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }',
+        '@media screen { .resize-handle[data-handle="right"] { right: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }',
+        '@media screen { .resize-handle[data-handle="nw"] { top: -4px; left: -4px; cursor: nwse-resize; } }',
+        '@media screen { .resize-handle[data-handle="ne"] { top: -4px; right: -4px; cursor: nesw-resize; } }',
+        '@media screen { .resize-handle[data-handle="sw"] { bottom: -4px; left: -4px; cursor: nesw-resize; } }',
+        '@media screen { .resize-handle[data-handle="se"] { bottom: -4px; right: -4px; cursor: nwse-resize; } }',
+        '@media screen { .resize-handle[data-handle="start"] { left: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }',
+        '@media screen { .resize-handle[data-handle="end"] { right: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }',
+        '@media screen { :host([data-line-shape]) { border: none !important; outline: none !important; box-shadow: none !important; } }',
+        '@media screen { :host([data-line-shape]) .empty-guide { display: none !important; } }',
+        '@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; cursor: grab; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }',
+        '@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); cursor: grab; } }',
+        '@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); cursor: grab; } }',
+        '@media screen { :host([reparent-target]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 152, 0, 0.85); cursor: grab; } }',
+        '@media screen { :host([editable-layout][selected]) .type-label:active, :host([editable-layout][hovered]) .type-label:active { cursor: grabbing; } }',
+        '@media screen { :host([td-static]) .type-label { cursor: default; } }',
+        '@media screen { :host([td-static][selected]) .type-label { background: rgba(255, 0, 0, 0.85); cursor: default; } }',
+        '@media screen { :host([text-focused]) .type-label { display: none; } }',
+        '@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }',
+        '@media screen { .type-label .parent-btn:hover { opacity: 1; } }',
+        '@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }',
+        '@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }',
+        '@media screen { :host([lockup-selected]) { box-shadow: none !important; } }',
+        '@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }',
+        '@media screen { :host([data-align-key-object]) { outline: 2.5px solid #1d4ed8 !important; outline-offset: 1px !important; box-shadow: none !important; } }',
+        '@media screen { :host([data-low-opacity][selected]), :host([data-low-opacity][hovered]) { opacity: 0.25 !important; } }',
+        `@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`,
+        `@media screen { :host([data-master-primary="image"][show-placeholder-borders])::before { content: "P·I"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #0891b2; pointer-events: none; } }`,
         `@media screen { .thread-port { position: absolute; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #4a90d9; background: #ffffff; border-radius: 2px; z-index: ${Z_INDEX_THREAD_PORT}; pointer-events: auto; display: none; cursor: crosshair; } }`,
         '@media screen { .thread-port::after { content: ""; position: absolute; inset: -4px; } }',
         '@media screen { :host([selected]) .thread-port { display: block; } }',
-        // 선택 없이도(기본 선택 모드) 포트를 호버로 노출해 드래그 체결을 바로 시작할
-        // 수 있게 한다 — in-port는 아래 empty 규칙(!important)이 여전히 우선한다.
         '@media screen { :host(:hover) .thread-port { display: block; } }',
         '@media screen { :host([thread-linking]) .thread-port { display: block; } }',
         '@media screen { :host([td-static]) .thread-port { display: none !important; } }',
-        // in-port는 "이전 프레임과 연결됨" 지표 전용이다 — 미연결(empty) 시 숨긴다.
         '@media screen { .thread-port[data-port-kind="in"][data-port-state="empty"] { display: none !important; } }',
-        // 리사이저(모서리 핸들)를 가리지 않도록 in-port는 상단에서 20%, out-port는
-        // 하단에서 20%(= 상단 80%) 위치에 둔다 (포트 10px의 중심을 기준).
         '@media screen { .thread-port[data-port-kind="in"] { left: -5px; top: calc(20% - 5px); } }',
         '@media screen { .thread-port[data-port-kind="out"] { right: -5px; bottom: calc(20% - 5px); } }',
         '@media screen { .thread-port[data-port-state="linked"] { background: #4a90d9; } }',
@@ -637,14 +620,11 @@ export class LayoutFrameElement extends HTMLElement {
         '@media screen { .thread-port[data-port-state="overset"]::before { content: "+"; position: absolute; inset: 0; color: #ffffff; font-size: 10px; line-height: 8px; text-align: center; } }',
         '@media screen { .thread-port[data-port-state="source"] { background: #ffb300; border-color: #ffb300; } }',
         '@media screen { :host([thread-link-target]) { outline: #4a90d9 dashed 2px !important; outline-offset: -2px !important; box-shadow: none !important; } }',
-      ];
-      for (const rule of threadPortRules) {
-        styleEl.sheet.insertRule(rule, styleEl.sheet.cssRules.length);
-      }
+      ],
+      { ensureSlot: true },
+    );
 
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
+    if (true) {
 
       if (!this._labelEl) {
         this._labelEl = document.createElement('div');
@@ -718,7 +698,7 @@ export class LayoutFrameElement extends HTMLElement {
       ? `${tdParent!.paddingTop}mm`
       : `${span ? this.absTop : this.relTop}mm`;
 
-    const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
+    const hostRule = sheet.cssRules[0] as CSSStyleRule;
     const hostStyle: Partial<CSSStyleDeclaration> = {
       display: this._visible === false ? 'none' : 'inline-block',
       boxSizing: 'border-box',
@@ -2968,18 +2948,7 @@ export class LayoutFrameElement extends HTMLElement {
     const isOverrideRole = (normalized === 'ad' || normalized === 'header');
     if (wasOverrideRole && !isOverrideRole) {
       const parent = this.parentElement as LayoutFrameElement | LayoutPageElement | null;
-      const siblings = parent?.items ?? [];
-      const maxZ = siblings.length === 0
-        ? 0
-        : Math.max(...siblings
-          .filter(s => s !== this)
-          .map(s => {
-            const z = s.zIndex;
-            if (z === Z_INDEX_ROLE_AD || z === Z_INDEX_ROLE_HEADER) return 0;
-            return z ?? 0;
-          })
-        );
-      this._zIndex = Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
+      this._zIndex = getNextLayoutZIndex(parent?.items, { exclude: this });
     }
 
     if (value === null || value === undefined || value === 'none') {

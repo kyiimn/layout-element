@@ -30,13 +30,11 @@
  * @file scripts/verify-visual-render.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5197;
 
 // 라이브 서버 후보 (layout-element dev server 우선).
@@ -59,44 +57,7 @@ const BASE_URL_CANDIDATES = [
  * @param {string} url - 후보 base URL
  * @returns {Promise<boolean>} demo 페이지 서빙 여부
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/index.html`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Layout Element Demo</title>');
-  } catch { return false; }
-}
-
-/** 스폰한 vite 서버가 응답할 때까지 폴링한다. 최대 30초. */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  // 자체 스폰 fallback — 어느 포트에도 layout-element 서버가 없으면 직접 기동한다.
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot,
-    stdio: 'pipe',
-    shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) {
-    baseUrl = spawnedUrl;
-  } else {
-    server.kill();
-    throw new Error(`vite dev server not ready on ${spawnedUrl}`);
-  }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: '/examples/index.html', expectedText: '<title>Layout Element Demo</title>' } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -113,14 +74,8 @@ await page.waitForFunction(
 ).catch(() => { /* proceed — failures will be reported per-check */ });
 await page.waitForTimeout(2_000);
 
-let passCount = 0;
-let failCount = 0;
-const check = (name, ok, detail = '') => {
-  const mark = ok ? 'PASS' : 'FAIL';
-  console.log(`${ok ? '✓' : '✗'} ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else failCount++;
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 /** 컬럼 shadow DOM에서 화면에 실제로 보이는 span rect 목록을 수집한다. */
 const collectVisibleCharRects = (paraSelector) => page.evaluate((sel) => {
@@ -396,11 +351,11 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 
 await browser.close();
 // 자체 스폰한 서버만 종료한다 (외부 라이브 서버는 건드리지 않음).
-if (server) server.kill();
+await stop();
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===\n`);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===\n`);
 if (pageErrors.length > 0) {
-  failCount += pageErrors.length;
+  harness.failCount += pageErrors.length;
   console.error(`=== pageerror ${pageErrors.length}건: ${pageErrors.slice(0, 3).join(' | ')} ===`);
 }
-if (failCount > 0) process.exit(1);
+if (harness.failCount > 0) process.exit(1);

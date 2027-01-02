@@ -1,5 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER } from "@/constants";
-import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment } from "@/utils/thread-connector";
+import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment, isThreadFrameHidden } from "@/utils/thread-connector";
+import { handleLayoutWindowKeydown } from "@/utils/host-keydown";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition, MixedInkGroupDef, InkManagerConfig } from "@/types";
 import { normalizeDocumentData } from "@/engine";
 import { isPositiveFiniteNumber } from "@/engine/color-resolver";
@@ -21,7 +22,7 @@ import type { PageMountManager } from "@/utils/page-mount-manager";
 import { measurePpm } from "@/utils/measure-ppm";
 import { getDefaultColorRegistry, getDefaultFontLoader, queryAllAcrossLightAndShadow } from "@/utils/host-context";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
 
 /** 문서 배열 순서 페이지 엔트리 — `_collectPageEntries` 반환형 (마운트 + parked). */
 type CollectedPageEntry = {
@@ -329,26 +330,22 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       frame instanceof HTMLElement && frame.closest('x-layout-td')
     );
 
-    if (event.key === 'F5') {
-      if (this._editManager.layoutEditMode && (inTable || hasSelectedFrameInTd)) {
-        event.preventDefault();
-      }
-    }
-    if (event.key === 'Tab') {
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLButtonElement || active instanceof HTMLSelectElement) {
-        return;
-      }
-      const target = event.composedPath()[0];
-      if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
-        return;
-      }
-      const handled = this._editManager.navigateByTab(event.shiftKey);
-      if (handled) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    }
+    handleLayoutWindowKeydown(event, {
+      layoutEditMode: this._editManager.layoutEditMode,
+      inTable,
+      hasSelectedFrameInTd,
+      hasFocusedTableSelection: () => {
+        const focused = this._editManager.focusedTextFrame;
+        if (!focused) return false;
+        const td = focused.closest('x-layout-td');
+        if (!td) return false;
+        const table = td.closest('x-layout-table');
+        if (!table) return false;
+        const kc = (table as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
+        return Boolean(kc && kc.selection);
+      },
+      navigateByTab: (shiftKey) => this._editManager.navigateByTab(shiftKey),
+    });
   };
 
   /**
@@ -1002,22 +999,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _applyStyle() {
     if (!this.isConnected) return;
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
-
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-      styleEl.sheet.insertRule(":host { display: block; position: relative; width: fit-content; height: fit-content; }", 0);
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
-    }
+    ensureHostStyleSheet(
+      this._shadowRoot,
+      [":host { display: block; position: relative; width: fit-content; height: fit-content; }"],
+      { ensureSlot: true },
+    );
   }
 
   get items(): LayoutPageElement[] {
@@ -1340,7 +1326,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
             // 직접 DOM 변이 폴백이다 (ID 집합이 다를 때만 재구축).
             parked.element._syncParkedChildrenToEngine();
             parked.element.engine?.ensureCommitted();
-            for (const p of parked.element.querySelectorAll('x-layout-text-frame')) {
+            for (const p of queryAllAcrossLightAndShadow(parked.element, 'x-layout-text-frame')) {
               const eng = (p as LayoutTextFrameElement).engine;
               if (eng?.hasPendingChanges) eng.layoutText();
             }
@@ -1392,7 +1378,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const ids = changedIds ?? this._engine?.consumeLastListCounterChangedIds();
     if (!ids || ids.length === 0) return;
     const idSet = new Set(ids);
-    for (const el of this.querySelectorAll('x-layout-text-frame')) {
+    for (const el of queryAllAcrossLightAndShadow(this, 'x-layout-text-frame')) {
       const tf = el as LayoutTextFrameElement;
       if (tf.id && idSet.has(tf.id)) {
         tf.render();
@@ -1470,7 +1456,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (fromPage === null || toPage === null || fromPage === toPage) continue;
       // 숨김 프레임(자신 또는 조상)은 rect가 0이 되어 원점으로 선이 뻗는다 —
       // 세그먼트 자체를 생략한다 (docs/TEXT_ENGINE.md §28.7, R-V2·§8.3).
-      if (this._isThreadFrameHidden(fromFrame) || this._isThreadFrameHidden(toFrame)) continue;
+      if (isThreadFrameHidden(fromFrame) || isThreadFrameHidden(toFrame)) continue;
 
       const fromRect = fromFrame.getBoundingClientRect();
       const toRect = toFrame.getBoundingClientRect();
@@ -1480,25 +1466,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const toPoint = toLocal(toRect.left, toRect.top + toRect.height * 0.2);
       this._drawDocumentThreadSegment(layer, fromPoint, toPoint);
     }
-  }
-
-  /**
-   * 프레임 자신 또는 조상 프레임이 숨김인지 판정한다 (문서 연결선 유효성).
-   *
-   * 숨김 프레임은 `getBoundingClientRect()`가 0이므로 그대로 두면 문서
-   * 좌상단으로 선이 뻗는다 (docs/TEXT_ENGINE.md §28.7, R-V2).
-   *
-   * @param frame - 판정 대상 프레임 요소
-   * @returns 숨김이면 true
-   * @throws 없음
-   */
-  private _isThreadFrameHidden(frame: Element): boolean {
-    let current: Element | null = frame;
-    while (current) {
-      if (current.localName === 'x-layout-frame' && (current as LayoutFrameElement).visible === false) return true;
-      current = current.parentElement;
-    }
-    return false;
   }
 
   /**

@@ -21,7 +21,7 @@
 
 import type { FrameShape } from "../types";
 import { isPositiveFiniteNumber } from "./color-resolver";
-import { sanitizeCornerValue, type FramePaddingMm } from "./corner-radius";
+import { clampFramePaddingMm, sanitizeCornerValue, type FramePaddingMm } from "./corner-radius";
 
 /**
  * `shape` 필드의 omit-when-undefined 정규화.
@@ -110,10 +110,7 @@ export const computeEllipseLineInsetsMm = (
     glyphHeightMm,
   } = params;
 
-  const pTop = Math.max(0, padding.top || 0);
-  const pRight = Math.max(0, padding.right || 0);
-  const pBottom = Math.max(0, padding.bottom || 0);
-  const pLeft = Math.max(0, padding.left || 0);
+  const { pTop, pRight, pBottom, pLeft } = clampFramePaddingMm(padding);
 
   // 콘텐츠 타원 (콘텐츠 사각형에 내접)
   const rxC = (W - pLeft - pRight) / 2;

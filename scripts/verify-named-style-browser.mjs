@@ -15,49 +15,16 @@
  * @file scripts/verify-named-style-browser.mjs
  */
 
-import { spawn } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './browser-launch.mjs';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5196;
 const PAGE_PATH = 'examples/index.html';
 const PAGE_TITLE = 'Layout Element Demo';
 
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/${PAGE_PATH}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes(`<title>${PAGE_TITLE}</title>`);
-  } catch {
-    return false;
-  }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-for (const cand of ['http://localhost:5174', 'http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-let server = null;
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
@@ -67,11 +34,8 @@ page.on('pageerror', (err) => pageErrors.push(`${err.name}: ${err.message}\n${er
 await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
 
 let passed = 0;
-const failures = [];
-const check = (name, cond, detail = '') => {
-  if (cond) { passed++; console.log(`  PASS  ${name}${detail ? ` — ${detail}` : ''}`); }
-  else { failures.push(name); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`); }
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const result = await page.evaluate(async () => {
   // 데모의 문서 요소를 재사용해 폰트·ppm·커스텀엘리먼트 초기화가 보장된 환경에서 검증한다.
@@ -375,7 +339,7 @@ check('Shift+ArrowRight 선택 확장 → cursorMove 및 characterStyleName 상�
 
 console.log(`\n=== Results: ${passed} passed, ${failures.length} failed ===\n`);
 await browser.close();
-if (server) server.kill();
+await stop();
 if (failures.length > 0) {
   console.log('Failures:');
   for (const f of failures) console.log(`  - ${f}`);

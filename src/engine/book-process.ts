@@ -14,6 +14,7 @@
 
 import type { BookData, DocumentData } from "../types";
 import { refreshBookCrossReferences } from "./cross-ref-engine";
+import { iterExistingBookDocuments } from "./book-numbering";
 import { generateOrUpdateBookIndex } from "./index-engine";
 import { areStructuredValuesEqual } from "./style-resolver";
 import { refreshBookTocInstances } from "./toc-engine";
@@ -94,9 +95,7 @@ export const processBookDocuments = (
   }
 
   if (parts.indexes !== false) {
-    for (const entry of book.documents) {
-      const doc = working.get(entry.id);
-      if (doc === undefined) continue;
+    for (const { entry, doc } of iterExistingBookDocuments(book, working)) {
       const hasIndexStory = (doc.stories ?? []).some((story) => story.role === "index");
       const options = doc.indexOptions;
       if (!hasIndexStory || options === undefined) continue;

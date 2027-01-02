@@ -190,6 +190,38 @@ export type FramePaddingMm = {
   left: number;
 };
 
+export interface ClampedFramePaddingMm {
+  readonly pTop: number;
+  readonly pRight: number;
+  readonly pBottom: number;
+  readonly pLeft: number;
+}
+
+/**
+ * 프레임 4면 패딩(단일 숫자 또는 객체)을 정규화한다.
+ * 기본값은 음수를 0으로 클램핑하며, `clampNegative: false`이면 음수 오프셋을 보존한다.
+ */
+export const clampFramePaddingMm = (
+  padding?: number | Partial<FramePaddingMm> | null,
+  options?: { readonly clampNegative?: boolean },
+): ClampedFramePaddingMm => {
+  const clamp = options?.clampNegative !== false;
+  const norm = (value: unknown): number => {
+    if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+    return clamp ? Math.max(0, value) : value;
+  };
+  if (typeof padding === "number") {
+    const v = norm(padding);
+    return { pTop: v, pRight: v, pBottom: v, pLeft: v };
+  }
+  return {
+    pTop: norm(padding?.top),
+    pRight: norm(padding?.right),
+    pBottom: norm(padding?.bottom),
+    pLeft: norm(padding?.left),
+  };
+};
+
 /**
  * 프레임의 유효 외곽 반경과 안쪽 여백(padding)으로부터
  * 콘텐츠 영역(`contentAbsRect`)에 적용될 동심 내측 모서리 반경을 계산한다.
@@ -217,10 +249,7 @@ export const resolveContentCornerRadii = (
   padding: FramePaddingMm,
 ): ResolvedCornerRadii => {
   if (!hasNonZeroCornerRadius(effectiveOuterRadii)) return ZERO_CORNER_RADII;
-  const pTop = Math.max(0, padding.top || 0);
-  const pRight = Math.max(0, padding.right || 0);
-  const pBottom = Math.max(0, padding.bottom || 0);
-  const pLeft = Math.max(0, padding.left || 0);
+  const { pTop, pRight, pBottom, pLeft } = clampFramePaddingMm(padding);
 
   const tl = Math.max(0, effectiveOuterRadii.tl - Math.min(pLeft, pTop));
   const tr = Math.max(0, effectiveOuterRadii.tr - Math.min(pRight, pTop));
@@ -385,10 +414,7 @@ export const computeCornerLineInsetsMm = (
     return { leftInsetMm: 0, rightInsetMm: 0 };
   }
 
-  const pTop = Math.max(0, padding.top || 0);
-  const pRight = Math.max(0, padding.right || 0);
-  const pBottom = Math.max(0, padding.bottom || 0);
-  const pLeft = Math.max(0, padding.left || 0);
+  const { pTop, pRight, pBottom, pLeft } = clampFramePaddingMm(padding);
 
   // 프레임 로컬 세로 잉크 밴드 [yInkTop, yInkBottom]
   const yInkTop = Math.max(pTop, pTop + lineRelTopMm);

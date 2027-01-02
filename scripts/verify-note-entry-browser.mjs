@@ -20,45 +20,12 @@
  * @file scripts/verify-note-entry-browser.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5212;
-const BASE_URL_CANDIDATES = ['http://localhost:5175', 'http://localhost:5173'];
-
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/bench.html`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -67,11 +34,8 @@ page.on('pageerror', (err) => console.error('[pageerror]', err.message.slice(0, 
 await page.goto(`${baseUrl}/examples/bench.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 // 각주 문서 픽스처 주입 — 벤치 페이지의 커스텀 엘리먼트·폰트 로더를 재사용한다.
 // 프레임을 200mm로 세워 캐럿 앵커 전(프레임 좌상단)과 뷰포트의 거리를
@@ -306,5 +270,5 @@ if (bandPoint === null) {
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILED: ${failures.join(', ')}`);
 await browser.close();
-if (server) server.kill();
-process.exit(failures.length === 0 ? 0 : 1);
+await stop();
+harness.exit();

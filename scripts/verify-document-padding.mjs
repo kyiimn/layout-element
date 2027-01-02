@@ -13,60 +13,24 @@
 // 두 시점 모두 문서 레벨 padding이 유지되고, 페이지 padding도 그대로여야 한다.
 
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const PORT = 5227;
 
-/**
- * Vite 개발 서버를 띄우고 "Local:" 출력으로 준비 완료를 기다린다.
- *
- * @returns {Promise<import('node:child_process').ChildProcess>} 실행 중인 서버 프로세스
- * @throws {Error} 30초 내에 서버가 준비되지 않으면 발생
- */
-function spawnDevServer() {
-  const child = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], {
-    stdio: 'pipe',
-    detached: true,
-  });
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('dev server timeout')), 30000);
-    child.stdout.on('data', (d) => {
-      if (d.toString().includes('Local:')) {
-        clearTimeout(t);
-        resolve(child);
-      }
-    });
-    child.on('error', (error) => {
-      clearTimeout(t);
-      reject(error);
-    });
-  });
-}
-
-let server;
+let stop;
 let browser;
-let failures = 0;
-
-/**
- * 한 검증 항목의 PASS/FAIL을 출력하고 실패 수를 누적한다.
- *
- * @param {string} name - 검증 항목 이름
- * @param {boolean} ok - 통과 여부
- * @param {string} [detail] - 실패 시 함께 보여줄 실제 값
- * @returns {void}
- * @throws 없음
- */
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures++;
-};
+const harness = createHarness();
+const { check } = harness;
 
 try {
-  server = await spawnDevServer();
+  const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
+  stop = srv.stop;
 
   browser = await launchBrowser();
   const page = await browser.newPage();
-  await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
+  await page.goto(`${srv.baseUrl}/examples/virtualization.html`);
   // 요소 정의가 등록될 때까지 결정적으로 대기한다(고정 sleep 금지).
   await page.waitForFunction(() => customElements.get('x-layout-document') !== undefined);
 
@@ -161,8 +125,8 @@ try {
   browser = undefined;
 } finally {
   if (browser) await browser.close().catch(() => {});
-  if (server) process.kill(-server.pid);
+  if (stop) await stop();
 }
 
-console.log(failures === 0 ? 'ALL PASS' : `FAILED: ${failures}`);
-process.exit(failures === 0 ? 0 : 1);
+console.log(harness.failCount === 0 ? 'ALL PASS' : `FAILED: ${harness.failCount}`);
+harness.exit();

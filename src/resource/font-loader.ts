@@ -59,6 +59,7 @@ export class FontLoader {
 
   private _fontFaces: { name: string, fontFace: FontFace; }[] = [];
   private _ready: boolean = false;
+  private _revision: number = 0;
   private _lastFontsSignature?: string;
 
   private _initGate = new GenerationGate();
@@ -161,6 +162,7 @@ export class FontLoader {
         globalThis.document?.fonts.add(fontFace);
       }
       this._fontFaces = loadedFontFaces;
+      this._revision++;
 
       const parsed = await this._parseFonts(fonts);
       if (!this._initGate.isCurrent(gen)) return this._fontFaces;
@@ -192,6 +194,7 @@ export class FontLoader {
     const pGen = this._parseGate.next();
     this._parsed = false;
     this._parsedFonts.clear();
+    this._revision++;
 
     // opentype.js는 engine의 지연 로드 경로(getOpenType)를 재사용한다 — 정적
     // import로 되돌리면 정적+동적 이중 포함이 생겨 번들러 경고(INEFFECTIVE_DYNAMIC_IMPORT)가
@@ -240,9 +243,11 @@ export class FontLoader {
       if (allParsed) {
         this._parsedFonts = nextParsed;
         this._parsed = true;
+        this._revision++;
       } else {
         this._parsedFonts.clear();
         this._parsed = false;
+        this._revision++;
       }
     }
     return allParsed;
@@ -304,5 +309,10 @@ export class FontLoader {
   /** 초기화 완료 여부 */
   get ready() {
     return this._ready;
+  }
+
+  /** 폰트 목록/파싱 결과가 변경될 때마다 단조 증가하는 리비전 */
+  get revision(): number {
+    return this._revision;
   }
 };

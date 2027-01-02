@@ -16,7 +16,7 @@
 import { DEFAULT_FONT_SIZE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty, inlineStyleEqual, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
-import { lineSpaceAfterMm } from "./style-resolver";
+import { iterColumnLines, iterLineParts } from "./paragraph-column-iterator";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "./text-color-inheritance";
 import { isPositiveFiniteNumber } from "./color-resolver";
 import type { TextLineData, TextVariableKind } from "@/types";
@@ -355,12 +355,8 @@ export function buildTextFrameDrawList(
   const crossReferences: NonNullable<TextFrameDrawList['crossReferences']> = [];
   const markers: NonNullable<TextFrameDrawList['markers']> = [];
   const lineSpans: NonNullable<TextFrameDrawList['lineSpans']> = [];
-  const columnContents = engine.columnContents;
-  const columnWidths = engine.columnWidths;
-  const gaps = engine.gaps;
   const inheritStyle = engine.inheritStyle;
   const textStyle = engine.declaredTextStyle;
-  const defaultLineHeightMm = engine.baseLineHeight;
   const paragraphStyleRef = { textStyle, inheritStyle };
   // 이전 drawList의 라인 명령 위치 맵 — (colIdx, lineIdx) → LineSpan (중첩 맵으로 줄 수 제한 없음).
   const prevSpansByCol = new Map<number, Map<number, LineSpan>>();
@@ -405,42 +401,11 @@ export function buildTextFrameDrawList(
     tf?.letterSpacing ?? inh?.letterSpacing ?? '',
   ].join('\0');
 
-  for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
-    const col = columnContents[colIdx];
-    if (!col) continue;
+  const baseFontSizeMm = engine.fontSize;
+  for (const { colIdx, colLeftMm, lineIdx: li, lineData, lineTopMm } of iterColumnLines(engine, 0, 0, baseFontSizeMm)) {
+    const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
 
-    let colLeftMm = 0;
-    for (let i = 0; i < colIdx; i++) {
-      colLeftMm += (columnWidths[i] ?? 0) + (gaps[i] ?? 0);
-    }
-
-    const baseFontSizeMm = engine.fontSize;
-    // 각주 밴드로 축소된 본문 높이 한계(단일 소스) — 배치(`_createLineWithParts`)와
-    // 같은 경계를 렌더가 소비해야 오버플로 본문이 각주 영역을 침범하지 않는다.
-    const effHeight = engine._effectiveColumnHeightMm(colIdx);
-    const effectiveColumnHeightMm = effHeight === Number.NEGATIVE_INFINITY ? 0 : effHeight;
-    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, engine._bodyColumnHeightMm(colIdx));
-
-    let cumulativeTopMm = 0;
-    let hasOverflowed = false;
-    for (let li = 0; li < col.length; li++) {
-      const lineData: TextLineData | undefined = col[li];
-      if (!lineData) continue;
-
-      const lineH = lineData.lineHeight ?? defaultLineHeightMm;
-      const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
-      const sb = lineData.spaceBefore ?? 0;
-      const sa = lineSpaceAfterMm(lineData);
-
-      if (hasOverflowed) break;
-      if (cumulativeTopMm + sb + lineH > effHeight + 1e-6) {
-        hasOverflowed = true;
-        break;
-      }
-
-      const lineTopMm = alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
-
-      // ⑧ 레버 2 — 라인 재사용 판정: 이전 drawList의 동일 (컬럼, 라인 인덱스) 스팬에서
+    // ⑧ 레버 2 — 라인 재사용 판정: 이전 drawList의 동일 (컬럼, 라인 인덱스) 스팬에서
       // 라인 데이터가 내용 동등(lineEquals)이면 이 구간의 명령 객체를 그대로 공유한다 —
       // 명령 객체 신규 할당 0. 라인 명령은 (lineLeftMm, lineTopMm)이 bake되어 있으므로
       // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
@@ -493,7 +458,6 @@ export function buildTextFrameDrawList(
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
         lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, colLeftMm, lineData, defaultMainPaintKey });
-        cumulativeTopMm += sb + lineH + sa;
         continue;
       }
       const spanCharsStart = chars.length;
@@ -528,16 +492,8 @@ export function buildTextFrameDrawList(
         }
       }
 
-      let partStartMm = 0;
-      for (let pi = 0; pi < lineData.parts.length; pi++) {
-        const part = lineData.parts[pi];
-        if (!part || part.content.length === 0) {
-          if (part) partStartMm += part.left + part.width;
-          continue;
-        }
-
-        partStartMm += part.left;
-        const partAbsLeftMm = partStartMm;
+      for (const { partIndex: pi, part, partLeftMm: partAbsLeftMm } of iterLineParts(lineData)) {
+        if (part.content.length === 0) continue;
 
         const { content, charOffsets, inlineStyles, hangs } = part;
 
@@ -574,18 +530,12 @@ export function buildTextFrameDrawList(
             ...(hangVal !== undefined && { hangs: hangVal }),
           });
         }
-        partStartMm += part.width;
       }
 
       // deco.x는 파트 로컬 좌표다 — 글자 루프와 동일하게 left+width를 누적해야
       // 둘째 파트부터 어긋나지 않는다 (part.left는 이전 파트 끝에서의 갭).
-      let decoStartMm = 0;
-      for (const part of lineData.parts) {
-        if (!part || part.content.length === 0) {
-          if (part) decoStartMm += part.left + part.width;
-          continue;
-        }
-        decoStartMm += part.left;
+      for (const { part, partLeftMm: decoStartMm } of iterLineParts(lineData)) {
+        if (part.content.length === 0) continue;
         for (const deco of part.decorationRects ?? []) {
           const resolvedDecoColorName = firstNonEmpty(deco.colorName, '');
           const decoPaint = resolveInheritedSlotPaint(
@@ -635,12 +585,9 @@ export function buildTextFrameDrawList(
             heightMm: mr.height,
           });
         }
-        decoStartMm += part.width;
       }
 
       lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, colLeftMm, lineData, defaultMainPaintKey });
-      cumulativeTopMm += sb + lineH + sa;
-    }
   }
 
   const footnoteRules: Extract<DrawCommand, { kind: 'footnoteRule' }>[] = [];

@@ -27,6 +27,7 @@ import {
   safeDeepClonePlainValue,
   safeDeleteOwnProp,
   safeHasOwn,
+  safeIsArray,
   safeObjectEntries,
   safeObjectKeys,
   safeReadAliasTo,
@@ -99,7 +100,7 @@ const clearAliasToSafe = (
         if (copy !== undefined) {
           const seen = new WeakMap<object, unknown>([[entry, copy]]);
           for (const [propKey, propVal] of safeObjectEntries(copy)) {
-            if (isPlainObjectRecord(propVal) || Array.isArray(propVal)) {
+            if (isPlainObjectRecord(propVal) || safeIsArray(propVal)) {
               copy[propKey] = safeDeepClonePlainValue(propVal, "skip", seen, 1);
             }
           }

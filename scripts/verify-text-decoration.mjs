@@ -34,6 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -53,17 +54,8 @@ colorRegistry.init({
   black: { c: 0, m: 0, y: 0, k: 255 },
 });
 
-let passCount = 0;
-let failCount = 0;
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
@@ -460,5 +452,5 @@ console.log('\n[14] 인라인 영역 줄바꿈 — stripStart>0 라인의 deco x
   assert(mismatches === 0, `stripped 인덱싱 정합 (mismatch ${mismatches}건)`);
 }
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-if (failCount > 0) process.exit(1);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+if (harness.failCount > 0) process.exit(1);

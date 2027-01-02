@@ -49,7 +49,7 @@ import {
   VARIABLE_GUIDE_BORDER_COLOR,
 } from "@/constants/defaults";
 
-const HOST_STYLE_ID = '__layout_canvas_style__';
+import { CANVAS_HOST_STYLE_ID, replaceStyleSheetRules } from "@/utils/host-style";
 
 /**
  * DPR 캡 — §28.3 메모리/DPR 정책 (backing store 과다 방지).
@@ -318,7 +318,7 @@ export class LayoutCanvasElement extends HTMLElement {
     this._shadowRoot = this.attachShadow({ mode: 'open' });
 
     this._styleEl = document.createElement('style');
-    this._styleEl.id = HOST_STYLE_ID;
+    this._styleEl.id = CANVAS_HOST_STYLE_ID;
 
     this._canvas = document.createElement('canvas');
     this._canvas.style.display = 'block';
@@ -401,14 +401,11 @@ export class LayoutCanvasElement extends HTMLElement {
       return;
     }
     this._styleEl.dataset.key = key;
-    while (this._styleEl.sheet && this._styleEl.sheet.cssRules.length > 0) {
-      this._styleEl.sheet.deleteRule(0);
-    }
     if (this._styleEl.sheet) {
       // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): canvas는 표시 전용 —
       // 히트는 문단 shadow root의 레이어가 단일 소유한다.
       const pe = this._pointerEvents === 'none' ? ' pointer-events: none;' : '';
-      this._styleEl.sheet.insertRule(`:host { display: block; position: relative; overflow: visible;${pe} }`, 0);
+      replaceStyleSheetRules(this._styleEl.sheet, [`:host { display: block; position: relative; overflow: visible;${pe} }`]);
     }
   }
 

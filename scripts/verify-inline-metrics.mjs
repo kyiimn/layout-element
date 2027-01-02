@@ -24,6 +24,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -40,17 +41,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({ red: { c: 0, m: 255, y: 255, k: 0 } });
 
-let passCount = 0;
-let failCount = 0;
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
@@ -457,5 +449,5 @@ console.log('\n[11] 좁은 자유 영역 + 큰 런 폭 — 런 폭 기준 COVER 
 }
 
 // ── 결과 ──
-console.log(`\n${failCount === 0 ? 'ALL PASS' : 'FAILURES'} (${passCount} pass, ${failCount} fail)`);
-process.exit(failCount === 0 ? 0 : 1);
+console.log(`\n${harness.failCount === 0 ? 'ALL PASS' : 'FAILURES'} (${harness.passCount} pass, ${harness.failCount} fail)`);
+harness.exit();

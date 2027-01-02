@@ -17,7 +17,7 @@ import type {
 } from "../types";
 import { isForbiddenSwatchKey } from "./spot-color/plate-identity";
 import { cloneListCounterState, type ListCounterState } from "./list-numbering";
-import { safeIsArray, safeReadProp } from "./spot-color/safe-record";
+import { safeIsArray, safeObjectKeys, safeReadProp } from "./spot-color/safe-record";
 
 const DEFAULT_PAGE_ORDER: BookPageOrderPolicy = "continue-from-previous";
 const DEFAULT_PAGE_COUNT_SCOPE = "book";
@@ -93,19 +93,15 @@ const normalizeDocumentNumbering = (
 const normalizeListSeeds = (
   raw: Readonly<Record<string, ListCounterState>> | undefined,
 ): Readonly<Record<string, ListCounterState>> | undefined => {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  let keys: string[];
-  try {
-    keys = Object.keys(raw);
-  } catch {
-    return undefined;
-  }
+  if (raw === null || typeof raw !== "object" || safeIsArray(raw)) return undefined;
+  const keys = safeObjectKeys(raw);
+  if (keys.length === 0) return undefined;
   const cloned: Record<string, ListCounterState> = Object.create(null);
   let hasEntry = false;
   for (const key of keys) {
     if (isForbiddenSwatchKey(key)) continue;
     const state = safeReadProp(raw, key);
-    if (state === null || typeof state !== "object" || Array.isArray(state)) continue;
+    if (state === null || typeof state !== "object" || safeIsArray(state)) continue;
     cloned[key] = cloneListCounterState(state as ListCounterState);
     hasEntry = true;
   }

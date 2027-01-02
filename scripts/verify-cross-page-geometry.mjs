@@ -31,18 +31,11 @@ import {
 import { pairGutterMm } from '../src/engine/bleed.ts';
 import { resolveCrossPage } from '../src/engine/cross-page-span.ts';
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
+import { createHarness } from './lib/harness.mjs';
 
 let passed = 0;
-const failures = [];
-function check(name, cond, detail) {
-  if (cond) {
-    passed++;
-    console.log(`  PASS  ${name}${detail ? ` — ${detail}` : ''}`);
-  } else {
-    failures.push(name);
-    console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 function near(a, b, tol = 1e-6) {
   return Math.abs(a - b) <= tol;
 }

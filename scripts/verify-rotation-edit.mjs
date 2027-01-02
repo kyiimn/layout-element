@@ -20,59 +20,21 @@
  * @file scripts/verify-rotation-edit.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5212;
 
-const BASE_URL_CANDIDATES = ['http://localhost:5175', 'http://localhost:5173'];
-
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/bench.html`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
 const pageErrors = [];
 page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
 
-const failures = [];
-let totalChecks = 0;
-const check = (name, ok, detail = '') => {
-  totalChecks += 1;
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 await page.goto(`${baseUrl}/examples/rotation-edit.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => window.rotEditReady === true, { timeout: 30_000 });
@@ -400,13 +362,12 @@ console.log('\n[8] 회전 프레임 수평 드래그 방향 정합');
 
 check('6z. 페이지 에러 없음', pageErrors.length === 0, pageErrors.join('; ').slice(0, 200));
 
-console.log(`\n=== Results: ${totalChecks} checks ===`);
+console.log(`\n=== Results: ${harness.passCount + harness.failCount} checks ===`);
 if (failures.length > 0) {
   console.error('FAILED items:');
   for (const f of failures) console.error(`  - ${f}`);
-  process.exit(1);
+  process.exitCode = 1;
 }
-console.log('ALL PASS');
 await browser.close();
-if (server) server.kill();
-process.exit(0);
+await stop();
+harness.exit();

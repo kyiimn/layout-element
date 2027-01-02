@@ -11,13 +11,11 @@
  * @file scripts/verify-lockup-edit.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5208;
 const BASE_URL_CANDIDATES = [
   'http://localhost:5174',
@@ -33,62 +31,13 @@ const VERIFY_PAGE = '/examples/lockup-edit-verify.html';
  * @returns {Promise<boolean>} 검증 페이지 서빙 여부
  * @throws 없음
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}${VERIFY_PAGE}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Lockup Edit Verify</title>');
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 스폰한 Vite 서버가 응답할 때까지 폴링한다.
- *
- * @param {string} url - 서버 base URL
- * @returns {Promise<boolean>} 준비 여부
- * @throws 없음
- */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(resolveWait => setTimeout(resolveWait, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const candidate of BASE_URL_CANDIDATES) {
-  if (await probe(candidate)) {
-    baseUrl = candidate;
-    break;
-  }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot,
-    stdio: 'pipe',
-    shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else {
-    server.kill();
-    throw new Error(`vite dev server not ready on ${spawnedUrl}`);
-  }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Lockup Edit Verify</title>' } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', error => pageErrors.push(error.message));
 
-let passCount = 0;
-let failCount = 0;
-const failures = [];
 
 /**
  * 검증 항목을 기록한다.
@@ -99,14 +48,8 @@ const failures = [];
  * @returns {void}
  * @throws 없음
  */
-function check(name, ok, detail = '') {
-  console.log(`${ok ? '✓' : '✗'} ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else {
-    failCount++;
-    failures.push(name);
-  }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 /**
  * 검증 페이지를 새로 로드해 초기 상태로 되돌린다.
@@ -1130,11 +1073,11 @@ await reset();
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 
-console.log(`\n결과: ${passCount} passed, ${failCount} failed\n`);
-if (failCount > 0) {
+console.log(`\n결과: ${harness.passCount} passed, ${harness.failCount} failed\n`);
+if (harness.failCount > 0) {
   console.log('실패 항목:', failures.join(', '));
   process.exitCode = 1;
 }
 
 await browser.close();
-if (server) server.kill();
+await stop();

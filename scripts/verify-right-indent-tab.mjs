@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -36,17 +37,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
@@ -314,5 +306,5 @@ console.log('\n=== 좌우 밀기 탭 Verification ===\n');
 }
 
 // ── 결과 ──
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===\n`);
-if (failCount > 0) process.exit(1);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===\n`);
+if (harness.failCount > 0) process.exit(1);

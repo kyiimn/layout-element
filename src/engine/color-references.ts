@@ -26,7 +26,7 @@ import {
   SYSTEM_SWATCH_PAPER,
 } from "@/types";
 import { forEachExistingArrayItem, mapDense } from "./dense-array";
-import { clampCmykByte, safeDeleteOwnProp, safeWriteOwnProp } from "./spot-color/safe-record";
+import { clampCmykByte, safeDeleteOwnProp, safeIsArray, safeWriteOwnProp } from "./spot-color/safe-record";
 import {
   walkDocumentColorSlots,
   type DocumentColorSlotScope,
@@ -331,7 +331,7 @@ const cleanupMixedInkGroupsAfterReplacement = (
   targetIsProcess: boolean,
 ): void => {
   const groups = doc.mixedInkGroups;
-  if (!Array.isArray(groups) || groups.length === 0) return;
+  if (!safeIsArray(groups) || groups.length === 0) return;
 
   const nextGroups: typeof groups = [];
   let changed = false;
@@ -341,7 +341,7 @@ const cleanupMixedInkGroupsAfterReplacement = (
       return;
     }
     const group = groupRaw as (typeof groups)[number];
-    if (!Array.isArray(group.inks)) {
+    if (!safeIsArray(group.inks)) {
       changed = true;
       return;
     }
@@ -899,9 +899,9 @@ export const renameColorInDocumentData = (
   finalizeRemappedInkManagerInPlace(clone, (name) =>
     normalizeSpotPlateKey(name) === normalizeSpotPlateKey(from) ? to : name,
   );
-  if (Array.isArray(clone.mixedInkGroups)) {
+  if (safeIsArray(clone.mixedInkGroups)) {
     for (const group of clone.mixedInkGroups) {
-      if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
+      if (!group || typeof group !== "object" || !safeIsArray(group.inks)) continue;
       group.inks = deduplicateMixedInkGroupInks(group.inks, {
         resolvePlateKey: (ink) => resolveMixedSpotPlateKey(clone.colors, ink.name),
       });
@@ -967,7 +967,7 @@ export const mergeColorsInDocumentData = (
 ): DocumentData => {
   assertValidMutationTargetName(rawTargetName);
   const targetName = normalizeReservedLookupName(rawTargetName);
-  if (!Array.isArray(sourceNames)) {
+  if (!safeIsArray(sourceNames)) {
     throw new Error("Invalid merge sourceNames: expected an array of swatch names");
   }
   for (const entry of sourceNames) {

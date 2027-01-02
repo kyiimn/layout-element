@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { FontLoader } from '@/resource/font-loader';
+import { getDefaultFontLoader } from '@/utils/host-context';
 
 /**
  * jsdom 환경 공용 DOM/Canvas/FontLoader 셔임 (레이아웃 요소 테스트 공용).
@@ -30,7 +30,7 @@ export const ensureDomShims = (parsedFont: unknown = null): void => {
     rect: () => {},
     setTransform: () => {},
   } as unknown as CanvasRenderingContext2D);
-  const fl = FontLoader.getInstance();
+  const fl = getDefaultFontLoader();
   vi.spyOn(fl, 'ready', 'get').mockReturnValue(true);
   vi.spyOn(fl, 'getParsedFont').mockReturnValue(parsedFont as never);
   vi.spyOn(fl, 'getFontFamily').mockReturnValue('sans-serif');

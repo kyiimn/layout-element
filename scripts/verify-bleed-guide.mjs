@@ -13,9 +13,8 @@
  * @file scripts/verify-bleed-guide.mjs
  */
 
-import { spawn } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 import { launchBrowser } from './browser-launch.mjs';
 import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
 
@@ -48,55 +47,22 @@ import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
   }
 }
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5198;
 const PAGE_PATH = 'examples/bleed-verify.html';
 const PAGE_TITLE = 'Bleed Guide Verify';
 
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/${PAGE_PATH}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes(`<title>${PAGE_TITLE}</title>`);
-  } catch {
-    return false;
-  }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-for (const cand of ['http://localhost:5174', 'http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-let server = null;
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({
+  port: BASE_PORT,
+  pkgRoot,
+  reuseCandidates: ['http://localhost:5174', 'http://localhost:5175', 'http://localhost:5173'],
+  probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` },
+});
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
-const failures = [];
-let checks = 0;
-
-const check = (name, cond) => {
-  checks++;
-  if (cond) console.log(`  ✓ ${name}`);
-  else { console.log(`  ✗ ${name}`); failures.push(name); }
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 try {
   await page.goto(`${baseUrl}/${PAGE_PATH}`);
@@ -288,11 +254,11 @@ try {
   check('내부 bleed 콘텐츠는 인접 면 흰 배경 위에 보임 (InDesign)', inner.gutterHitId === 'gutter-frame');
 } finally {
   await browser.close();
-  if (server) server.kill();
+  await stop();
 }
 
-console.log(`\n=== Results: ${checks - failures.length} passed, ${failures.length} failed ===`);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
 if (failures.length > 0) {
   console.log('Failed checks:', failures.join(' | '));
-  process.exit(1);
+  harness.exit();
 }

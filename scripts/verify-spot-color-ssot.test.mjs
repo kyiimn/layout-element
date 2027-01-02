@@ -131,6 +131,11 @@ const mustFail = [
   ["components/layout/probe-s7-alias.ts", 'const ceil = Math.ceil; export const f = (mm: number, ppm: number) => ceil(mm * ppm);'],
   ["edit/probe-s8-method.ts", 'export const o = { inlineStyleEqual(a: unknown, b: unknown) { return a === b; } };'],
   ["edit/probe-s8-export-alias.ts", 'const myEq = (a: unknown, b: unknown) => a === b; export { myEq as inlineStyleEqual };'],
+  // S-10 (NG-17): raw Array.isArray inside engine/spot-color/
+  ["engine/spot-color/foo.ts", 'export const f = (x: unknown) => Array.isArray(x);'],
+  ["engine/spot-color/foo-bracket.ts", 'export const f = (x: unknown) => Array["isArray"](x);'],
+  ["engine/spot-color/foo-destruct.ts", 'const { isArray } = Array; export const f = (x: unknown) => isArray(x);'],
+  ["engine/spot-color/foo-alias.ts", 'const checkArr = Array.isArray; export const f = (x: unknown) => checkArr(x);'],
 ];
 
 for (const [relPath, code] of mustFail) {
@@ -189,6 +194,9 @@ const mustPass = [
   // PU-07 allowed cases
   ["engine/probe-s6-safe-record-no-forbidden-has.ts", 'export const f = (k: string) => isForbiddenSwatchKey(k);'],
   ["components/layout/probe-s7-non-ppm-alias.ts", 'const ceil = Math.ceil; export const f = (x: number, y: number) => ceil(x * y);'],
+  // S-10 (NG-17) allowed cases
+  ["engine/spot-color/safe-record.ts", 'export const f = (x: unknown) => Array.isArray(x);'],
+  ["engine/spot-color/foo-ok.ts", 'export const f = (x: unknown, localMap: Record<string, unknown>) => safeIsArray(x) && Object.keys(localMap).length > 0;'],
 ];
 
 for (const [relPath, code] of mustPass) {

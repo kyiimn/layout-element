@@ -64,7 +64,8 @@ type TableResizeState = {
 };
 
 const HIT_WIDTH = 8;
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
+import { getTableSelectionCoords } from "@/utils/table-selection";
 
 /**
  * 테이블 요소. `<x-layout-table>` 커스텀 엘리먼트.
@@ -580,24 +581,14 @@ export class LayoutTableElement extends HTMLElement {
   private _applyStyle(): void {
     if (!this.isConnected) return;
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
-
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-      styleEl.sheet.insertRule(":host { display: block; position: absolute; top: 0; left: 0; width: 100%; height: 100%; }", 0);
-      styleEl.sheet.insertRule(`:host([data-overset="true"])::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: #ff0000; pointer-events: none; z-index: ${Z_INDEX_TABLE_BORDER}; }`, 1);
-
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
-    }
+    ensureHostStyleSheet(
+      this._shadowRoot,
+      [
+        ":host { display: block; position: absolute; top: 0; left: 0; width: 100%; height: 100%; }",
+        `:host([data-overset="true"])::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: #ff0000; pointer-events: none; z-index: ${Z_INDEX_TABLE_BORDER}; }`,
+      ],
+      { ensureSlot: true },
+    );
   }
 
   private _renderBorder(): void {
@@ -1210,7 +1201,7 @@ export class LayoutTableElement extends HTMLElement {
     }
 
     const ppm = this._getPpm();
-    const coords = this._getSelectionCoords(selection as { anchor: { row: number; col: number }; focus: { row: number; col: number } });
+    const coords = getTableSelectionCoords(selection as { anchor: { row: number; col: number }; focus: { row: number; col: number } });
     const focusCell = (selection as { focus: { row: number; col: number } }).focus;
 
     for (const coord of coords) {
@@ -1263,20 +1254,6 @@ export class LayoutTableElement extends HTMLElement {
       }
     }
     return null;
-  }
-
-  private _getSelectionCoords(selection: { anchor: { row: number; col: number }; focus: { row: number; col: number } }): { row: number; col: number }[] {
-    const minRow = Math.min(selection.anchor.row, selection.focus.row);
-    const maxRow = Math.max(selection.anchor.row, selection.focus.row);
-    const minCol = Math.min(selection.anchor.col, selection.focus.col);
-    const maxCol = Math.max(selection.anchor.col, selection.focus.col);
-    const coords: { row: number; col: number }[] = [];
-    for (let r = minRow; r <= maxRow; r++) {
-      for (let c = minCol; c <= maxCol; c++) {
-        coords.push({ row: r, col: c });
-      }
-    }
-    return coords;
   }
 
   appendChildData(child: TableRowData): LayoutTableRowElement {

@@ -5,6 +5,7 @@
  * 3. 기존 offset 매핑 무결성 (data-char-offset 미변경)
  */
 import { launchBrowser } from './browser-launch.mjs';
+import { createHarness } from './lib/harness.mjs';
 
 const BASE = 'http://localhost:5175';
 
@@ -15,11 +16,8 @@ await page.setViewportSize({ width: 1400, height: 900 });
 await page.goto(`${BASE}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
@@ -94,4 +92,4 @@ check('G7: no-op 렌더 restyledCount 안정', Math.abs(r.restyled.beforeCount -
 
 await browser.close();
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILURES: ${failures.join(', ')}`);
-process.exit(failures.length === 0 ? 0 : 1);
+harness.exit();

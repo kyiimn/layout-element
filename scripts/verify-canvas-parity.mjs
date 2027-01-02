@@ -19,41 +19,14 @@
  */
 
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5260;
 
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/bench.html`);
-    if (!res.ok) return false;
-    return (await res.text()).includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let BASE = null;
-let server = null;
-// 자체 스폰 강제 — 기존 5175/5173 후보 재사용 금지. layout-ui(5173)의 Vite가
-// layout-element 예제를 서빙하는 상황에서 I 판정이 타 트리 소스로 실행되는
-// 포트 오인(README 사고 패턴)이 실측됐다 — 이 스크립트는 src 수정을 즉시
-// 반영해야 하므로 항상 자체 포트로 스폰한다.
-server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-  cwd: pkgRoot, stdio: 'pipe', shell: true,
-});
-const spawnedUrl = `http://localhost:${BASE_PORT}`;
-if (await waitForServer(spawnedUrl)) BASE = spawnedUrl;
-else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
+// 자체 스폰 강제 — 기존 5175/5173 후보 재사용 금지 (타 트리 오염 차단).
+const { baseUrl: BASE, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, reuseCandidates: [] });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -62,19 +35,8 @@ await page.goto(`${BASE}/examples/bench.html`, { waitUntil: 'networkidle' });
 console.log(`      [server] ${BASE} (자체 스폰 — 타 트리 오염 차단)`);
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-let passed = 0;
-let failed = 0;
-const failures = [];
-function check(name, ok, detail = '') {
-  if (ok) {
-    passed++;
-    console.log(`PASS  ${name}`);
-  } else {
-    failed++;
-    failures.push(name);
-    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -803,6 +765,6 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
 }
 
 await browser.close();
-if (server) server.kill();
-console.log(failed === 0 ? `\nALL PASS (${passed} checks)` : `\n${failed} FAILURES: ${failures.join(' | ')}`);
-process.exit(failed > 0 ? 1 : 0);
+await stop();
+console.log(harness.failCount === 0 ? `\nALL PASS (${harness.passCount} checks)` : `\n${harness.failCount} FAILURES: ${failures.join(' | ')}`);
+harness.exit();

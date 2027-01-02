@@ -13,27 +13,10 @@
 import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
 import { buildLockupDocument, buildDisbandLockupDocument, validateLockupCreation } from '../src/engine/lockup-engine.ts';
 import { clampLockupDelta } from '../src/utils/lockup-delta.ts';
+import { createHarness } from './lib/harness.mjs';
 
-let passCount = 0;
-let failCount = 0;
-
-/**
- * 단언 결과를 집계한다.
- *
- * @param {boolean} condition - 단언 조건
- * @param {string} message - 표시할 메시지
- * @returns {void}
- * @throws 없음
- */
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 /**
  * 두 값을 JSON 기준으로 비교한다.
@@ -521,5 +504,5 @@ console.log('\n14. 페이지 삭제 시 orphan lockup prune');
   );
 }
 
-console.log(`\n결과: ${passCount} passed, ${failCount} failed\n`);
-if (failCount > 0) process.exit(1);
+console.log(`\n결과: ${harness.passCount} passed, ${harness.failCount} failed\n`);
+if (harness.failCount > 0) process.exit(1);

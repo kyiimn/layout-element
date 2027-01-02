@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf')).toString('base64');
@@ -34,11 +35,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0, failCount = 0;
-function check(name, cond, detail = '') {
-  if (cond) { passCount++; console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ''}`); }
-  else { failCount++; console.log(`  ✗ FAIL ${name}${detail ? ` — ${detail}` : ''}`); }
-}
+const harness = createHarness();
+const { check } = harness;
 
 const SYLLABLES = '가나다라마바사아자차카타파하';
 const text = SYLLABLES.repeat(30);
@@ -113,5 +111,5 @@ const hashAfter = paraEngine._computeLayoutInputHash();
 check('none 모드 x 변경: layout input hash 변화 (캐시 무효화)', hashBefore !== hashAfter,
   hashBefore === hashAfter ? '해시 동일 — stale 캐시 히트 위험!' : '해시 변화 확인');
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-process.exit(failCount > 0 ? 1 : 0);
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+harness.exit();

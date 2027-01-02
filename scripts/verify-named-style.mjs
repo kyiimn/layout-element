@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -41,16 +42,8 @@ const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
 let passed = 0;
-const failures = [];
-const check = (name, cond, detail = '') => {
-  if (cond) {
-    passed++;
-    console.log(`  PASS  ${name}${detail ? ` — ${detail}` : ''}`);
-  } else {
-    failures.push(name);
-    console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const TEXT = '가나다라마바사아자차카타파하'.repeat(3);
 

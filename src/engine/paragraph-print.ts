@@ -49,7 +49,7 @@ import { rotationFieldOf, transformPrintRect } from "./affine-transform";
 import { resolvePrintRotationField } from "./print-geometry";
 
 export { rotationFieldOf };
-import { lineSpaceAfterMm } from "./style-resolver";
+import { iterColumnLines, iterLineParts } from "./paragraph-column-iterator";
 
 /** print 빌더가 소비하는 최소 색상 레지스트리 계약. */
 type PrintColorRegistry = {
@@ -57,9 +57,6 @@ type PrintColorRegistry = {
   ready?: boolean;
   getPrintColorSpec?: (name: string, options?: PrintColorSpecOptions) => PrintColorSpec;
 };
-
-/** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
-const OVERFLOW_EPSILON_MM = 1e-6;
 
 /**
  * TextFrameEngine의 printPostData를 생성한다.
@@ -87,50 +84,15 @@ export function buildTextFramePrintPostData(
   parentHeightMm: number,
 ): PrintPostData[] {
   const chars: PrintPostDataChar[] = [];
-  const columnContents = engine.columnContents;
-  const columnWidths = engine.columnWidths;
-  const gaps = engine.gaps;
   const inheritStyle = engine.inheritStyle;
   const textStyle = engine.declaredTextStyle;
   const inkManager = engine.resources.inkManager;
-  const defaultLineHeightMm = engine.baseLineHeight;
 
-  for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
-    const col = columnContents[colIdx];
-    if (!col) continue;
+  const baseFontSizeMm = engine.fontSize;
+  for (const { colLeftMm, lineData, lineTopMm } of iterColumnLines(engine, absLeftMm, absTopMm, baseFontSizeMm)) {
+    const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
 
-    let colLeftMm = absLeftMm;
-    for (let i = 0; i < colIdx; i++) {
-      colLeftMm += (columnWidths[i] ?? 0) + (gaps[i] ?? 0);
-    }
-
-    const baseFontSizeMm = engine.fontSize;
-    // 각주 밴드로 축소된 본문 높이 한계(단일 소스) — 화면(canvas)과 같은 경계를
-    // 인쇄도 소비해야 출력 PDF에 오버플로 본문이 각주 영역 위로 겹치지 않는다.
-    const effHeight = engine._effectiveColumnHeightMm(colIdx);
-    const effectiveColumnHeightMm = effHeight === Number.NEGATIVE_INFINITY ? 0 : effHeight;
-    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, engine._bodyColumnHeightMm(colIdx));
-
-    let cumulativeTopMm = 0;
-    let hasOverflowed = false;
-    for (let li = 0; li < col.length; li++) {
-      const lineData = col[li];
-      if (!lineData) continue;
-
-      const lineH = lineData.lineHeight ?? defaultLineHeightMm;
-      const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
-      const sb = lineData.spaceBefore ?? 0;
-      const sa = lineSpaceAfterMm(lineData);
-
-      if (hasOverflowed) break;
-      if (cumulativeTopMm + sb + lineH > effHeight + OVERFLOW_EPSILON_MM) {
-        hasOverflowed = true;
-        break;
-      }
-
-      const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
-
-      if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
+    if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
         const marker = lineData.listMarker;
         const mStyle = marker.style;
         const mFontFamilyName = mStyle.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
@@ -192,16 +154,8 @@ export function buildTextFramePrintPostData(
         }
       }
 
-      let partStartMm = 0;
-      for (let pi = 0; pi < lineData.parts.length; pi++) {
-        const part = lineData.parts[pi];
-        if (!part || part.content.length === 0) {
-          if (part) partStartMm += part.left + part.width;
-          continue;
-        }
-
-        partStartMm += part.left;
-        const partAbsLeftMm = partStartMm;
+      for (const { partIndex: pi, part, partLeftMm: partAbsLeftMm } of iterLineParts(lineData)) {
+        if (part.content.length === 0) continue;
 
         const { content, charOffsets, inlineStyles } = part;
 
@@ -291,11 +245,7 @@ export function buildTextFramePrintPostData(
             ...(outlineColorSpec !== undefined ? { outlineColorSpec } : {}),
           });
         }
-        partStartMm += part.width;
       }
-
-      cumulativeTopMm += sb + lineH + sa;
-    }
   }
 
   const decorations: PrintPostDecoration[] = [];
@@ -304,68 +254,35 @@ export function buildTextFramePrintPostData(
   const effTextTint = effTextPaint.tint;
   const effTextOverprint = effTextPaint.overprint;
 
-  for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
-    const col = columnContents[colIdx];
-    if (!col) continue;
-
-    let colLeftMm = absLeftMm;
-    for (let i = 0; i < colIdx; i++) {
-      colLeftMm += (columnWidths[i] ?? 0) + (gaps[i] ?? 0);
-    }
-
-    const baseFontSizeMm2 = engine.fontSize;
-    const effHeight2 = engine._effectiveColumnHeightMm(colIdx);
-    const effectiveColumnHeightMm2 = effHeight2 === Number.NEGATIVE_INFINITY ? 0 : effHeight2;
-    const { alignOffsetMm: alignOffsetMm2, lineExtraGapMm: lineExtraGapMm2 } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm2, baseFontSizeMm2, engine._bodyColumnHeightMm(colIdx));
-
-    let cumulativeTopMm = 0;
-    for (let li = 0; li < col.length; li++) {
-      const lineData = col[li];
-      if (!lineData) continue;
-      const lineH = lineData.lineHeight ?? defaultLineHeightMm;
-      const sb = lineData.spaceBefore ?? 0;
-      const sa = lineSpaceAfterMm(lineData);
-      // 글자 루프(:88-92)와 동일한 컬럼 오버플로 게이트 — 넘친 라인의 장식선까지
-      // 인쇄하면 화면에 없는 밑줄/취소선이 출력된다.
-      if (cumulativeTopMm + sb + lineH > effHeight2 + OVERFLOW_EPSILON_MM) {
-        break;
+  for (const { colLeftMm, lineData, lineTopMm } of iterColumnLines(engine, absLeftMm, absTopMm, engine.fontSize)) {
+    // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
+    for (const { part, partLeftMm: decoStartMm } of iterLineParts(lineData)) {
+      if (part.content.length === 0) continue;
+      for (const deco of part.decorationRects ?? []) {
+        const decoPaint = resolveInheritedSlotPrintPaint(
+          deco.colorName,
+          deco.colorTint,
+          deco.colorOverprint,
+          { name: effTextColorName ?? "", tint: effTextTint, overprint: effTextOverprint },
+        );
+        const { cmyk: decoCmyk, colorSpec: decoColorSpec } = resolveTextPrintPaintPair(
+          colorRegistry,
+          decoPaint.name,
+          { tint: decoPaint.tint, overprint: decoPaint.overprint, inkManager },
+        );
+        decorations.push({
+          kind: deco.kind,
+          ...transformPrintRect(
+            colLeftMm + decoStartMm + deco.x,
+            lineTopMm + deco.y,
+            deco.width,
+            deco.height,
+            engine.absTransform,
+          ),
+          color: decoCmyk,
+          ...(decoColorSpec !== undefined ? { colorSpec: decoColorSpec } : {}),
+        });
       }
-      // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
-      let decoStartMm = 0;
-      for (const part of lineData.parts) {
-        if (!part || part.content.length === 0) {
-          if (part) decoStartMm += part.left + part.width;
-          continue;
-        }
-        decoStartMm += part.left;
-        for (const deco of part.decorationRects ?? []) {
-          const decoPaint = resolveInheritedSlotPrintPaint(
-            deco.colorName,
-            deco.colorTint,
-            deco.colorOverprint,
-            { name: effTextColorName ?? "", tint: effTextTint, overprint: effTextOverprint },
-          );
-          const { cmyk: decoCmyk, colorSpec: decoColorSpec } = resolveTextPrintPaintPair(
-            colorRegistry,
-            decoPaint.name,
-            { tint: decoPaint.tint, overprint: decoPaint.overprint, inkManager },
-          );
-          decorations.push({
-            kind: deco.kind,
-            ...transformPrintRect(
-              colLeftMm + decoStartMm + deco.x,
-              absTopMm + alignOffsetMm2 + cumulativeTopMm + sb + li * lineExtraGapMm2 + deco.y,
-              deco.width,
-              deco.height,
-              engine.absTransform,
-            ),
-            color: decoCmyk,
-            ...(decoColorSpec !== undefined ? { colorSpec: decoColorSpec } : {}),
-          });
-        }
-        decoStartMm += part.width;
-      }
-      cumulativeTopMm += sb + lineH + sa;
     }
   }
 

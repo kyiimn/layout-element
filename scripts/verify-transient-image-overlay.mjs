@@ -12,22 +12,10 @@
  * @file scripts/verify-transient-image-overlay.mjs
  */
 import { ImageEngine, TransientImageOverlay } from '../src/engine/index.ts';
+import { createHarness } from './lib/harness.mjs';
 
-let passCount = 0;
-let failCount = 0;
-const failures = [];
-/**
- * 검증 항목을 기록한다.
- *
- * @param {string} name - 항목명
- * @param {boolean} ok - 통과 여부
- * @param {string} detail - 부가 정보
- */
-function check(name, ok, detail = '') {
-  console.log(`${ok ? '✓' : '✗'} ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else { failCount++; failures.push(name); }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 // ── 픽스처: 불투명 단색 직사각형 이미지 (contour 픽셀 판정) ──────
 const W = 10, H = 10;
@@ -71,8 +59,8 @@ const lineFar = { left: 700, right: 760, top: 700, bottom: 730, width: 60, heigh
 check('비교차 라인은 NONE', view.computeTextWrap(lineFar).direction === 'NONE',
   `direction=${view.computeTextWrap(lineFar).direction}`);
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-if (failCount > 0) {
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+if (harness.failCount > 0) {
   console.log('Failures:');
   for (const f of failures) console.log(`  - ${f}`);
   process.exit(1);

@@ -12,54 +12,24 @@
  * @file scripts/verify-thread-cross-page.mjs
  */
 
-import { spawn } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './browser-launch.mjs';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5211;
 const PAGE_PATH = 'examples/threading.html';
 const PAGE_TITLE = 'Threading Demo — 텍스트 스레딩';
 
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/${PAGE_PATH}`);
-    if (!res.ok) return false;
-    return (await res.text()).includes(`<title>${PAGE_TITLE}</title>`);
-  } catch { return false; }
-}
-
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of ['http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], { cwd: pkgRoot, stdio: 'pipe', shell: true });
-  if (await waitForServer(`http://localhost:${BASE_PORT}`)) baseUrl = `http://localhost:${BASE_PORT}`;
-  else { server.kill(); throw new Error('vite dev server not ready'); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1800, height: 3200 } });
 page.on('pageerror', (err) => console.error('[pageerror]', err.message.slice(0, 300)));
 await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 // 2페이지 문서 주입 (page-1 프레임 → page-2 프레임 크로스페이지 스토리)
 const setup = await page.evaluate(async () => {
@@ -213,7 +183,7 @@ const refResult = await page.evaluate(async () => {
 check('3-1 참조 카운트: 이중 pin → 한쪽 unpin 후 유지 → 전부 해제 후 제거', refResult.both && refResult.afterOne && refResult.afterZero, JSON.stringify(refResult));
 
 await browser.close();
-if (server) server.kill();
+await stop();
 console.log(`\n${'═'.repeat(60)}`);
 if (failures.length > 0) {
   console.log(`FAILED: ${failures.length}`);

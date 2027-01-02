@@ -18,7 +18,7 @@ import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutTableElement } from "./table.element";
 import { LayoutTableRowElement } from "./tr.element";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
 
 /**
  * 테이블 셀 요소. `<x-layout-td>` 커스텀 엘리먼트.
@@ -654,28 +654,20 @@ export class LayoutTableCellElement extends HTMLElement {
     const width = this._cellEngine?.width ?? this._width;
     const height = this._cellEngine?.height ?? this._height;
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
+    const sheet = ensureHostStyleSheet(
+      this._shadowRoot,
+      [
+        ":host {}",
+        `@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; z-index: ${Z_INDEX_TYPE_LABEL}; display: none; white-space: nowrap; } }`,
+        "@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); } }",
+        "@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); } }",
+        "@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }",
+        "@media screen { .type-label .parent-btn:hover { opacity: 1; } }",
+      ],
+      { ensureSlot: true },
+    );
 
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-
-      styleEl.sheet.insertRule(":host {}", 0);
-      styleEl.sheet.insertRule(`@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; z-index: ${Z_INDEX_TYPE_LABEL}; display: none; white-space: nowrap; } }`, 1);
-      styleEl.sheet.insertRule("@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); } }", 2);
-      styleEl.sheet.insertRule("@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); } }", 3);
-      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }", 4);
-      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn:hover { opacity: 1; } }", 5);
-
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
+    if (true) {
 
       if (!this._labelEl) {
         this._labelEl = document.createElement('div');
@@ -696,7 +688,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }
     }
 
-    const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
+    const hostRule = sheet.cssRules[0] as CSSStyleRule;
     const hostStyle: Partial<CSSStyleDeclaration> = {
       display: 'block',
       boxSizing: 'border-box',

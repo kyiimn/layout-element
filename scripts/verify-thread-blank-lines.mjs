@@ -29,6 +29,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -47,25 +48,8 @@ colorRegistry.init({});
 
 let passed = 0;
 let failed = 0;
-const failures = [];
-
-/**
- * 검증 assertion.
- *
- * @param {string} name - 검증 항목 이름
- * @param {boolean} ok - 통과 여부
- * @param {string} [detail=''] - 실패 시 상세
- */
-function check(name, ok, detail = '') {
-  if (ok) {
-    passed++;
-    console.log(`PASS  ${name}`);
-  } else {
-    failed++;
-    failures.push(name);
-    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 /**
  * 프레임별 높이를 지정해 스레드 문서를 구축하고 배치한다.

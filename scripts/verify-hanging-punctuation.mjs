@@ -46,6 +46,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHarness } from './lib/harness.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -61,25 +62,8 @@ await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
 const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
-let passCount = 0;
-let failCount = 0;
-/**
- * 검증 어설션. 통과/실패를 카운트하고 콘솔에 기록한다.
- *
- * @param {boolean} condition - 검증 조건
- * @param {string} message - 결과 메시지
- * @returns 없음
- * @throws 없음
- */
-function assert(condition, message) {
-  if (condition) {
-    passCount++;
-    console.log(`  ✓ ${message}`);
-  } else {
-    failCount++;
-    console.error(`  ✗ ${message}`);
-  }
-}
+const harness = createHarness({ style: 'assert' });
+const { assert } = harness;
 
 /**
  * 부동소수점 근사 비교.
@@ -647,5 +631,5 @@ console.log('\nTest 17: 블록 첫 줄 + 가득 찬 다음 줄 — 걸침 OFF �
     `아래 줄이 "가."로 시작 (got ${line1.parts[0].content.slice(0, 2).join('')})`);
 }
 
-console.log(`\n${failCount === 0 ? 'ALL PASS' : 'FAIL'} (${passCount} pass, ${failCount} fail)`);
-process.exit(failCount === 0 ? 0 : 1);
+console.log(`\n${harness.failCount === 0 ? 'ALL PASS' : 'FAIL'} (${harness.passCount} pass, ${harness.failCount} fail)`);
+harness.exit();

@@ -18,12 +18,10 @@
  * ```
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5200;
 
 /**
@@ -36,42 +34,7 @@ const BASE_PORT = 5200;
  * @param {string} url - 후보 base URL
  * @returns {Promise<boolean>} bench 페이지 서빙 여부
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/examples/bench.html`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes('<title>Layout Element Benchmark</title>');
-  } catch { return false; }
-}
-
-/**
- * 스폰한 vite 서버가 응답할 때까지 폴링한다. 최대 30초.
- *
- * @param {string} url - 스폰 서버 base URL
- * @returns {Promise<boolean>} 서버 준비 완료 여부
- */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let BASE = null;
-let server = null;
-for (const cand of ['http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) { BASE = cand; break; }
-}
-if (!BASE) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) BASE = spawnedUrl;
-  else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl: BASE, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -79,11 +42,8 @@ page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 30
 await page.goto(`${BASE}/examples/bench.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-const failures = [];
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (!ok) failures.push(name);
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
@@ -423,6 +383,6 @@ check('7. 걸침표 ON 커밋 후 컬럼 밖 span 0개', r.afterHangingOnCommit.
 check('7. 걸침표 ON 커밋 후 span 무결성', r.afterHangingOnCommit.span.monotonic && r.afterHangingOnCommit.span.dups === 0);
 
 await browser.close();
-if (server) server.kill();
+await stop();
 console.log(failures.length === 0 ? '\nALL PASS' : `\n${failures.length} FAILURES`);
-process.exit(failures.length === 0 ? 0 : 1);
+harness.exit();

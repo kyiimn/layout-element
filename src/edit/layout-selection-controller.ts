@@ -6,6 +6,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { Z_INDEX_MARQUEE_RECT } from "@/constants";
 import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
+import { queryAllAcrossLightAndShadow } from "@/utils/host-context";
 import { EditManager } from "./edit-manager";
 import { resolveProjectedHierarchyFromPath } from "./master-projected-hierarchy";
 import type { TableCellSelection, CellCoord } from "@/types";
@@ -261,7 +262,7 @@ export class LayoutSelectionController {
         const coord = kcInternal._labelToCoord ? kcInternal._labelToCoord(tdElForDrag.cellLabel) : null;
         if (coord) {
           // EditManager는 per-document 인스턴스이므로 pageEl 하위 트리만 순회한다.
-          for (const t of this._document.querySelectorAll('x-layout-table')) {
+          for (const t of queryAllAcrossLightAndShadow(this._document, 'x-layout-table')) {
             const otherKc = (t as LayoutTableElement).keyboardController;
             if (otherKc && otherKc.selection) {
               otherKc.selection = null;
@@ -343,7 +344,7 @@ export class LayoutSelectionController {
 
     let clearedTable = false;
     // EditManager는 per-document 인스턴스이므로 pageEl 하위 트리만 순회한다.
-    for (const t of this._document.querySelectorAll('x-layout-table')) {
+    for (const t of queryAllAcrossLightAndShadow(this._document, 'x-layout-table')) {
       const kc = (t as LayoutTableElement).keyboardController;
       if (kc?.selection) {
         kc.selection = null;
@@ -602,7 +603,7 @@ export class LayoutSelectionController {
     const manager = this._manager;
     const pageEl = manager.pageEl;
     const candidates: LayoutFrameElement[] = [];
-    const allFramees = pageEl.querySelectorAll('x-layout-frame');
+    const allFramees = queryAllAcrossLightAndShadow(pageEl, 'x-layout-frame');
     for (const frame of allFramees) {
       if (!(frame instanceof LayoutFrameElement)) continue;
       if (!manager.isFrameSelectable(frame)) continue;

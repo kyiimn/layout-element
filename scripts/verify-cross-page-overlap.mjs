@@ -19,13 +19,11 @@
  * @file scripts/verify-cross-page-overlap.mjs
  */
 import { launchBrowser } from './browser-launch.mjs';
-import { spawn } from 'node:child_process';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
 
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5199;
 const VERIFY_PAGE = '/examples/document-edit-verify.html';
 
@@ -41,31 +39,7 @@ const BASE_URL_CANDIDATES = [
  * @param {string} url - 후보 base URL
  * @returns {Promise<boolean>} 검증 페이지 서빙 여부
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}${VERIFY_PAGE}`);
-    if (!res.ok) return false;
-    return (await res.text()).includes('<title>Document Edit Verify</title>');
-  } catch { return false; }
-}
-
-let baseUrl = null;
-let server = null;
-for (const cand of BASE_URL_CANDIDATES) {
-  if (await probe(cand)) { baseUrl = cand; break; }
-}
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot, stdio: 'pipe', shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  let ready = false;
-  for (let i = 0; i < 60; i++) {
-    if (await probe(spawnedUrl)) { ready = true; baseUrl = spawnedUrl; break; }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  if (!ready) { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: VERIFY_PAGE, expectedText: '<title>Document Edit Verify</title>' } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
@@ -78,9 +52,6 @@ await page.waitForFunction(
 );
 await page.waitForTimeout(500);
 
-let passCount = 0;
-let failCount = 0;
-const failures = [];
 /**
  * 검증 항목을 기록한다.
  *
@@ -88,11 +59,8 @@ const failures = [];
  * @param {boolean} ok - 통과 여부
  * @param {string} detail - 부가 정보
  */
-function check(name, ok, detail = '') {
-  console.log(`${ok ? '✓' : '✗'} ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
-  if (ok) passCount++;
-  else { failCount++; failures.push(name); }
-}
+const harness = createHarness();
+const { check, failures } = harness;
 
 /**
  * 요소의 화면 rect를 조회한다.
@@ -206,10 +174,10 @@ check('런타임 에러 없음', pageErrors.length === 0,
   pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
 
 await browser.close();
-if (server) server.kill();
+await stop();
 
-console.log(`\n=== Results: ${passCount} passed, ${failCount} failed ===`);
-if (failCount > 0) {
+console.log(`\n=== Results: ${harness.passCount} passed, ${harness.failCount} failed ===`);
+if (harness.failCount > 0) {
   console.log('Failures:');
   for (const f of failures) console.log(`  - ${f}`);
   process.exit(1);

@@ -15,13 +15,11 @@
  * @file scripts/verify-frame-visibility-browser.mjs
  */
 
-import { spawn } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './browser-launch.mjs';
+import { ensureDevServer } from './lib/dev-server.mjs';
+import { createHarness, getPackageRoot } from './lib/harness.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const pkgRoot = resolve(__dirname, '..');
+const pkgRoot = getPackageRoot(import.meta.url);
 const BASE_PORT = 5197;
 const PAGE_PATH = 'examples/visibility-verify.html';
 const PAGE_TITLE = 'Visibility Verify';
@@ -33,53 +31,7 @@ const PAGE_TITLE = 'Visibility Verify';
  * @returns {Promise<boolean>} 서빙 여부
  * @throws 없음
  */
-async function probe(url) {
-  try {
-    const res = await fetch(`${url}/${PAGE_PATH}`);
-    if (!res.ok) return false;
-    const html = await res.text();
-    return html.includes(`<title>${PAGE_TITLE}</title>`);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 스폰한 vite 서버가 응답할 때까지 폴링한다.
- *
- * @param {string} url - base URL
- * @returns {Promise<boolean>} 준비 여부
- * @throws 없음
- */
-async function waitForServer(url) {
-  for (let i = 0; i < 60; i++) {
-    if (await probe(url)) return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-}
-
-let baseUrl = null;
-for (const cand of ['http://localhost:5174', 'http://localhost:5175', 'http://localhost:5173']) {
-  if (await probe(cand)) {
-    baseUrl = cand;
-    break;
-  }
-}
-let server = null;
-if (!baseUrl) {
-  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
-    cwd: pkgRoot,
-    stdio: 'pipe',
-    shell: true,
-  });
-  const spawnedUrl = `http://localhost:${BASE_PORT}`;
-  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
-  else {
-    server.kill();
-    throw new Error(`vite dev server not ready on ${spawnedUrl}`);
-  }
-}
+const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, reuseCandidates: ['http://localhost:5174', 'http://localhost:5175', 'http://localhost:5173'], probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` } });
 
 const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
@@ -93,8 +45,6 @@ await page.waitForFunction(
 );
 await page.waitForTimeout(600);
 
-let passCount = 0;
-const failures = [];
 /**
  * 검증 assertion.
  *
@@ -104,15 +54,8 @@ const failures = [];
  * @returns {void}
  * @throws 없음
  */
-const check = (name, ok, detail = '') => {
-  if (ok) {
-    passCount++;
-    console.log(`PASS  ${name}${detail ? ` — ${detail}` : ''}`);
-  } else {
-    failures.push(name);
-    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
-  }
-};
+const harness = createHarness();
+const { check, failures } = harness;
 
 const init = await page.evaluate(() => {
   const doc = document.getElementById('doc');
@@ -736,9 +679,9 @@ check('V-13 복원 후 걸침 이미지 display 복원', undo.warpDisplay !== 'n
 
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 
-console.log(`\n=== ${passCount} passed, ${failures.length} failed ===\n`);
+console.log(`\n=== ${harness.passCount} passed, ${failures.length} failed ===\n`);
 await browser.close();
-if (server) server.kill();
+await stop();
 if (failures.length > 0) {
   console.error('FAILED:', failures.join(' | '));
   process.exit(1);

@@ -4,7 +4,7 @@ import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutTableCellElement } from "./td.element";
 
-const HOST_STYLE_ID = '__layout_host_style__';
+import { ensureHostStyleSheet } from "@/utils/host-style";
 
 const indexToColumnLabel = (index: number): string => {
   let label = '';
@@ -206,26 +206,12 @@ export class LayoutTableRowElement extends HTMLElement {
   private _applyStyle(): void {
     if (!this.isConnected) return;
 
-    let styleEl = this._shadowRoot.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
-    let needsInit = !styleEl
-      || !styleEl.sheet
-      || styleEl.sheet.cssRules.length === 0;
-
-    if (needsInit) {
-      if (styleEl) styleEl.remove();
-      styleEl = document.createElement('style');
-      styleEl.id = HOST_STYLE_ID;
-      this._shadowRoot.appendChild(styleEl);
-      if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
-      styleEl.sheet.insertRule(":host { display: block; position: absolute; }", 0);
-
-      if (!this._shadowRoot.querySelector('slot')) {
-        this._shadowRoot.appendChild(document.createElement('slot'));
-      }
-    }
-
-    if (!styleEl?.sheet) throw new Error("stylesheet is not initialized");
-    const hostRule = styleEl.sheet.cssRules[0] as CSSStyleRule;
+    const sheet = ensureHostStyleSheet(
+      this._shadowRoot,
+      [":host { display: block; position: absolute; }"],
+      { ensureSlot: true },
+    );
+    const hostRule = sheet.cssRules[0] as CSSStyleRule;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
       hostRule.style,
       {

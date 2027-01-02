@@ -264,3 +264,64 @@ export const resolveBookNumbering = (
 
   return { documents: results, totalContentPages, totalPdfPages };
 };
+
+export interface BookResolvedDocumentEntry<
+  TDoc extends Pick<DocumentData, "pages"> = DocumentData,
+  TEngine = unknown,
+> {
+  readonly index: number;
+  readonly entry: BookDocumentEntry;
+  readonly doc: TDoc;
+  readonly numbering: BookDocumentNumberingResult;
+  readonly engine: TEngine | undefined;
+}
+
+/**
+ * 북 번호 계산과 문서/엔진 맵 조회를 단일 경로로 결합한다.
+ */
+export const resolveBookDocumentEntries = <
+  TDoc extends Pick<DocumentData, "pages"> = DocumentData,
+  TEngine = unknown,
+>(
+  book: BookData,
+  docsById: ReadonlyMap<string, TDoc>,
+  enginesById?: ReadonlyMap<string, TEngine>,
+): {
+  readonly resolved: BookResolvedNumbering;
+  readonly entries: BookResolvedDocumentEntry<TDoc, TEngine>[];
+} => {
+  const resolved = resolveBookNumbering(book, docsById);
+  const entries: BookResolvedDocumentEntry<TDoc, TEngine>[] = [];
+  const docs = book.documents;
+  for (let i = 0; i < docs.length; i++) {
+    const entry = docs[i];
+    if (entry === undefined) continue;
+    const doc = docsById.get(entry.id);
+    const numbering = resolved.documents[i];
+    if (doc === undefined || numbering === undefined) continue;
+    entries.push({
+      index: i,
+      entry,
+      doc,
+      numbering,
+      engine: enginesById?.get(entry.id),
+    });
+  }
+  return { resolved, entries };
+};
+
+/**
+ * 번호 계산 없이 북 내 존재하는 `(entry, doc)` 쌍만 순회한다.
+ */
+export function* iterExistingBookDocuments<
+  TDoc extends Pick<DocumentData, "pages"> = DocumentData,
+>(
+  book: BookData,
+  docsById: ReadonlyMap<string, TDoc>,
+): Generator<{ readonly entry: BookDocumentEntry; readonly doc: TDoc }> {
+  for (const entry of book.documents) {
+    const doc = docsById.get(entry.id);
+    if (doc === undefined) continue;
+    yield { entry, doc };
+  }
+}
