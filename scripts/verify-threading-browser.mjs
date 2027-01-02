@@ -46,13 +46,14 @@ const PAGE_TITLE = 'Threading Demo — 텍스트 스레딩';
  */
 const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot, probeOptions: { path: `/${PAGE_PATH}`, expectedText: `<title>${PAGE_TITLE}</title>` } });
 
-const browser = await launchBrowser();
-const page = await browser.newPage();
-page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
-await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
-
 const harness = createHarness();
 const { check, failures } = harness;
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage();
+  page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
+  await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
 
 // ── 페이지 내 측정 유틸 (모듈화 — 실패 모드 3 종지) ──
 // 브라우저 컨텍스트에서 실행되는 공용 측정 함수들. evaluate 함수 본문에
@@ -1248,7 +1249,9 @@ console.log('\n[14] 경계 금칙 교정 후 render-path 재배치 (화면 진�
   }
 }
 
-await stop();
-await browser.close();
+} finally {
+  await browser?.close().catch(() => {});
+  await stop();
+}
 console.log(failures.length === 0 ? '\nALL PASS' : `\n${failures.length} FAILURES: ${failures.join(', ')}`);
 harness.exit();
