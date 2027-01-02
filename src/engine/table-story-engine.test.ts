@@ -749,4 +749,66 @@ describe('TableStoryEngine — multi-page table splitting & header/footer repeat
     expect(updatedMaster?.headerRowCount).toBe(2);
     expect(updatedMaster?.children?.length).toBe(5);
   });
+
+  it('NW-04: prunes deleted table story keys from _masterTableByStoryKey so re-added id uses fresh head table', async () => {
+    const tableA1: TableData = { type: 'table', id: 'tbl-a1', colWidths: [50, 50], children: [makeRow('a1', 'OldA', 10)] };
+    const tableB: TableData = { type: 'table', id: 'tbl-b', colWidths: [50, 50], children: [makeRow('b1', 'B1', 10)] };
+    const baseData: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        {
+          id: 'p-1',
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+          children: [
+            { type: 'frame', id: 'box-a', position: 'absolute', left: 10, top: 10, width: 100, height: 40, children: tableA1 },
+            { type: 'frame', id: 'box-b', position: 'absolute', left: 10, top: 60, width: 100, height: 40, children: tableB },
+          ],
+        },
+      ],
+      tableStories: [
+        { id: 'ts-a', frameIds: ['box-a'], table: tableA1 },
+        { id: 'ts-b', frameIds: ['box-b'], table: tableB },
+      ],
+    };
+
+    const doc = await buildDoc(baseData);
+    expect(doc.tableStoryResults).toHaveLength(2);
+
+    // Delete ts-a while keeping ts-b
+    doc.data = {
+      ...baseData,
+      tableStories: [{ id: 'ts-b', frameIds: ['box-b'], table: tableB }],
+    };
+    doc.layout();
+
+    // Re-add ts-a WITHOUT story.table, while box-a now holds a brand-new table
+    const tableA2: TableData = { type: 'table', id: 'tbl-a2', colWidths: [50, 50], children: [makeRow('a2', 'NewA', 10), makeRow('a3', 'NewA2', 10)] };
+    const page1 = doc.pageEngines[0]!;
+    page1.layout([
+      { type: 'frame', id: 'box-a', position: 'absolute', left: 10, top: 10, width: 100, height: 40, children: tableA2 },
+      { type: 'frame', id: 'box-b', position: 'absolute', left: 10, top: 60, width: 100, height: 40, children: tableB },
+    ]);
+    doc.data = {
+      ...baseData,
+      tableStories: [
+        { id: 'ts-a', frameIds: ['box-a'] },
+        { id: 'ts-b', frameIds: ['box-b'], table: tableB },
+      ],
+    };
+    doc.layout();
+
+    const masterA = doc.extractData.tableStories?.find((s) => s.id === 'ts-a')?.table;
+    expect(masterA?.id).toBe('tbl-a2');
+    expect(masterA?.children).toHaveLength(2);
+  });
 });

@@ -5,7 +5,7 @@ import { isPositiveFiniteNumber, isSkippableShapePaintColorName, maxPositiveFini
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect, normalizeTint, resolveShapePaintCssColor, computePositivePxFromMm, applyDomBackgroundPaint, resolveDomSurfacePaint, resolveHostOverprintActive, syncDomOverprintAttr } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
-import { findHostDocument, resolveHostPpm } from "@/utils/host-context";
+import { closestComposed, findHostDocument, resolveHostPpm } from "@/utils/host-context";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -3469,7 +3469,7 @@ export class LayoutFrameElement extends HTMLElement {
     if (!related || related === this || this.contains(related)) return;
     const parentLayout = related instanceof LayoutFrameElement
       ? related
-      : related.closest('x-layout-frame');
+      : closestComposed(related, 'x-layout-frame');
     if (
       parentLayout instanceof LayoutFrameElement
       && parentLayout !== this

@@ -25,8 +25,9 @@ const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 const harness = createHarness();
 const { check, failures } = harness;
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', err => console.error('[pageerror]', err.message));
   await page.setViewportSize({ width: 1400, height: 900 });
@@ -244,8 +245,8 @@ try {
   check('H. 슬롯모드·펼침면 지정값 왕복 (positional/4)', r.spreadKept === true);
   check('H. 생략 시 기본값 (pageStart right/1, slotMode 미방출)', r.spreadDefaults === true);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

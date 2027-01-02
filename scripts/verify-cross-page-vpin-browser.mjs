@@ -30,8 +30,9 @@ function mkPage(pageNumber, children = []) {
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 }, children };
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', e => console.error('[pageerror]', e.message));
   await page.setViewportSize({ width: 1600, height: 1000 });
@@ -75,8 +76,8 @@ try {
   check('소유 면만 마운트 → pin 없음', JSON.stringify(result.ownerForOwner) === JSON.stringify([]), JSON.stringify(result.ownerForOwner));
   check('빈 입력 → pin 없음', JSON.stringify(result.ownerForEmpty) === JSON.stringify([]));
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

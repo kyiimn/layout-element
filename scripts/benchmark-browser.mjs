@@ -85,8 +85,9 @@ function printResult(label, s) {
   results.push({ label, ...s });
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
 
   page.on('pageerror', (err) => console.error('PAGE ERROR:', err.message));
@@ -391,8 +392,8 @@ try {
     console.log(`  ${r.label.padEnd(24)} p95=${r.p95.toFixed(2)}ms  ${verdict}`);
   }
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   if (server) {
     server.kill('SIGTERM');
     await new Promise(r => setTimeout(r, 500));

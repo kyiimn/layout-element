@@ -9,15 +9,17 @@ import { createHarness } from './lib/harness.mjs';
 
 const BASE = 'http://localhost:5175';
 
-const browser = await launchBrowser();
+const harness = createHarness();
+const { check, failures } = harness;
+
+let browser;
+try {
+browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message));
 await page.setViewportSize({ width: 1400, height: 900 });
 await page.goto(`${BASE}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
-
-const harness = createHarness();
-const { check, failures } = harness;
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
@@ -90,6 +92,8 @@ check('G5: 비편집 모드에서 가이드 없음', r.editableFalse === null ||
 check('G6: dataset.charOffset 무결성', r.datasetIntact?.charOffset !== undefined, JSON.stringify(r.datasetIntact));
 check('G7: no-op 렌더 restyledCount 안정', Math.abs(r.restyled.beforeCount - r.restyled.afterCount) <= 2, `${r.restyled.beforeCount} → ${r.restyled.afterCount}`);
 
-await browser.close();
+} finally {
+  await browser?.close().catch(() => {});
+}
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILURES: ${failures.join(', ')}`);
 harness.exit();

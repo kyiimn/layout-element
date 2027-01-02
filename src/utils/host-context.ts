@@ -56,29 +56,31 @@ const isHostDocumentElement = (node: unknown): node is HostDocumentLike => {
 };
 
 /**
- * Light DOM 및 중첩 ShadowRoot 경계를 넘어 가장 가까운 `<x-layout-document>`를 탐색한다.
+ * Light DOM 및 중첩 ShadowRoot 경계를 넘어 selector에 일치하는 가장 가까운 조상 요소를 탐색한다.
  *
  * @param node - 탐색 시작 노드 또는 ShadowRoot
- * @returns 찾은 `<x-layout-document>` 요소, 없으면 `null`
+ * @param selector - CSS 선택자
+ * @param maxDepth - 무한 루프 방지를 위한 최대 경계 통과 깊이
+ * @returns 찾은 요소, 없으면 `null`
  * @throws 없음
  */
-export const findHostDocument = (
+export const closestComposed = <T extends Element = Element>(
   node: Node | ShadowRoot | null | undefined,
-): HostDocumentLike | null => {
+  selector: string,
+  maxDepth = MAX_HOST_WALK_DEPTH,
+): T | null => {
   let current: Node | ShadowRoot | null | undefined = node;
-  for (let depth = 0; current && depth < MAX_HOST_WALK_DEPTH; depth += 1) {
-    if (isHostDocumentElement(current)) return current;
-
+  for (let depth = 0; current && depth < maxDepth; depth += 1) {
     if (typeof (current as Element).closest === "function") {
-      const closest = (current as Element).closest(HOST_DOCUMENT_TAG);
-      if (isHostDocumentElement(closest)) return closest;
+      const matched = (current as Element).closest(selector);
+      if (matched) return matched as T;
     }
 
     const root =
       typeof (current as Node).getRootNode === "function"
         ? (current as Node).getRootNode()
         : null;
-    if (root && typeof (root as ShadowRoot).host === "object" && (root as ShadowRoot).host) {
+    if (root && root !== current && typeof (root as ShadowRoot).host === "object" && (root as ShadowRoot).host) {
       current = (root as ShadowRoot).host;
       continue;
     }
@@ -91,6 +93,40 @@ export const findHostDocument = (
     current = (current as Node).parentNode;
   }
   return null;
+};
+
+/**
+ * ShadowRoot 경계를 재귀적으로 추적해 실제로 포커스를 가진 가장 깊은 `activeElement`를 반환한다.
+ *
+ * @param root - 탐색 시작 Document 또는 ShadowRoot (기본값: 전역 `document`)
+ * @returns 최심부 활성 요소, 없으면 `null`
+ * @throws 없음
+ */
+export const getDeepActiveElement = (
+  root: Document | ShadowRoot | null | undefined = typeof document !== "undefined" ? document : null,
+): Element | null => {
+  if (!root) return null;
+  let active: Element | null = root.activeElement;
+  for (let depth = 0; active?.shadowRoot?.activeElement && depth < MAX_HOST_WALK_DEPTH; depth += 1) {
+    const next = active.shadowRoot.activeElement;
+    if (next === active) break;
+    active = next;
+  }
+  return active;
+};
+
+/**
+ * Light DOM 및 중첩 ShadowRoot 경계를 넘어 가장 가까운 `<x-layout-document>`를 탐색한다.
+ *
+ * @param node - 탐색 시작 노드 또는 ShadowRoot
+ * @returns 찾은 `<x-layout-document>` 요소, 없으면 `null`
+ * @throws 없음
+ */
+export const findHostDocument = (
+  node: Node | ShadowRoot | null | undefined,
+): HostDocumentLike | null => {
+  const matched = closestComposed<HostDocumentLike>(node, HOST_DOCUMENT_TAG);
+  return isHostDocumentElement(matched) ? matched : null;
 };
 
 /**

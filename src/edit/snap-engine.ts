@@ -2,6 +2,7 @@ import type { GridCalculatorEngine } from "@/engine/grid-calculator-engine";
 import {
   anchorDelta,
   composeTransform,
+  degToRad,
   rotatedAabb,
   rotationAboutCenterTransform,
   translationTransform,
@@ -637,7 +638,7 @@ export const snapRotatedAbsoluteResize = (
   const W0 = hasX ? currentRectMm.width : startRectMm.width;
   const H0 = hasY ? currentRectMm.height : startRectMm.height;
 
-  const rad = (rotationDeg * Math.PI) / 180;
+  const rad = degToRad(rotationDeg);
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   const sx = isLeftHandle ? -1 : 1;

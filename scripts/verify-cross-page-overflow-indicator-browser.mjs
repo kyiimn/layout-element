@@ -24,8 +24,9 @@ const { check, failures } = harness;
 
 const LONG = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(80);
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
@@ -153,8 +154,8 @@ try {
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

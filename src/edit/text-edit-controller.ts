@@ -39,6 +39,8 @@ import {
   createClickCounter,
   createPointerDragBatcher,
   createTextInputSession,
+  copySelection,
+  cutSelection,
   executeClipboardAction,
   extractStyleOverridePayload,
   finalizeOnBlur,
@@ -55,6 +57,7 @@ import {
   resolveShiftClickAnchor,
   routeEditableKeyDown,
   pastePlainText,
+  resolvePlainPasteRange,
   parseStyleShortcut,
   type ClickCounter,
   type EditableClipboardAction,
@@ -64,11 +67,14 @@ import {
   type KeyRouting,
   type PointerDragBatcher,
 } from "./core";
+import { rectContainsPoint } from "./container-geometry";
 import { createCommitScheduler, type CommitScheduler } from "./commit-scheduler";
 import {
+  bindClipboardDomListeners,
   createHiddenEditTextarea,
   copyTextWithExecCommandFallback,
   createNavigatorClipboardWriter,
+  isDocumentHiddenNow,
 } from "./hidden-textarea";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
@@ -210,6 +216,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _handleCompositionEnd: (event: CompositionEvent) => void;
   private _handleCompositionCancel: () => void;
   private _handlePaste: (event: ClipboardEvent) => void;
+  private _handleCopy: (event: ClipboardEvent) => void;
+  private _handleCut: (event: ClipboardEvent) => void;
+  private _unbindClipboardListeners: (() => void) | null = null;
 
   private _handleMouseDown: (event: MouseEvent) => void;
   private _handleMouseMove: (event: MouseEvent) => void;
@@ -310,6 +319,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._handleCompositionEnd = (event: CompositionEvent) => this._onCompositionEnd(event);
     this._handleCompositionCancel = () => this._onCompositionCancel();
     this._handlePaste = (event: ClipboardEvent) => this._onPaste(event);
+    this._handleCopy = (event: ClipboardEvent) => this._onCopy(event);
+    this._handleCut = (event: ClipboardEvent) => this._onCut(event);
 
     this._handleMouseDown = (event: MouseEvent) => this._onMouseDown(event);
     this._handleMouseMove = (event: MouseEvent) => this._onMouseMove(event);
@@ -344,10 +355,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._textarea.addEventListener("compositioncancel", this._handleCompositionCancel);
     this._textarea.addEventListener("keydown", this._handleKeydown);
     this._textarea.addEventListener("keyup", this._handleKeyup);
-    this._textarea.addEventListener("paste", this._handlePaste as EventListener);
+    this._unbindClipboardListeners = bindClipboardDomListeners(this._textarea, {
+      onPaste: this._handlePaste,
+      onCopy: this._handleCopy,
+      onCut: this._handleCut,
+    });
 
     this._handleVisibilityChange = () => {
-      if (!document.hidden && document.visibilityState !== "hidden") return;
+      if (!isDocumentHiddenNow()) return;
       // 수명 접착 순서(조합 종료 → 커밋 → flush)는 공유 key-policy가 소유한다.
       // 보류 입력 확정은 조합 여부와 무관하다 — 일반 입력 중 hidden 전환에서
       // 미커밋 dirty가 남으면 extractData dirty 가드가 throw한다.
@@ -545,7 +560,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._textarea.removeEventListener("compositionupdate", this._handleCompositionUpdate as EventListener);
     this._textarea.removeEventListener("compositionend", this._handleCompositionEnd as EventListener);
     this._textarea.removeEventListener("compositioncancel", this._handleCompositionCancel);
-    this._textarea.removeEventListener("paste", this._handlePaste as EventListener);
+    this._unbindClipboardListeners?.();
+    this._unbindClipboardListeners = null;
 
     this._finalizeInputOnBlur(false);
     this._commitScheduler.cancel();
@@ -766,12 +782,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         return;
       }
       const rect = this._textFrame.getBoundingClientRect();
-      if (
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
-        event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
-      ) {
+      if (rectContainsPoint(rect, event.clientX, event.clientY, HALF_PX_CLICK_TOLERANCE)) {
         const content = this._textFrame.model?.textContent;
         if (content !== undefined) {
           // 빈 공간 클릭 시 가장 가까운 텍스트 위치 찾기
@@ -868,12 +879,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         return;
       }
       const rect = this._textFrame.getBoundingClientRect();
-      if (
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
-        event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
-      ) {
+      if (rectContainsPoint(rect, event.clientX, event.clientY, HALF_PX_CLICK_TOLERANCE)) {
         const content = this._textFrame.model?.textContent;
         if (content !== undefined) {
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
@@ -1026,7 +1032,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    */
   private _isOwnTextFramePoint(x: number, y: number): boolean {
     const rect = this._textFrame.getBoundingClientRect();
-    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    return rectContainsPoint(rect, x, y);
   }
 
   /**
@@ -1501,6 +1507,46 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     });
   }
 
+  private _onCopy(event: ClipboardEvent): void {
+    const selection = this._cursorModel.selection;
+    if (!selection) return;
+    const { start, end } = selection.normalized();
+    if (start.textOffset >= end.textOffset) return;
+    event.preventDefault();
+    if (event.clipboardData && typeof event.clipboardData.setData === "function") {
+      const text = this.getPlainText(start.textOffset, end.textOffset);
+      if (text.length > 0) event.clipboardData.setData("text/plain", text);
+      return;
+    }
+    copySelection(
+      this,
+      start.textOffset,
+      end.textOffset,
+      (text) => this._copyWithFallback(text),
+      createNavigatorClipboardWriter(),
+    );
+  }
+
+  private _onCut(event: ClipboardEvent): void {
+    const selection = this._cursorModel.selection;
+    if (!selection) return;
+    const { start, end } = selection.normalized();
+    if (start.textOffset >= end.textOffset) return;
+    event.preventDefault();
+    if (event.clipboardData && typeof event.clipboardData.setData === "function") {
+      const cutText = this.cutRange(start.textOffset, end.textOffset);
+      if (cutText.length > 0) event.clipboardData.setData("text/plain", cutText);
+      return;
+    }
+    cutSelection(
+      this,
+      start.textOffset,
+      end.textOffset,
+      (text) => this._copyWithFallback(text),
+      createNavigatorClipboardWriter(),
+    );
+  }
+
   private _onPaste(event: ClipboardEvent): void {
     event.preventDefault();
     if (!this._textInput.canWriteTextarea) return;
@@ -1511,14 +1557,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const rawPastedText = event.clipboardData?.getData("text/plain") ?? "";
-    if (rawPastedText.length === 0) return;
-
     const selection = this._cursorModel.selection;
     const { start, end } = selection?.normalized() ?? { start: null, end: null };
-    const startOffset = start?.textOffset ?? this._cursorModel.offset;
-    const endOffset = end?.textOffset ?? this._cursorModel.offset;
+    const resolved = resolvePlainPasteRange(
+      rawPastedText,
+      start?.textOffset ?? null,
+      end?.textOffset ?? null,
+      this._cursorModel.offset,
+    );
+    if (resolved === null) return;
 
-    pastePlainText(this, startOffset, endOffset, rawPastedText, this._pendingState.value);
+    pastePlainText(this, resolved.start, resolved.end, resolved.text, this._pendingState.value);
   }
 
   private _selectAll(): void {
@@ -2828,7 +2877,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // — compositionStart를 로컬로 환산한다 (스레드 프레임).
     const style = getStyleAtOffset(this._runMap, start);
 
-    const columns = this._textFrame.querySelectorAll('x-layout-column');
+    const columns = this._textFrame.columnEl;
     const localStart = model?.isThreadtextFrame
       ? start - model.contentFrom
       : start;
@@ -2867,7 +2916,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._removeCompositionOverlay();
       return;
     }
-    const columns = this._textFrame.querySelectorAll('x-layout-column');
+    const columns = this._textFrame.columnEl;
     for (const col of columns) {
       if (!col.shadowRoot) continue;
       const spans = col.shadowRoot.querySelectorAll<HTMLSpanElement>('span[data-source-offset]');
@@ -3561,7 +3610,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const lineInfo = this._mapper.getLineInfoBySourceOffset(sourceOffset);
     if (!lineInfo) return;
 
-    const columns = this._textFrame.querySelectorAll('x-layout-column');
+    const columns = this._textFrame.columnEl;
     const column = columns[lineInfo.columnIndex];
     if (!column || !column.shadowRoot) return;
 

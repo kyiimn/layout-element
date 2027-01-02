@@ -303,8 +303,9 @@ function labelGrabPoint(page, id, docId = 'xcm-doc') {
   }, { id, docId });
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
@@ -1439,8 +1440,8 @@ try {
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

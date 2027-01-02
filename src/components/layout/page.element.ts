@@ -8,7 +8,6 @@ import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutGuideColumnElement } from "./guide-column.element";
-import type { LayoutTableElement } from "./table.element";
 import type { LayoutDocumentElement } from "./document.element";
 import type { FlipLayoutOptions } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -21,7 +20,7 @@ import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment, isThreadFrameHidden } from "@/utils/thread-connector";
-import { handleLayoutWindowKeydown } from "@/utils/host-keydown";
+import { dispatchLayoutWindowKeydown } from "@/utils/host-keydown";
 import { measurePpm } from "@/utils/measure-ppm";
 import { queryAllAcrossLightAndShadow, resolveHostColorRegistry, resolveHostFontLoader } from "@/utils/host-context";
 import { genUUID, transformMmRectCorners } from "@/utils";
@@ -573,34 +572,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   private _onWindowKeyDown = (event: KeyboardEvent): void => {
     if (this._findDocumentElement()) return;
-    const path = event.composedPath();
-    const inTable = path.some((el) => el instanceof HTMLElement && el.closest('x-layout-table'));
-    const hasSelectedFrameInTd = this.editManager.selectedLayouts.some(frame =>
-      frame instanceof HTMLElement && frame.closest('x-layout-td')
-    );
-
-    handleLayoutWindowKeydown(event, {
-      layoutEditMode: this.editManager.layoutEditMode,
-      inTable,
-      hasSelectedFrameInTd,
-      hasFocusedTableSelection: () => {
-        const focusedTable = this._findFocusedTable();
-        if (!focusedTable) return false;
-        const kc = (focusedTable as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
-        return Boolean(kc && kc.selection);
-      },
-      navigateByTab: (shiftKey) => this.editManager.navigateByTab(shiftKey),
-    });
+    dispatchLayoutWindowKeydown(event, this.editManager);
   };
-
-  private _findFocusedTable(): LayoutTableElement | null {
-    const focused = this.editManager.focusedTextFrame;
-    if (!focused) return null;
-    const td = focused.closest('x-layout-td');
-    if (!td) return null;
-    const table = td.closest('x-layout-table');
-    return table as LayoutTableElement | null;
-  }
 
   /**
    * Place Gun 활성 상태일 때 document 빈 공간 mousedown을 EditManager에 위임한다.

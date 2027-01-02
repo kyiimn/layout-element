@@ -113,8 +113,9 @@ async function drag(page, x, y, dx, dy, steps = 8) {
   await page.waitForTimeout(450);
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
@@ -250,8 +251,8 @@ try {
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

@@ -15,12 +15,13 @@ let stop;
 const harness = createHarness();
 const { check } = harness;
 
+let browser;
 try {
   const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
   stop = srv.stop;
   await sleep(1200);
 
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);
@@ -94,8 +95,8 @@ try {
   check('A-4: unpark 후 엔진 수집 순서 보존',
     result.finalCollect === 'pg-C,pg-A,pg-B', `final=${result.finalCollect}`);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   if (stop) await stop();
 }
 

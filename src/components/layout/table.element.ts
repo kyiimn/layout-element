@@ -20,7 +20,7 @@ import {
   type FrameBuildContext,
 } from "@/engine";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
-import { findHostDocument, resolveHostPpm } from "@/utils/host-context";
+import { closestComposed, findHostDocument, resolveHostPpm } from "@/utils/host-context";
 import {
   genUUID,
   ensureOverlaySvg,
@@ -1162,9 +1162,9 @@ export class LayoutTableElement extends HTMLElement {
     // selectedLayouts에 넣는다. frame-only 검사는 빈 셀에서 F5/F7/F8을 차단한다.
     const hasSelectedLayoutInTd = em?.selectedLayouts.some(layout => {
       if (!(layout instanceof LayoutFrameElement) && !(layout instanceof LayoutTableCellElement)) return false;
-      const td = layout.closest('x-layout-td');
+      const td = closestComposed(layout, 'x-layout-td');
       if (!td) return false;
-      const owningTable = td.closest('x-layout-table');
+      const owningTable = closestComposed(td, 'x-layout-table');
       return owningTable === this;
     });
     if (!inTable && !hasSelectedLayoutInTd) return;

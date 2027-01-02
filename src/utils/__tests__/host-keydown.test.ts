@@ -89,6 +89,40 @@ describe("handleLayoutWindowKeydown (NG-05)", () => {
     expect(navigateByTab).not.toHaveBeenCalled();
     expect(preventDefault).not.toHaveBeenCalled();
   });
+
+  it("skips Tab navigation when focus is on button, select, or contenteditable inside nested ShadowRoot (NW-09)", () => {
+    const outer = document.createElement("div");
+    const outerShadow = outer.attachShadow({ mode: "open" });
+    const inner = document.createElement("div");
+    const innerShadow = inner.attachShadow({ mode: "open" });
+    outerShadow.appendChild(inner);
+    document.body.appendChild(outer);
+
+    const button = document.createElement("button");
+    const select = document.createElement("select");
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    Object.defineProperty(editable, "isContentEditable", { value: true, configurable: true });
+    innerShadow.append(button, select, editable);
+
+    for (const control of [button, select, editable]) {
+      // Simulate retargeted activeElement chain across shadow roots
+      Object.defineProperty(document, "activeElement", { value: outer, configurable: true });
+      Object.defineProperty(outerShadow, "activeElement", { value: inner, configurable: true });
+      Object.defineProperty(innerShadow, "activeElement", { value: control, configurable: true });
+
+      const navigateByTab = vi.fn(() => true);
+      const { event, preventDefault } = makeEvent({ key: "Tab", target: outer });
+      const handled = handleLayoutWindowKeydown(event, makeHost({ navigateByTab }));
+      expect(handled).toBe(false);
+      expect(navigateByTab).not.toHaveBeenCalled();
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+
+    // Cleanup mocked activeElement descriptors
+    delete (document as unknown as Record<string, unknown>).activeElement;
+    document.body.removeChild(outer);
+  });
 });
 
 describe("isThreadFrameHidden (NG-05)", () => {

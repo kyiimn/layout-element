@@ -988,11 +988,15 @@ export const buildRepositionDocument = (
   const draggedDomIndices = draggedFrames
     .map(frame => frameDomIndex.get(frame))
     .filter((index): index is number => index !== undefined);
+  let minDraggedDomIndex = draggedDomIndices[0] ?? 0;
+  for (let i = 1; i < draggedDomIndices.length; i += 1) {
+    if (draggedDomIndices[i] < minDraggedDomIndex) minDraggedDomIndex = draggedDomIndices[i];
+  }
   const draggedUnit: RepositionUnit = {
     members: draggedFrames,
     memberIds: [...unitIds],
     declaredZ: draggedFrames.length > 0 ? declaredZ(draggedFrames[0]) : 0,
-    domIndex: draggedDomIndices.length > 0 ? Math.min(...draggedDomIndices) : 0,
+    domIndex: minDraggedDomIndex,
   };
 
   const siblingUnits = buildRepositionUnits(

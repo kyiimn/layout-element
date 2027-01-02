@@ -52,6 +52,47 @@ export interface ContainerMmPointOptions {
   readonly clampNonNegative?: boolean;
 }
 
+export interface BoxBounds {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+/**
+ * 점이 허용 오차(`tolerance`)를 포함한 사각형 경계 안에 있는지 판정한다.
+ */
+export function rectContainsPoint(
+  rect: BoxBounds,
+  x: number,
+  y: number,
+  tolerance = 0,
+): boolean {
+  return (
+    x >= rect.left - tolerance &&
+    x <= rect.right + tolerance &&
+    y >= rect.top - tolerance &&
+    y <= rect.bottom + tolerance
+  );
+}
+
+/**
+ * 시작점과 끝점이 모두 허용 오차(`tolerance`)를 포함한 사각형 경계 안에 있는지 판정한다.
+ */
+export function rectContainsRange(
+  rect: BoxBounds,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  tolerance = 0,
+): boolean {
+  return (
+    rectContainsPoint(rect, startX, startY, tolerance) &&
+    rectContainsPoint(rect, endX, endY, tolerance)
+  );
+}
+
 /**
  * 화면 좌표를 컨테이너 내부 패딩 기준 mm 좌표로 변환한다.
  */

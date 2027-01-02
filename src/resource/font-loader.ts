@@ -6,6 +6,15 @@ import { GenerationGate, loadJsonResource } from "./resource-loader-base";
 
 const logger = createLogger("FontLoader");
 
+function fnv1aHash32(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 /**
  * `_computeFontsSignature`가 직렬화하는 폰트 식별 필드.
  *
@@ -145,21 +154,29 @@ export class FontLoader {
       // FontFace 객체를 먼저 생성·로드한 뒤에만 DOM을 변경한다. 로드 실패 시
       // 기존 document.fonts가 그대로 유지되도록 clear/add를 로드 성공 이후로 미룬다.
       const loadedFontFaces = await Promise.all(
-        fonts.filter(f => f.ttfFilename || f.base64Data).map(async f => {
+        fonts.filter(f => f.ttfFilename || f.base64Data).map(async (f: FontSignatureFields) => {
           const source = f.base64Data
             ? `url("data:font/ttf;base64,${f.base64Data}") format("truetype")`
             : `url("${f.ttfFilename}") format("truetype")`;
-          const fontFace = new FontFace(f.family, source);
+          const descriptors: FontFaceDescriptors = {};
+          if (f.weight !== undefined) descriptors.weight = String(f.weight);
+          if (f.style !== undefined) descriptors.style = f.style;
+          const fontFace = new FontFace(f.family, source, descriptors);
 
           return { name: f.family, fontFace: await fontFace.load() };
         })
       );
       if (!this._initGate.isCurrent(gen)) return this._fontFaces;
 
-      // 세대가 최신일 때만 원자적으로 교체한다.
-      globalThis.document?.fonts.clear();
-      for (const { fontFace } of loadedFontFaces) {
-        globalThis.document?.fonts.add(fontFace);
+      // 호스트 앱 폰트를 보존하기 위해 FontLoader가 이전에 등록한 FontFace만 제거한다.
+      const docFonts = globalThis.document?.fonts;
+      if (docFonts) {
+        for (const { fontFace } of this._fontFaces) {
+          docFonts.delete(fontFace);
+        }
+        for (const { fontFace } of loadedFontFaces) {
+          docFonts.add(fontFace);
+        }
       }
       this._fontFaces = loadedFontFaces;
       this._revision++;
@@ -284,10 +301,15 @@ export class FontLoader {
    * ```
    */
   private _computeFontsSignature(fonts: Font[]): string {
-    return fonts
-      .map((f: FontSignatureFields) =>
-        `${f.family}|${f.weight ?? ''}|${f.style ?? ''}|${f.ttfFilename ?? ''}|${f.base64Data ?? ''}`)
-      .join('\n');
+    return JSON.stringify(
+      fonts.map((f: FontSignatureFields) => [
+        f.family,
+        f.weight ?? null,
+        f.style ?? null,
+        f.ttfFilename ?? null,
+        f.base64Data !== undefined ? `${f.base64Data.length}:${fnv1aHash32(f.base64Data)}` : null,
+      ]),
+    );
   }
 
   /**

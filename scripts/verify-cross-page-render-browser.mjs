@@ -40,8 +40,9 @@ function makePage(pageNumber, children) {
 
 const TEXT = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(6);
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
@@ -260,8 +261,8 @@ try {
   check('canvas: 잉크 ≈ 스팬 전폭 (±2mm)', canvasResult.inkMaxMm > canvasResult.spanWidthMm - 2,
     `잉크=${canvasResult.inkMaxMm.toFixed(2)} vs span=${canvasResult.spanWidthMm.toFixed(2)}`);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

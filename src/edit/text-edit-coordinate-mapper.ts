@@ -574,7 +574,7 @@ export class TextEditCoordinateMapper {
   }
 
   private _getAllColumns(): LayoutColumnElement[] {
-    return Array.from(this._textFrame.querySelectorAll('x-layout-column'));
+    return Array.from(this._textFrame.columnEl);
   }
 
   /**

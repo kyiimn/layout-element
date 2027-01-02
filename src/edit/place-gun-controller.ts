@@ -7,7 +7,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid } from "@/utils";
 import { DEFAULT_IMAGE_DPI, MM_PER_INCH, Z_INDEX_INSERT_PREVIEW } from "@/constants";
-import { getNextLayoutZIndex, screenToContainerMmWithPadding } from "./container-geometry";
+import { getNextLayoutZIndex, rectContainsPoint, screenToContainerMmWithPadding } from "./container-geometry";
 import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "@/engine";
 import type {
   PlaceGunItem,
@@ -1450,12 +1450,7 @@ export class PlaceGunController {
     }
 
     const docRect = manager.pageEl.getBoundingClientRect();
-    if (
-      event.clientX < docRect.left ||
-      event.clientX > docRect.right ||
-      event.clientY < docRect.top ||
-      event.clientY > docRect.bottom
-    ) {
+    if (!rectContainsPoint(docRect, event.clientX, event.clientY)) {
       this._removePreview();
       this._clearHighlight();
       return;

@@ -16,12 +16,13 @@ let stop;
 const harness = createHarness();
 const { check } = harness;
 
+let browser;
 try {
   const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
   stop = srv.stop;
   await sleep(1200);
 
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);
@@ -142,8 +143,8 @@ try {
 
   check('프레임 자식 순열: [fA,fB,fC]→[fB,fA,fC] 순서 보존', frameResult.order === 'fB,fA,fC', `order=${frameResult.order}`);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   if (stop) await stop();
 }
 

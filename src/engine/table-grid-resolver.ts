@@ -235,19 +235,13 @@ export function resolveTableGrid(
     rowHeights = normalizeWidths(rawRowHeights, contentHeight, MIN_TABLE_ROW_HEIGHT);
   }
 
-  const maxCellsInRow = rows.length > 0
-    ? Math.max(...rows.map((r) => r.children.length))
-    : 0;
-
-  let colCount: number;
-  if (Array.isArray(colWidthsInput)) {
-    colCount = colWidthsInput.length;
-  } else if (typeof colWidthsInput === 'number') {
-    colCount = maxCellsInRow;
-  } else {
-    colCount = maxCellsInRow;
+  let maxCellsInRow = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const len = rows[i].children.length;
+    if (len > maxCellsInRow) maxCellsInRow = len;
   }
 
+  let colCount = Array.isArray(colWidthsInput) ? colWidthsInput.length : maxCellsInRow;
   if (colCount === 0) colCount = 1;
 
   let colWidths: number[];

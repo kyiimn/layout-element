@@ -31,21 +31,6 @@ export const ENDNOTE_STORY_ID_PREFIX = "story-endnotes";
 type NoteNumbers = DocumentNoteNumbers["endnotes"];
 type InlineItems = (string | TextInlineData)[];
 
-const areShallowRecordsEqual = (
-  a: Record<string, unknown> | undefined,
-  b: Record<string, unknown> | undefined,
-): boolean => {
-  if (a === b) return true;
-  if (a === undefined || b === undefined) return false;
-  const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
-  const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (a[key] !== b[key]) return false;
-  }
-  return true;
-};
-
 const areStringArraysEqual = (
   a: readonly string[] | undefined,
   b: readonly string[] | undefined,
@@ -79,10 +64,7 @@ const areInlineItemsEqual = (a: InlineItems, b: InlineItems): boolean => {
       !areStringArraysEqual(itemA.indexMarkerIds, itemB.indexMarkerIds) ||
       itemA.footnoteId !== itemB.footnoteId ||
       itemA.endnoteId !== itemB.endnoteId ||
-      !areShallowRecordsEqual(
-        itemA.textInlineStyle as Record<string, unknown> | undefined,
-        itemB.textInlineStyle as Record<string, unknown> | undefined,
-      )
+      !areStructuredValuesEqual(itemA.textInlineStyle, itemB.textInlineStyle)
     ) {
       return false;
     }

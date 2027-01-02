@@ -17,12 +17,13 @@ let stop;
 const harness = createHarness();
 const { check } = harness;
 
+let browser;
 try {
   const srv = await ensureDevServer({ port: PORT, pkgRoot, reuseCandidates: [], mode: 'stdout', stdoutTimeoutMs: 30000 });
   stop = srv.stop;
   await sleep(1200);
 
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);
@@ -226,8 +227,8 @@ try {
   check('페이지 삭제 후 추가 — pageNumber 명시값 유지', r.addedPageNumber === 7, `added=${r.addedPageNumber}`);
   check('페이지 삭제 후 추가 — pageNumber 유일', r.pageNumbersUnique === true, r.pageNumbers);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   if (stop) await stop();
 }
 

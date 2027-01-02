@@ -50,6 +50,7 @@ import {
 } from "@/constants/defaults";
 
 import { CANVAS_HOST_STYLE_ID, replaceStyleSheetRules } from "@/utils/host-style";
+import { degToRad } from "@/engine/affine-transform";
 
 /**
  * DPR 캡 — §28.3 메모리/DPR 정책 (backing store 과다 방지).
@@ -689,7 +690,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // Chrome synthetic italic 실측 관행 14도 — 12도는 4mm 글자에서 폭 증가가
     // AA 경계에 흡수되어 시각 구분이 어렵다.
     if (fontStyle === 'italic') {
-      const skew = Math.tan(14 * Math.PI / 180);
+      const skew = Math.tan(degToRad(14));
       ctx.transform(1, 0, -skew, 1, 0, 0);
     }
     // 단일 scale 조합: 글자 크기(unitsPerEm→px) × 장평(0.88 계수 — DOM과 동일).
@@ -782,7 +783,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.translate(xPx, baselinePx);
     const isItalic = fontStyle === 'italic';
     if (isItalic) {
-      ctx.transform(1, 0, -Math.tan(14 * Math.PI / 180), 1, 0, 0);
+      ctx.transform(1, 0, -Math.tan(degToRad(14)), 1, 0, 0);
     }
     ctx.scale(wr * 0.88, 1);
     if (hasOutline && outlinePaint !== null) {

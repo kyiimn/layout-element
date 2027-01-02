@@ -29,8 +29,9 @@ const { baseUrl, stop } = await ensureDevServer({ port: BASE_PORT, pkgRoot });
 const harness = createHarness();
 const { check, failures } = harness;
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', err => console.error('[pageerror]', err.message));
   await page.setViewportSize({ width: 1400, height: 900 });
@@ -264,8 +265,8 @@ try {
   check('G. flush: 대기열 소진', r.queueEmptyAfterFlush === true);
   check('H. 세션 완결 후 render() 재호출 — 빈 큐 재렌더', r.rerenderAfterIdle === true, `rendered=${r.rerenderAfterIdle}`);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

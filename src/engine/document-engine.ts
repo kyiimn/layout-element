@@ -2171,8 +2171,10 @@ export class DocumentEngine {
     }
     // story.table이 생략된 경우 headFrame이 fragment 0으로 덮어쓰이기 전에 마스터 표를 캐시해
     // 재레이아웃/편집 시 후속 행 및 headerRowCount/footerRowCount가 유실되지 않게 보장한다.
+    const activeKeys = new Set<string>();
     const resolvedStories = tableStories.map((story) => {
       const key = story.id ?? story.frameIds[0] ?? '';
+      if (key) activeKeys.add(key);
       if (story.table) {
         if (key) this._masterTableByStoryKey.set(key, story.table);
         return story;
@@ -2192,6 +2194,11 @@ export class DocumentEngine {
       }
       return story;
     });
+    for (const key of this._masterTableByStoryKey.keys()) {
+      if (!activeKeys.has(key)) {
+        this._masterTableByStoryKey.delete(key);
+      }
+    }
     this._tableStoryResults = this._tableStoryEngine.layoutTableStories(
       resolvedStories,
       (id) => {

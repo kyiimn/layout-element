@@ -1,6 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER } from "@/constants";
 import { resolveThreadConnectorChain, ensureThreadConnectorLayer, findThreadFrameElement, findThreadPageOf, drawThreadConnectorSegment, isThreadFrameHidden } from "@/utils/thread-connector";
-import { handleLayoutWindowKeydown } from "@/utils/host-keydown";
+import { dispatchLayoutWindowKeydown } from "@/utils/host-keydown";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition, MixedInkGroupDef, InkManagerConfig } from "@/types";
 import { normalizeDocumentData } from "@/engine";
 import { isPositiveFiniteNumber } from "@/engine/color-resolver";
@@ -20,7 +20,7 @@ import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
 import type { PageMountManager } from "@/utils/page-mount-manager";
 import { measurePpm } from "@/utils/measure-ppm";
-import { getDefaultColorRegistry, getDefaultFontLoader, queryAllAcrossLightAndShadow } from "@/utils/host-context";
+import { closestComposed, getDefaultColorRegistry, getDefaultFontLoader, queryAllAcrossLightAndShadow } from "@/utils/host-context";
 
 import { ensureHostStyleSheet } from "@/utils/host-style";
 
@@ -324,28 +324,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   private _onWindowKeyDown = (event: KeyboardEvent): void => {
-    const path = event.composedPath();
-    const inTable = path.some((el) => el instanceof HTMLElement && el.closest('x-layout-table'));
-    const hasSelectedFrameInTd = this._editManager.selectedLayouts.some(frame =>
-      frame instanceof HTMLElement && frame.closest('x-layout-td')
-    );
-
-    handleLayoutWindowKeydown(event, {
-      layoutEditMode: this._editManager.layoutEditMode,
-      inTable,
-      hasSelectedFrameInTd,
-      hasFocusedTableSelection: () => {
-        const focused = this._editManager.focusedTextFrame;
-        if (!focused) return false;
-        const td = focused.closest('x-layout-td');
-        if (!td) return false;
-        const table = td.closest('x-layout-table');
-        if (!table) return false;
-        const kc = (table as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
-        return Boolean(kc && kc.selection);
-      },
-      navigateByTab: (shiftKey) => this._editManager.navigateByTab(shiftKey),
-    });
+    dispatchLayoutWindowKeydown(event, this._editManager);
   };
 
   /**
@@ -1601,13 +1580,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   private _resolvePageIdOfElement(el: Element): string | null {
-    const domPageId = el.closest('x-layout-page')?.id;
+    const domPageId = closestComposed(el, 'x-layout-page')?.id;
     if (domPageId) return domPageId;
     if (el.id) {
       const byElId = this._pageIdOfFrame(el.id);
       if (byElId) return byElId;
     }
-    const parentFrameId = el.closest('x-layout-frame')?.id;
+    const parentFrameId = closestComposed(el, 'x-layout-frame')?.id;
     return parentFrameId ? this._pageIdOfFrame(parentFrameId) : null;
   }
 

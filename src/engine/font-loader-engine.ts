@@ -12,6 +12,7 @@
 
 import type { Font } from "@/types";
 import type { FontLoaderEngine, ParsedFont } from "./types";
+import { GenerationGate } from "./generation-gate";
 
 /**
  * opentype.js 모듈의 최소 인터페이스.
@@ -75,6 +76,8 @@ export async function getOpenType(): Promise<OpenTypeModule> {
 export class FontLoaderEngineImpl implements FontLoaderEngine {
   private _parsedFonts: Map<string, ParsedFont> = new Map();
   private _fonts: Font[] = [];
+  private _failedFamilies: string[] = [];
+  private _initGate = new GenerationGate();
   private _ready: boolean = false;
   private _revision: number = 0;
 
@@ -98,6 +101,11 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
     return this._revision;
   }
 
+  /** 최근 init()에서 opentype 파싱에 실패한 폰트 패밀리 목록 */
+  get failedFamilies(): readonly string[] {
+    return this._failedFamilies;
+  }
+
   /**
    * 폰트 배열로 초기화한다.
    * `base64Data`가 있는 폰트만 파싱한다.
@@ -107,11 +115,18 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
    * @throws {Error} opentype.js 로드 실패 또는 파싱 실패 시
    */
   async init(fonts: Font[]): Promise<void> {
+    const gen = this._initGate.next();
     this._fonts = fonts;
     this._parsedFonts.clear();
+    this._failedFamilies = [];
+    this._ready = false;
     this._revision++;
 
     const opentype = await getOpenType();
+    if (!this._initGate.isCurrent(gen)) return;
+
+    const nextParsed = new Map<string, ParsedFont>();
+    const failed: string[] = [];
 
     for (const font of fonts) {
       if (!font.base64Data) continue;
@@ -124,12 +139,18 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
           bytes[i] = binaryStr.charCodeAt(i);
         }
         const parsed = opentype.parse(bytes.buffer);
-        this._parsedFonts.set(font.family, parsed);
-      } catch (e) {
-        // 파싱 실패 시 해당 폰트만 스킵 (기존 FontLoader 동작과 일치)
+        nextParsed.set(font.family, parsed);
+      } catch (err) {
+        failed.push(font.family);
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn(`[FontLoaderEngine] Failed to parse font "${font.family}"`, err);
+        }
       }
     }
 
+    if (!this._initGate.isCurrent(gen)) return;
+    this._parsedFonts = nextParsed;
+    this._failedFamilies = failed;
     this._ready = true;
     this._revision++;
   }

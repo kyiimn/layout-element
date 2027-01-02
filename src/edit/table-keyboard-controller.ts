@@ -5,7 +5,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { TableCellSelection, CellCoord } from "@/types";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, TABLE_KEYBOARD_RESIZE_STEP } from "@/constants";
 import { computeTargetMinRowHeight } from "@/engine";
-import { queryAllAcrossLightAndShadow } from "@/utils/host-context";
+import { closestComposed, queryAllAcrossLightAndShadow } from "@/utils/host-context";
 import { getTableSelectionCoords } from "@/utils/table-selection";
 import type { TableStructureEditor } from "./table-structure-editor";
 
@@ -519,7 +519,7 @@ export class TableKeyboardController {
 
     const focused = this._editManager.focusedTextFrame;
     if (!focused) return false;
-    const currentTd = focused.closest('x-layout-td') as LayoutTableCellElement | null;
+    const currentTd = closestComposed<LayoutTableCellElement>(focused, 'x-layout-td');
     if (!currentTd || !currentTd.cellLabel || !this._ownsTd(currentTd)) return false;
     const currentCoord = this._labelToCoord(currentTd.cellLabel);
     if (!currentCoord) return false;

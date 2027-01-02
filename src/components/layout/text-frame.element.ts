@@ -169,6 +169,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   get missingGlyphs(): readonly MissingGlyphInfo[] { return this._model?.missingGlyphs ?? []; }
 
   disconnectedCallback() {
+    this._detachNoteBandRouting();
     removeAiProcessingOverlay(this._shadowRoot);
     if (this._editController) {
       this._savedCursorOffset = this._editController.cursorOffset;
@@ -677,7 +678,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       }
     } else {
       const columnContents = this._model.columnContents;
-      const columnEls = this.querySelectorAll('x-layout-column');
+      const columnEls = this.columnEl;
       if (columnEls.length !== columnContents.length) {
         this.replaceChildren();
         for (let i = 0; i < columnContents.length; i++) {
@@ -688,14 +689,14 @@ export class LayoutTextFrameElement extends HTMLElement {
         }
       } else {
         for (let i = 0; i < columnEls.length; i++) {
-          (columnEls[i] as LayoutColumnElement).renderText();
+          columnEls[i].renderText();
         }
       }
     }
 
     if (this._editController) {
       let restyledSpans = 0;
-      const colEls = this.querySelectorAll('x-layout-column');
+      const colEls = this.columnEl;
       for (let i = 0; i < colEls.length; i++) {
         restyledSpans += (colEls[i] as LayoutColumnElement & { lastRestyledCount?: number }).lastRestyledCount ?? 0;
       }
@@ -708,10 +709,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     // 인터랙션 레이어 계약 — 렌더 후 컬럼 무전력화를 재보장한다. diff 경로는
     // 기존 컬럼을 재사용하므로 생성 시점 승계만으로는 불충분하고(connectedCallback
     // 시점엔 컬럼이 아직 없음), 렌더마다 동기화해야 히트가 레이어로 수렴한다.
-    const colElsForPE = this.querySelectorAll('x-layout-column') as NodeListOf<LayoutColumnElement>;
-    for (let i = 0; i < colElsForPE.length; i++) {
-      (colElsForPE[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
-    }
+    this._syncColumnPointerEventsNone();
 
     this.dispatchEvent(new CustomEvent('render-complete', {
       detail: renderStats,
@@ -783,10 +781,10 @@ export class LayoutTextFrameElement extends HTMLElement {
   // ─── 각주 밴드 포인터 라우팅 (A-4 — 진입 라우팅 계약) ───────────────
 
   private _bandRoutingAttached = false;
+  private _bandRoutingRoot: EventTarget | null = null;
 
   private _attachNoteBandRouting(): void {
     if (this._bandRoutingAttached) return;
-    this._bandRoutingAttached = true;
     // 캡처 단계 — 세션 입력 요소·레이어·컨트롤러·LSC의 소유 판정보다 먼저
     // 표면을 결정한다. 밴드 밖 좌표는 소비하지 않는다 — 본문 표면의 기존
     // 소유 규율(LSC 진입·컨트롤러 커서)이 그대로 흘러야 한다(변경 0).
@@ -794,9 +792,26 @@ export class LayoutTextFrameElement extends HTMLElement {
     // shadow 경로 전파에서도 capture 리스너가 확정히 도달한다(host capture는
     // jsdom이 shadow 트리 경로를 재구성하지 않아 놓친다).
     const root = this.shadowRoot ?? this;
+    this._bandRoutingAttached = true;
+    this._bandRoutingRoot = root;
     root.addEventListener('mousedown', this._routeNoteBandPointer as EventListener, true);
     root.addEventListener('click', this._routeNoteBandClick as EventListener, true);
     root.addEventListener('dblclick', this._routeNoteBandDblclick as EventListener, true);
+  }
+
+  private _detachNoteBandRouting(): void {
+    if (!this._bandRoutingAttached || !this._bandRoutingRoot) return;
+    this._bandRoutingRoot.removeEventListener('mousedown', this._routeNoteBandPointer as EventListener, true);
+    this._bandRoutingRoot.removeEventListener('click', this._routeNoteBandClick as EventListener, true);
+    this._bandRoutingRoot.removeEventListener('dblclick', this._routeNoteBandDblclick as EventListener, true);
+    this._bandRoutingAttached = false;
+    this._bandRoutingRoot = null;
+  }
+
+  private _syncColumnPointerEventsNone(): void {
+    for (const col of this.columnEl) {
+      (col as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
+    }
   }
 
   /** 밴드 포함 판정(엔진 기하 단일 소스). 세션 입력 요소 클릭은 표면 내부 이벤트로 둔다. */
@@ -847,7 +862,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       this.replaceChildren();
       this.appendChild(canvasEl);
     } else {
-      const colEls = this.querySelectorAll('x-layout-column');
+      const colEls = this.columnEl;
       for (let i = 0; i < colEls.length; i++) {
         colEls[i].remove();
       }
@@ -908,10 +923,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     if (canvasEl) canvasEl.pointerEvents = 'none';
     // 컬럼 무전력화 — pointer-events는 상속되지 않아 column shadow 내부의
     // line/part/span까지 무전력화해야 히트가 레이어로 수렴한다 (실측: span 히트).
-    const colEls = this.querySelectorAll('x-layout-column') as NodeListOf<LayoutColumnElement>;
-    for (let i = 0; i < colEls.length; i++) {
-      (colEls[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
-    }
+    this._syncColumnPointerEventsNone();
   }
 
   /**

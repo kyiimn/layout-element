@@ -4204,9 +4204,13 @@ describe("Patch 74 DOM runtime contracts (P74-M-J)", () => {
       }
     }
     g.FontFace = FakeFontFace;
+    const deleted: string[] = [];
     docRecord.fonts = {
       clear: () => {
         clearCount += 1;
+      },
+      delete: (face: { family: string }) => {
+        deleted.push(face.family);
       },
       add: (face: { family: string }) => {
         added.push(face.family);
@@ -4221,12 +4225,15 @@ describe("Patch 74 DOM runtime contracts (P74-M-J)", () => {
     loader._parseFonts = async () => undefined;
     try {
       await loaderInstance.init([]);
-      expect(clearCount).toBe(1);
+      // NW-02: 호스트 앱 폰트를 보존하기 위해 document.fonts.clear()는 절대 호출하지 않는다.
+      expect(clearCount).toBe(0);
+      expect(deleted).toEqual([]);
       expect(loaderInstance.getFontFamily()).toBe("");
       expect(loaderInstance.getFontFamily("missing")).toBe("");
 
       await loaderInstance.init([{ family: "FontA", base64Data: "AA==" }]);
-      expect(clearCount).toBe(2);
+      expect(clearCount).toBe(0);
+      expect(deleted).toEqual([]);
       expect(added).toContain("FontA");
       FontLoader.registerLoader(async () => {
         throw new Error("font server down");
@@ -4236,7 +4243,8 @@ describe("Patch 74 DOM runtime contracts (P74-M-J)", () => {
       } finally {
         FontLoader.resetLoader();
       }
-      expect(clearCount).toBe(2);
+      expect(clearCount).toBe(0);
+      expect(deleted).toEqual([]);
       expect(loaderInstance.getFontFamily("FontA")).toBe("FontA");
       expect(loaderInstance.getFontFamily()).toBe("FontA");
     } finally {
@@ -4570,10 +4578,12 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
       }
     }
     const cleared: number[] = [];
+    const deleted: unknown[] = [];
     const added: unknown[] = [];
     g.FontFace = FakeFontFace;
     docRecord.fonts = {
       clear: () => cleared.push(1),
+      delete: (face: unknown) => deleted.push(face),
       add: (face: unknown) => added.push(face),
     };
     internal._fontFaces = [];
@@ -4591,36 +4601,48 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
       expect(parseCalls).toBe(1);
       expect(loaderInstance.ready).toBe(true);
       expect(internal._lastFontsSignature).toBeUndefined();
-      expect(cleared).toHaveLength(1);
+      // NW-02: 호스트 앱 폰트를 보존하기 위해 clear()는 호출하지 않고 기존 소유 폰트만 delete()한다.
+      expect(cleared).toHaveLength(0);
+      expect(deleted).toHaveLength(0);
+      expect(added).toHaveLength(1);
 
       await loaderInstance.init([fontA]);
       expect(parseCalls).toBe(2);
       expect(internal._lastFontsSignature).toBeDefined();
-      expect(cleared).toHaveLength(2);
+      expect(cleared).toHaveLength(0);
+      expect(deleted).toHaveLength(1);
+      expect(added).toHaveLength(2);
 
       await loaderInstance.init([fontA]);
       expect(parseCalls).toBe(2);
-      expect(cleared).toHaveLength(2);
+      expect(cleared).toHaveLength(0);
+      expect(deleted).toHaveLength(1);
+      expect(added).toHaveLength(2);
 
-      const clearedBeforeFail = cleared.length;
+      const deletedBeforeFail = deleted.length;
       const addedBeforeFail = added.length;
       failLoad = true;
       await expect(
         loaderInstance.init([{ family: "BadFont", base64Data: "AA==" }]),
       ).rejects.toThrow("fontFace.load failed");
-      expect(cleared).toHaveLength(clearedBeforeFail);
+      expect(cleared).toHaveLength(0);
+      expect(deleted).toHaveLength(deletedBeforeFail);
       expect(added).toHaveLength(addedBeforeFail);
       expect(loaderInstance.getFontFamily("FontA")).toBe("FontA");
 
       failLoad = false;
       await loaderInstance.init([{ family: "FontA", weight: 400, base64Data: "AA==" } as never]);
-      const clearedAfterWeight400 = cleared.length;
+      const deletedAfterWeight400 = deleted.length;
+      const addedAfterWeight400 = added.length;
       await loaderInstance.init([{ family: "FontA", weight: 700, base64Data: "AA==" } as never]);
-      expect(cleared.length).toBe(clearedAfterWeight400 + 1);
+      expect(deleted.length).toBe(deletedAfterWeight400 + 1);
+      expect(added.length).toBe(addedAfterWeight400 + 1);
       await loaderInstance.init([
         { family: "FontA", weight: 700, style: "italic", base64Data: "AA==" } as never,
       ]);
-      expect(cleared.length).toBe(clearedAfterWeight400 + 2);
+      expect(deleted.length).toBe(deletedAfterWeight400 + 2);
+      expect(added.length).toBe(addedAfterWeight400 + 2);
+      expect(cleared).toHaveLength(0);
     } finally {
       FontLoader.resetLoader();
       internal._fontFaces = saved.fontFaces;

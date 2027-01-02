@@ -23,6 +23,7 @@ import {
   MIN_LINE_STROKE_WIDTH_MM,
 } from "../constants";
 import { clampTintPercent, normalizeOptionalTint } from "./tint";
+import { degToRad, radToDeg } from "./affine-transform";
 import { isPositiveFiniteNumber, normalizeReservedLookupName } from "./color-resolver";
 import type {
   FrameLineStyle,
@@ -211,7 +212,7 @@ export const endpointsToLineFrameRect = (
     : DEFAULT_LINE_STROKE_WIDTH_MM;
   const height = Math.max(LINE_MIN_FRAME_HEIGHT_MM, round3(safeStroke));
   const angleDeg =
-    rawLen < 1e-6 ? 0 : normalizeLineAngleDeg((Math.atan2(dy, dx) * 180) / Math.PI);
+    rawLen < 1e-6 ? 0 : normalizeLineAngleDeg(radToDeg(Math.atan2(dy, dx)));
   const rawRot = Math.abs(angleDeg) < 0.005 ? 0 : round2(angleDeg);
   const rotation = rawRot >= 180 ? -180 : rawRot;
   const cx = (start.x + end.x) / 2;
@@ -235,7 +236,7 @@ export const lineFrameRectToEndpoints = (
 ): { start: LinePointMm; end: LinePointMm } => {
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
-  const rad = (rotationDeg * Math.PI) / 180;
+  const rad = degToRad(rotationDeg);
   const halfCos = (rect.width / 2) * Math.cos(rad);
   const halfSin = (rect.width / 2) * Math.sin(rad);
   return {
@@ -264,7 +265,7 @@ export const constrainLineEndpointByAngle = (
       axisKind: "horizontal",
     };
   }
-  const rawDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const rawDeg = radToDeg(Math.atan2(dy, dx));
   const safeStep = isPositiveFiniteNumber(stepDeg) ? stepDeg : LINE_SHIFT_ANGLE_STEP_DEG;
   const snappedDeg = normalizeLineAngleDeg(Math.round(rawDeg / safeStep) * safeStep);
   const normMod = ((snappedDeg % 180) + 180) % 180;
@@ -283,7 +284,7 @@ export const constrainLineEndpointByAngle = (
       axisKind: "vertical",
     };
   }
-  const rad = (snappedDeg * Math.PI) / 180;
+  const rad = degToRad(snappedDeg);
   const ux = Math.cos(rad);
   const uy = Math.sin(rad);
   const proj = Math.max(0, dx * ux + dy * uy);

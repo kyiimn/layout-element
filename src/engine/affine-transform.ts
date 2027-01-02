@@ -21,6 +21,15 @@
 
 import type { AbsRect } from "./types";
 
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+/** 도(degree)를 라디안(radian)으로 변환한다. */
+export const degToRad = (degrees: number): number => degrees * DEG_TO_RAD;
+
+/** 라디안(radian)을 도(degree)로 변환한다. */
+export const radToDeg = (radians: number): number => radians * RAD_TO_DEG;
+
 /**
  * S(스켈레톤 지면 절대 mm)→P(최종 지면 mm) 2×3 아핀 변환.
  *
@@ -140,7 +149,7 @@ export function rotationAboutCenterTransform(
   cx: number,
   cy: number,
 ): AbsTransform {
-  const rad = (degrees * Math.PI) / 180;
+  const rad = degToRad(degrees);
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   // c + R·(p - c) = R·p + (c - R·c)
@@ -316,7 +325,7 @@ export function rotateDelta(
  * ```
  */
 export function effectiveRotationDeg(t: AbsTransform): number {
-  const deg = (Math.atan2(t.b, t.a) * 180) / Math.PI;
+  const deg = radToDeg(Math.atan2(t.b, t.a));
   return deg >= 180 ? deg - 360 : deg;
 }
 
@@ -650,7 +659,7 @@ export function buildImageContentTransform(
 
   const cx = displayRect.absLeft + displayRect.absWidth / 2;
   const cy = displayRect.absTop + displayRect.absHeight / 2;
-  const rad = (deg * Math.PI) / 180;
+  const rad = degToRad(deg);
   const cos = hasRot ? Math.cos(rad) : 1;
   const sin = hasRot ? Math.sin(rad) : 0;
 
@@ -923,7 +932,7 @@ export function intersectRotatedClipRect(
     const y2 = Math.min(itemClipRect.y + itemH, frameClipRect.y + frameH);
     return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
   }
-  const frameRad = (effFrameRot * Math.PI) / 180;
+  const frameRad = degToRad(effFrameRot);
   const cosA = Math.cos(frameRad);
   const sinA = Math.sin(frameRad);
 
@@ -933,7 +942,7 @@ export function intersectRotatedClipRect(
   let localY2: number;
 
   if (hasRelativeRotation) {
-    const itemRad = (effItemRot * Math.PI) / 180;
+    const itemRad = degToRad(effItemRot);
     const cosI = Math.cos(itemRad);
     const sinI = Math.sin(itemRad);
     const corners: Array<[number, number]> = [

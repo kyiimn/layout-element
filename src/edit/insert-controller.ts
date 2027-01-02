@@ -3,7 +3,7 @@ import {
   LINE_MIN_LENGTH_MM,
   Z_INDEX_INSERT_PREVIEW,
 } from "@/constants";
-import { getNextLayoutZIndex, screenToContainerMmWithPadding } from "./container-geometry";
+import { getNextLayoutZIndex, rectContainsRange, screenToContainerMmWithPadding } from "./container-geometry";
 import { EditManager } from "./edit-manager";
 import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
@@ -184,10 +184,7 @@ export class InsertController {
       this._linePreviewSvg = this._createLinePreview();
       this._updateLinePreview();
       this._isDragging = true;
-      document.addEventListener('mousemove', this._boundOnMouseMove);
-      document.addEventListener('mouseup', this._boundOnMouseUp);
-      document.addEventListener('keydown', this._boundOnKeyDown);
-      document.addEventListener('keyup', this._boundOnKeyUp);
+      this._attachDragListeners(true);
       return;
     }
 
@@ -221,9 +218,16 @@ export class InsertController {
 
     this._isDragging = true;
 
+    this._attachDragListeners(false);
+  }
+
+  private _attachDragListeners(includeKeyUp: boolean): void {
     document.addEventListener('mousemove', this._boundOnMouseMove);
     document.addEventListener('mouseup', this._boundOnMouseUp);
     document.addEventListener('keydown', this._boundOnKeyDown);
+    if (includeKeyUp) {
+      document.addEventListener('keyup', this._boundOnKeyUp);
+    }
   }
 
   private _onMouseMove(event: MouseEvent): void {
@@ -579,10 +583,7 @@ export class InsertController {
         if (rootFrame && !rootFrame.contains(td)) continue;
 
         const rect = td.getBoundingClientRect();
-        if (
-          startX >= rect.left && endX <= rect.right &&
-          startY >= rect.top && endY <= rect.bottom
-        ) {
+        if (rectContainsRange(rect, startX, startY, endX, endY)) {
           const { left: leftMm, top: topMm } = this._screenToContainerMm(leftPx, topPx, td);
           const staticCoords = this._mmToStatic(leftMm, topMm, widthMm, heightMm, td);
           if (staticGridContains(td, staticCoords.left, staticCoords.top, staticCoords.width, staticCoords.height)) {
@@ -708,10 +709,7 @@ export class InsertController {
 
         const rect = frame.getBoundingClientRect();
         // 작은 허용 오차(1px)로 경계선 위 점의 서브픽셀 문제를 흡수한다.
-        if (
-          startX >= rect.left - 1 && endX <= rect.right + 1 &&
-          startY >= rect.top - 1 && endY <= rect.bottom + 1
-        ) {
+        if (rectContainsRange(rect, startX, startY, endX, endY, 1)) {
           // 이 프레임를 포함하는 다른 후보 프레임가 있으면 더 안쪽이므로 우선순위가 낮다.
           // fullyHit에 이미 있는 프레임가 이 프레임를 포함하는지 확인.
           let isOuter = false;
@@ -734,10 +732,7 @@ export class InsertController {
       }
       if (el instanceof LayoutTableCellElement) {
         const rect = el.getBoundingClientRect();
-        if (
-          startX >= rect.left && endX <= rect.right &&
-          startY >= rect.top && endY <= rect.bottom
-        ) {
+        if (rectContainsRange(rect, startX, startY, endX, endY)) {
           return el;
         }
       }
@@ -750,10 +745,7 @@ export class InsertController {
         if (el.contentType === 'table') continue;
 
         const rect = el.getBoundingClientRect();
-        if (
-          startX >= rect.left && endX <= rect.right &&
-          startY >= rect.top && endY <= rect.bottom
-        ) {
+        if (rectContainsRange(rect, startX, startY, endX, endY)) {
           return el;
         }
       }
@@ -761,18 +753,12 @@ export class InsertController {
 
     // Document 요소도 포함 여부 확인
     const docRect = this._document.getBoundingClientRect();
-    if (
-      startX >= docRect.left && endX <= docRect.right &&
-      startY >= docRect.top && endY <= docRect.bottom
-    ) {
+    if (rectContainsRange(docRect, startX, startY, endX, endY)) {
       // editableRootId가 설정된 경우 root frame 내부에 완전히 포함되는지 확인.
       // root 밖으로 나가는 것을 방지한다.
       if (rootFrame && !rootFrame.lock && rootFrame.visible !== false) {
         const rootRect = rootFrame.getBoundingClientRect();
-        if (
-          startX >= rootRect.left && endX <= rootRect.right &&
-          startY >= rootRect.top && endY <= rootRect.bottom
-        ) {
+        if (rectContainsRange(rootRect, startX, startY, endX, endY)) {
           return rootFrame;
         }
         // root frame 영역을 벗어나면 root frame 자체로 클램핑

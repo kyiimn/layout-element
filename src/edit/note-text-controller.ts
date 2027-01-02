@@ -9,14 +9,23 @@ import {
   runMapFromContent,
   snapOffsetOutsideAtomicToken,
 } from "./run-map";
-import { createHiddenEditTextarea, copyTextWithExecCommandFallback, createNavigatorClipboardWriter } from "./hidden-textarea";
+import {
+  bindClipboardDomListeners,
+  createHiddenEditTextarea,
+  copyTextWithExecCommandFallback,
+  createNavigatorClipboardWriter,
+  isDocumentHiddenNow,
+} from "./hidden-textarea";
 import { replaceTextInRange } from "./find-replace";
 import {
   applyStyleShortcutCommand,
+  copySelection,
+  cutSelection,
   executeClipboardAction,
   findOwningHost,
   parseStyleShortcut,
   pastePlainText,
+  resolvePlainPasteRange,
   resolveDeleteKeyAction,
   resolveEffectiveBlockListStyle,
   resolveEnterAction,
@@ -87,6 +96,7 @@ export class NoteTextController implements EditableTextSurface {
   private _textarea: HTMLTextAreaElement | null = null;
   private _caretEl: LayoutCursorElement | null = null;
   private _selectionEls: LayoutSelectionElement[] = [];
+  private _unbindClipboardListeners: (() => void) | null = null;
   private _destroyed = false;
 
   /**
@@ -434,17 +444,49 @@ export class NoteTextController implements EditableTextSurface {
     copyTextWithExecCommandFallback(textarea, text);
   };
 
+  private readonly _handleCopy = (ev: ClipboardEvent): void => {
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
+    const sel = this._normalizeNoteSelection(focused.selection);
+    if (sel === null || sel.start >= sel.end) return;
+    ev.preventDefault();
+    if (ev.clipboardData && typeof ev.clipboardData.setData === "function") {
+      const text = this.getPlainText(sel.start, sel.end);
+      if (text.length > 0) ev.clipboardData.setData("text/plain", text);
+      return;
+    }
+    copySelection(this, sel.start, sel.end, this._noteCopyFallback, createNavigatorClipboardWriter());
+  };
+
+  private readonly _handleCut = (ev: ClipboardEvent): void => {
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
+    const sel = this._normalizeNoteSelection(focused.selection);
+    if (sel === null || sel.start >= sel.end) return;
+    ev.preventDefault();
+    if (ev.clipboardData && typeof ev.clipboardData.setData === "function") {
+      const cutText = this.cutRange(sel.start, sel.end);
+      if (cutText.length > 0) ev.clipboardData.setData("text/plain", cutText);
+      return;
+    }
+    cutSelection(this, sel.start, sel.end, this._noteCopyFallback, createNavigatorClipboardWriter());
+  };
+
   private readonly _handlePaste = (ev: ClipboardEvent): void => {
     ev.preventDefault();
     if (!this._textInput.canWriteTextarea) return;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
     const raw = ev.clipboardData?.getData("text/plain") ?? "";
-    if (raw.length === 0) return;
     const sel = this._normalizeNoteSelection(focused.selection);
-    const start = sel !== null ? sel.start : focused.noteOffset;
-    const end = sel !== null ? sel.end : focused.noteOffset;
-    pastePlainText(this, start, end, raw, this._manager.pendingNextStyle);
+    const resolved = resolvePlainPasteRange(
+      raw,
+      sel?.start ?? null,
+      sel?.end ?? null,
+      focused.noteOffset,
+    );
+    if (resolved === null) return;
+    pastePlainText(this, resolved.start, resolved.end, resolved.text, this._manager.pendingNextStyle);
   };
 
   /** 외부(EditManager 등)에서 노트 본문을 갱신한 뒤 textarea·오버레이·이벤트를 동기화한다. */
@@ -510,7 +552,7 @@ export class NoteTextController implements EditableTextSurface {
 
   /** 조합 중 visibilitychange — 공유 수명 훅으로 조합을 완료 처리한다. */
   private readonly _handleVisibility = (): void => {
-    if (this._destroyed || document.visibilityState !== "hidden") return;
+    if (this._destroyed || !isDocumentHiddenNow()) return;
     finalizeOnVisibilityHidden(this._textInput, {
       onCompositionPending: () => this._finalizeComposition(),
       onCommit: () => false,
@@ -847,7 +889,8 @@ export class NoteTextController implements EditableTextSurface {
       this._textarea.removeEventListener("compositioncancel", this._handleCompositionCancel);
       this._textarea.removeEventListener("keydown", this._handleKeydown as EventListener);
       this._textarea.removeEventListener("keyup", this._handleKeyup);
-      this._textarea.removeEventListener("paste", this._handlePaste as EventListener);
+      this._unbindClipboardListeners?.();
+      this._unbindClipboardListeners = null;
       this._textarea.removeEventListener("focus", this._handleFocus);
       this._textarea.removeEventListener("blur", this._handleBlur);
       this._textarea.blur();
@@ -878,7 +921,11 @@ export class NoteTextController implements EditableTextSurface {
     textarea.addEventListener("compositioncancel", this._handleCompositionCancel);
     textarea.addEventListener("keydown", this._handleKeydown as EventListener);
     textarea.addEventListener("keyup", this._handleKeyup);
-    textarea.addEventListener("paste", this._handlePaste as EventListener);
+    this._unbindClipboardListeners = bindClipboardDomListeners(textarea, {
+      onPaste: this._handlePaste,
+      onCopy: this._handleCopy,
+      onCut: this._handleCut,
+    });
     textarea.addEventListener("focus", this._handleFocus);
     textarea.addEventListener("blur", this._handleBlur);
     document.addEventListener("visibilitychange", this._handleVisibility);

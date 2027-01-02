@@ -24,10 +24,17 @@ export class TableStructureEditor {
     const coords = getTableSelectionCoords(selection);
     if (coords.length < 2) return;
 
-    const minRow = Math.min(...coords.map(c => c.row));
-    const maxRow = Math.max(...coords.map(c => c.row));
-    const minCol = Math.min(...coords.map(c => c.col));
-    const maxCol = Math.max(...coords.map(c => c.col));
+    let minRow = coords[0].row;
+    let maxRow = coords[0].row;
+    let minCol = coords[0].col;
+    let maxCol = coords[0].col;
+    for (let i = 1; i < coords.length; i += 1) {
+      const c = coords[i];
+      if (c.row < minRow) minRow = c.row;
+      if (c.row > maxRow) maxRow = c.row;
+      if (c.col < minCol) minCol = c.col;
+      if (c.col > maxCol) maxCol = c.col;
+    }
     const spanRows = maxRow - minRow + 1;
     const spanCols = maxCol - minCol + 1;
 

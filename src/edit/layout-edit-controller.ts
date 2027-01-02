@@ -1,4 +1,4 @@
-import { getNextLayoutZIndex } from "./container-geometry";
+import { getNextLayoutZIndex, rectContainsRange } from "./container-geometry";
 import { FramePosition } from "@/types";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -4883,10 +4883,7 @@ export class LayoutEditController {
           if (frame.contains(td)) continue;
 
           const rect = td.getBoundingClientRect();
-          if (
-            frameRect.left >= rect.left - 1 && frameRect.right <= rect.right + 1 &&
-            frameRect.top >= rect.top - 1 && frameRect.bottom <= rect.bottom + 1
-          ) {
+          if (rectContainsRange(rect, frameRect.left, frameRect.top, frameRect.right, frameRect.bottom, 1)) {
             const area = (rect.right - rect.left) * (rect.bottom - rect.top);
             if (area < bestTdArea) {
               bestTdArea = area;
@@ -4909,10 +4906,7 @@ export class LayoutEditController {
 
             const rect = candidate.getBoundingClientRect();
             // 1px 허용 오차로 서브픽셀 경계 문제를 흡수한다.
-            if (
-              frameRect.left >= rect.left - 1 && frameRect.right <= rect.right + 1 &&
-              frameRect.top >= rect.top - 1 && frameRect.bottom <= rect.bottom + 1
-            ) {
+            if (rectContainsRange(rect, frameRect.left, frameRect.top, frameRect.right, frameRect.bottom, 1)) {
               const area = (rect.right - rect.left) * (rect.bottom - rect.top);
               if (area < bestArea) {
                 bestArea = area;

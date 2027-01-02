@@ -405,17 +405,17 @@ type FootnoteStreamPlan = {
 
 const collectContentFootnoteIds = (
   content: string | readonly (string | TextInlineData)[] | undefined,
-  acc: string[],
+  acc: Set<string>,
 ): void => {
   if (!Array.isArray(content)) return;
   for (const item of content) {
-    if (typeof item !== "string" && item.footnoteId !== undefined && !acc.includes(item.footnoteId)) {
-      acc.push(item.footnoteId);
+    if (typeof item !== "string" && item.footnoteId !== undefined) {
+      acc.add(item.footnoteId);
     }
   }
 };
 
-const walkCellFramesForFootnoteIds = (frame: FrameData, acc: string[]): void => {
+const walkCellFramesForFootnoteIds = (frame: FrameData, acc: Set<string>): void => {
   walkFrameTree(
     [frame],
     (node) => {
@@ -433,13 +433,13 @@ const walkCellFramesForFootnoteIds = (frame: FrameData, acc: string[]): void => 
  * 참조 토큰을 그대로 보고한다(파이프라인의 story placed-집합이 초과 배치를 막는다).
  */
 const collectRowFootnoteIds = (rows: readonly TableRowData[], masterRowIndex: number): string[] => {
-  const acc: string[] = [];
+  const acc = new Set<string>();
   const row = rows[masterRowIndex];
-  if (row === undefined) return acc;
+  if (row === undefined) return [];
   for (const cell of row.children ?? []) {
     for (const cf of cell.children ?? []) walkCellFramesForFootnoteIds(cf, acc);
   }
-  return acc;
+  return Array.from(acc);
 };
 
 /**

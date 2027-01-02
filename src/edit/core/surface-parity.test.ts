@@ -800,6 +800,42 @@ const PARITY_ROWS: readonly ParityRow[] = [
       writeTextSpy.mockRestore();
     },
   },
+  {
+    name: "네이티브 copy/cut 이벤트가 선택 텍스트를 clipboardData에 기록하고 cut은 구간을 삭제한다 (NW-12)",
+    group: "clipboard",
+    run: (t) => {
+      dispatchKey(t, "Home");
+      for (let i = 0; i < 6; i += 1) dispatchKey(t, "ArrowRight");
+      for (let i = 0; i < 6; i += 1) dispatchKey(t, "ArrowRight", { shiftKey: true });
+      const copied = new Map<string, string>();
+      const makeClipboardEvent = (type: "copy" | "cut") => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
+        Object.defineProperty(ev, "clipboardData", {
+          value: {
+            setData: (format: string, value: string) => {
+              copied.set(format, value);
+            },
+            getData: (format: string) => copied.get(format) ?? "",
+          },
+          configurable: true,
+        });
+        return ev;
+      };
+
+      const copyEv = makeClipboardEvent("copy");
+      t.textarea.dispatchEvent(copyEv);
+      expect(copyEv.defaultPrevented).toBe(true);
+      expect(copied.get("text/plain")).toBe("banana");
+      expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple banana cherry");
+
+      copied.clear();
+      const cutEv = makeClipboardEvent("cut");
+      t.textarea.dispatchEvent(cutEv);
+      expect(cutEv.defaultPrevented).toBe(true);
+      expect(copied.get("text/plain")).toBe("banana");
+      expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple  cherry");
+    },
+  },
 
   // ── 서식 ──
   {

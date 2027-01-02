@@ -85,3 +85,34 @@ export const copyTextWithExecCommandFallback = (
 export const createNavigatorClipboardWriter = (): ((text: string) => Promise<void>) | undefined => (
   navigator.clipboard?.writeText ? (text: string) => navigator.clipboard.writeText(text) : undefined
 );
+
+/**
+ * 현재 문서가 숨김 상태인지 판정한다 (`document.hidden` + `visibilityState` 이중 가드).
+ */
+export const isDocumentHiddenNow = (
+  doc: Pick<Document, "hidden" | "visibilityState"> = document,
+): boolean => doc.hidden || doc.visibilityState === "hidden";
+
+/**
+ * 숨김 textarea에 `paste`/`copy`/`cut` 네이티브 클립보드 리스너를 일괄 바인딩하고 해제 함수를 반환한다.
+ */
+export const bindClipboardDomListeners = (
+  textarea: HTMLTextAreaElement,
+  handlers: {
+    onPaste: (ev: ClipboardEvent) => void;
+    onCopy: (ev: ClipboardEvent) => void;
+    onCut: (ev: ClipboardEvent) => void;
+  },
+): (() => void) => {
+  const pasteListener = handlers.onPaste as EventListener;
+  const copyListener = handlers.onCopy as EventListener;
+  const cutListener = handlers.onCut as EventListener;
+  textarea.addEventListener("paste", pasteListener);
+  textarea.addEventListener("copy", copyListener);
+  textarea.addEventListener("cut", cutListener);
+  return () => {
+    textarea.removeEventListener("paste", pasteListener);
+    textarea.removeEventListener("copy", copyListener);
+    textarea.removeEventListener("cut", cutListener);
+  };
+};

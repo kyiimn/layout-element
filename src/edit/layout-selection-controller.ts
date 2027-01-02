@@ -6,7 +6,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { Z_INDEX_MARQUEE_RECT } from "@/constants";
 import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
-import { queryAllAcrossLightAndShadow } from "@/utils/host-context";
+import { closestComposed, queryAllAcrossLightAndShadow } from "@/utils/host-context";
 import { EditManager } from "./edit-manager";
 import { resolveProjectedHierarchyFromPath } from "./master-projected-hierarchy";
 import type { TableCellSelection, CellCoord } from "@/types";
@@ -859,7 +859,7 @@ export class LayoutSelectionController {
     }
 
     const path = event.composedPath();
-    if (path.some((el) => el instanceof Element && el.closest('.parent-btn'))) return;
+    if (path.some((el) => el instanceof Element && Boolean(closestComposed(el, '.parent-btn')))) return;
 
     // 표 각주 스트림 블록 클릭 — 인컨텍스트 노트 편집 진입(WU-F9). 블록 자체
     // 리스너가 focusNote/dialog 폴백을 소유하므로 프레임 선택 라우팅으로 소비하지

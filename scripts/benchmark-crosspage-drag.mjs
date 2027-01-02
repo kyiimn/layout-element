@@ -53,7 +53,9 @@ if (!baseUrl) {
   if (!(await probe(baseUrl))) { server.kill(); throw new Error('vite not ready'); }
 }
 
-const browser = await launchBrowser();
+let browser;
+try {
+browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1800, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
@@ -226,5 +228,7 @@ const dropped = c.p95 > 17.5; // 60Hz 주기(16.67)보다 유의미하게 커야
 console.log(`\n  → rAF p95 ${c.p95.toFixed(2)}ms = 60Hz 프레임 주기(16.67ms) 수준 → ${dropped ? '프레임 드랍' : '프레임 드랍 없음 (60fps 유지)'}`);
 console.log(`\n런타임 에러: ${pageErrors.length === 0 ? '없음' : JSON.stringify(pageErrors)}`);
 
-await browser.close();
-if (server) server.kill();
+} finally {
+  await browser?.close().catch(() => {});
+  if (server) server.kill();
+}

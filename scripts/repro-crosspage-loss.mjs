@@ -49,7 +49,10 @@ if (!baseUrl) {
   else { server.kill(); throw new Error('vite dev server not ready'); }
 }
 
-const browser = await launchBrowser();
+let browser;
+let hasLoss = false;
+try {
+browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', err => pageErrors.push(err.message));
@@ -193,6 +196,9 @@ await realScenario({ name: 'R4 실데이터, 빠른 드랍', conds: { hostMimic:
 console.log('\n=== 요약 ===');
 for (const r of results) console.log(`${r.lost ? '🚨' : '✓'} ${r.name} → dom:${r.dom} data:${r.data}`);
 
-await browser.close();
-if (server) server.kill();
-process.exit(results.some(r => r.lost) ? 1 : 0);
+hasLoss = results.some(r => r.lost);
+} finally {
+  await browser?.close().catch(() => {});
+  if (server) server.kill();
+}
+process.exit(hasLoss ? 1 : 0);

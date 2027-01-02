@@ -79,8 +79,9 @@ async function run(page, { spread, slotMode, pages, startPageIdx, endPageIdx }) 
   return out;
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', e => console.error('[pageerror]', e.message));
   await page.setViewportSize({ width: 1700, height: 1800 });
@@ -107,8 +108,8 @@ try {
   check('② 소유 면 = 2면 (우측 시작 좌표 오차 없음)', b.ownerIsStart === true, `owner=${b.ownerId}`);
   check('② 소유 면 로컬 좌표 유효', b.frameLeftInOwnerMm > 0 && b.frameLeftInOwnerMm < 190, `left=${b.frameLeftInOwnerMm?.toFixed(1)}mm`);
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

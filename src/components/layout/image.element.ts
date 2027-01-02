@@ -2,7 +2,7 @@ import { InheritStyle, ImageData, ImageObjectFit, PlacedSpotInkInfo, TextWrapMod
 import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, normalizeTint, computePositivePxFromMm, resolveDomSurfacePaint, syncDomOverprintAttr } from "@/utils";
 import { DEFAULT_IMAGE_DPI, MM_PER_INCH } from "@/constants";
-import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels } from "@/engine";
+import { ImageEngine, degToRad, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm, colorizeGrayscalePixels } from "@/engine";
 import { arePlacedSpotInksEqual, normalizePlacedSpotInks } from "@/engine/document-normalize";
 import { resolveHostColorRegistryInstance } from "@/utils/host-context";
 import { getInheritedAbsHeight, getInheritedAbsWidth, getInheritedRelLeft, getInheritedRelTop } from "@/utils/inherit-rect";
@@ -611,7 +611,7 @@ export class LayoutImageElement extends HTMLElement {
         ctx.save();
         ctx.translate(dx + dw / 2, dy + dh / 2);
         if (hasRot) {
-          ctx.rotate((rotation * Math.PI) / 180);
+          ctx.rotate(degToRad(rotation));
         }
         if (flipX || flipY) {
           ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);

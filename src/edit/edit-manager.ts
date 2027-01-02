@@ -4,7 +4,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { queryAllAcrossLightAndShadow, queryFirstAcrossLightAndShadow } from "@/utils/host-context";
+import { closestComposed, queryAllAcrossLightAndShadow, queryFirstAcrossLightAndShadow } from "@/utils/host-context";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
@@ -29,6 +29,7 @@ import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
+import { rectContainsPoint } from "./container-geometry";
 import { createLogger } from "@/utils/logger";
 import { isPositiveFiniteNumber } from "@/engine/color-resolver";
 import { ThreadLinkController } from "./thread-link-controller";
@@ -701,7 +702,7 @@ export class EditManager {
     const pageRects = [...this._pageEl.querySelectorAll<LayoutPageElement>('x-layout-page')]
       .map((page) => ({ page, rect: page.getBoundingClientRect() }));
     for (const { page, rect } of pageRects) {
-      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+      if (rectContainsPoint(rect, clientX, clientY)) {
         return page;
       }
     }
@@ -3076,7 +3077,7 @@ export class EditManager {
   getSelectedTableThreadFrameId(): string | null {
     const resolveTableOuterFrameId = (el: Element | null): string | null => {
       if (!el) return null;
-      const tableEl = el.closest('x-layout-table');
+      const tableEl = closestComposed(el, 'x-layout-table');
       const outer = tableEl?.parentElement;
       if (outer && outer.localName === 'x-layout-frame' && outer.id) return outer.id;
       return null;
@@ -5347,14 +5348,14 @@ export class EditManager {
   private _clearTableCellSelections(activeLayouts: readonly LayoutElement[] = []): void {
     const activeTdsByTable = new Map<Element, Set<Element>>();
     for (const el of activeLayouts) {
-      const tbl = el.closest('x-layout-table');
+      const tbl = closestComposed(el, 'x-layout-table');
       if (!tbl) continue;
       let tdSet = activeTdsByTable.get(tbl);
       if (!tdSet) {
         tdSet = new Set<Element>();
         activeTdsByTable.set(tbl, tdSet);
       }
-      const td = el.closest('x-layout-td');
+      const td = closestComposed(el, 'x-layout-td');
       if (td) tdSet.add(td);
     }
     for (const t of queryAllAcrossLightAndShadow(this._pageEl, 'x-layout-table')) {
@@ -8644,13 +8645,7 @@ export class EditManager {
     const rects = engine.getSelectionRects(localStart, localEnd);
     const { x, y } = resolved.sMm;
     const HIT_TOLERANCE_MM = 0.5;
-    const hitsTokenRect = rects.some(
-      (r) =>
-        x >= r.left - HIT_TOLERANCE_MM &&
-        x <= r.right + HIT_TOLERANCE_MM &&
-        y >= r.top - HIT_TOLERANCE_MM &&
-        y <= r.bottom + HIT_TOLERANCE_MM,
-    );
+    const hitsTokenRect = rects.some((r) => rectContainsPoint(r, x, y, HIT_TOLERANCE_MM));
     return hitsTokenRect ? matched.id : undefined;
   }
 
@@ -11603,9 +11598,9 @@ export class EditManager {
       const current = this.focusedTextFrame
         ?? (noteHost instanceof LayoutTextFrameElement ? noteHost : null);
       if (current) {
-        const td = current.closest('x-layout-td') as LayoutTableCellElement | null;
+        const td = closestComposed<LayoutTableCellElement>(current, 'x-layout-td');
         if (td) {
-          const table = td.closest('x-layout-table') as LayoutTableElement | null;
+          const table = closestComposed<LayoutTableElement>(td, 'x-layout-table');
           const kc = table?.keyboardController;
           if (table && kc && kc.handleTab(shiftKey)) {
             return true;

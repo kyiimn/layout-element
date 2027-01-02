@@ -65,6 +65,21 @@ export const pastePlainText = (
 };
 
 /**
+ * 붙여넣기 평문과 선택 범위를 정규화한다. 빈 문자열이면 `null`을 반환한다.
+ */
+export const resolvePlainPasteRange = (
+  rawText: string,
+  selStart: number | null,
+  selEnd: number | null,
+  caretOffset: number,
+): { text: string; start: number; end: number } | null => {
+  if (rawText.length === 0) return null;
+  const start = selStart ?? caretOffset;
+  const end = selEnd ?? caretOffset;
+  return { text: rawText, start, end };
+};
+
+/**
  * 클립보드 단축키(selectAll/copy/cut)의 공유 실행기 — 본문·각주 양 표면이 동일 경로를 소비한다.
  *
  * @param surface - 편집 표면

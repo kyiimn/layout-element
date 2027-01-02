@@ -36,7 +36,7 @@ const MAX_BASED_ON_DEPTH = 32;
  * @param source - 소거 대상 객체
  * @returns `undefined` 값이 제거된 얕은 복사본
  */
-const definedFields = <T extends object>(source: T | undefined): Partial<T> => {
+export const definedFields = <T extends object>(source: T | undefined): Partial<T> => {
   if (!source) return {};
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(source)) {
@@ -474,6 +474,26 @@ export const areStructuredValuesEqual = (a: unknown, b: unknown): boolean => {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
       if (!areStructuredValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
+  }
+  if (a instanceof RegExp || b instanceof RegExp) {
+    return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+  }
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
+    for (const v of a) {
+      if (!b.has(v)) return false;
+    }
+    return true;
+  }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false;
+    for (const [k, v] of a) {
+      if (!b.has(k) || !areStructuredValuesEqual(v, b.get(k))) return false;
     }
     return true;
   }

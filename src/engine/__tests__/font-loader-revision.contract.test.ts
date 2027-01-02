@@ -202,4 +202,65 @@ describe("font-loader revision & cache invalidation contract (NG-01/NG-02)", () 
     expect(list3).not.toBe(list2);
     expect(list3.chars[0]?.widthMm).toBeCloseTo(6, 5);
   });
+
+  it("NW-03: clears _missingGlyphDetectCache when fontLoader.revision changes", () => {
+    let rev = 1;
+    let hasGa = false;
+    const fl: FontLoaderEngine = {
+      ready: true,
+      get revision() {
+        return rev;
+      },
+      init: async () => {},
+      getParsedFont: () =>
+        ({
+          unitsPerEm: 1000,
+          charToGlyph: (ch: string) => ({ advanceWidth: ch === "가" && !hasGa ? 0 : 1000 }),
+          charToGlyphIndex: (ch: string) => (ch === "가" && !hasGa ? 0 : 1),
+        }) as unknown as ParsedFont,
+      getFontFamily: () => "GlyphTestFont",
+    };
+    const cr = createMockColorRegistry(1);
+    const parentFrame = {
+      gridCalculator: null,
+      parent: null,
+      absLeft: 0,
+      absTop: 0,
+      absWidth: 100,
+      absHeight: 50,
+      contentAbsRect: { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 },
+      paddingTop: 0,
+      paddingRight: 0,
+      paddingBottom: 0,
+      paddingLeft: 0,
+      borderRadius: undefined,
+      shape: "rect",
+      absTransform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+    };
+    const engine = TextFrameEngine.create({
+      id: "tf-mg-rev",
+      content: "가",
+      styles: [],
+      paragraphs: [],
+      column: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 0 },
+      textStyle: { fontFamily: "GlyphTestFont", fontSize: 10 },
+      inheritStyle: { parentWidth: 100, parentHeight: 50 },
+      overlayEngines: [],
+      parentAbsRect: { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 },
+      parentFrame: parentFrame as never,
+      resources: { ppm: 4, fontLoader: fl, colorRegistry: cr },
+    });
+
+    engine.layoutStructure();
+    engine.layoutText();
+    expect(engine.missingGlyphs.some((g) => g.char === "가")).toBe(true);
+
+    // Reload font containing glyph '가' with incremented revision
+    hasGa = true;
+    rev = 2;
+    engine.layoutText();
+    expect(engine.missingGlyphs).toEqual([]);
+  });
 });

@@ -10,8 +10,17 @@ import {
 } from "./footnote-layout";
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
-import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
-import { isPositiveFiniteNumber, isPrototypePollutionKey, normalizeReservedLookupName, getInkManagerKey } from "./color-resolver";
+import { areStructuredValuesEqual, definedFields, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
+
+const maxPartWidthOf = (partWidths: readonly number[]): number => {
+  let max = 0;
+  for (let p = 0; p < partWidths.length; p += 1) {
+    const w = partWidths[p]!;
+    if (w > max) max = w;
+  }
+  return max;
+};
+import { isPositiveFiniteNumber, normalizeReservedLookupName, getInkManagerKey } from "./color-resolver";
 import {
   arePaintResourcesEquivalent,
   buildPaintCacheKey,
@@ -582,6 +591,8 @@ export class TextFrameEngine {
     if (fl !== this._lastFontLoaderRef || rev !== this._lastFontLoaderRevision) {
       this._charWidthCache = new _LRU(5000);
       this._charWidthByFontCache.clear();
+      this._missingGlyphDetectCache.clear();
+      this._missingGlyphsCache = null;
       this._lastFontLoaderRef = fl;
       this._lastFontLoaderRevision = rev;
     }
@@ -2689,6 +2700,7 @@ export class TextFrameEngine {
     this._parseContents();
     // 인라인 fontFamily 변경이 글자의 미등록 여부를 바꿀 수 있다 — 목록 캐시 소거.
     this._missingGlyphsCache = null;
+    this._missingGlyphDetectCache.clear();
 
     let blockIdx = 0;
     let runIdx = 0;
@@ -3150,6 +3162,7 @@ export class TextFrameEngine {
     this._previousOverflow = this._overflow;
 
     this._missingGlyphsCache = null;
+    this._missingGlyphDetectCache.clear();
     const fullHash = this._computeLayoutInputHash();
     this._layoutCache = {
       hash: fullHash,
@@ -4410,7 +4423,7 @@ export class TextFrameEngine {
                     //     확정 — mid-word 넘침 허용).
                     //     반대로 워드 폭이 라인 내 최대 파트 폭 이하라면 이번
                     //     라인의 잔여 부족일 뿐이므로 라인 브레이크가 정답이다.
-                    const maxPartWidth = partWidths.length > 0 ? Math.max(...partWidths) : 0;
+                    const maxPartWidth = maxPartWidthOf(partWidths);
                     if (wordWidth <= maxPartWidth + 1e-6) {
                       // (d) 라인 브레이크: currentPartIdx를 파트 범위 밖으로
                       //     밀어 1차 fitting과 part-hop을 모두 실패시킨다 —
@@ -4685,7 +4698,7 @@ export class TextFrameEngine {
               }
 
               if (currentPartIdx >= partWidths.length) {
-                const maxPartWidth = partWidths.length > 0 ? Math.max(...partWidths) : 0;
+                const maxPartWidth = maxPartWidthOf(partWidths);
                 if (charWidth > maxPartWidth + 1e-6) {
                   const part = newLine.parts[0];
                   part.content.push(char);
@@ -8795,20 +8808,8 @@ export class TextFrameEngine {
 
   get extractData(): TextFrameData {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
-    const paragraphStyle: Record<string, unknown> = {};
-    for (const key of Object.keys(this._paragraphStyle)) {
-      if (isPrototypePollutionKey(key)) continue;
-      if (this._paragraphStyle[key as keyof ParagraphStyle] !== undefined) {
-        paragraphStyle[key] = this._paragraphStyle[key as keyof ParagraphStyle];
-      }
-    }
-    const textStyle: Record<string, unknown> = {};
-    for (const key of Object.keys(this._textStyle)) {
-      if (isPrototypePollutionKey(key)) continue;
-      if (this._textStyle[key as keyof TextStyle] !== undefined) {
-        textStyle[key] = this._textStyle[key as keyof TextStyle];
-      }
-    }
+    const paragraphStyle = definedFields(this._paragraphStyle);
+    const textStyle = definedFields(this._textStyle);
     const rawContent = this._rawTextContent;
     const content = canonicalizeVariableRuns(rawContent);
     const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;

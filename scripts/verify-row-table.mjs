@@ -84,8 +84,9 @@ async function scenario(page, docWidth, spread, slotMode) {
   return { expected, dom };
 }
 
+let browser;
 try {
-  const browser = await launchBrowser();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', err => console.error('[pageerror]', err.message));
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -123,8 +124,8 @@ try {
     check(`${label} · 행 순서 단조`, rowKeys.length < 2 || monotonic);
   }
 
-  await browser.close();
 } finally {
+  await browser?.close().catch(() => {});
   await stop();
 }
 

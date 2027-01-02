@@ -5,6 +5,7 @@ export * from "./css-color";
 export * from "./dom-paint-applier";
 export * from "./gen-uuid";
 export * from "./guide-overlay";
+export { closestComposed, getDeepActiveElement } from "./host-context";
 export * from "./host-transform";
 export * from "./lockup-box";
 export * from "./lockup-delta";

@@ -4,6 +4,7 @@ import { DEFAULT_PPM } from "@/constants/defaults";
 import { ColorRegistry } from "@/resource/color-registry";
 import { applyDomBackgroundPaint } from "@/utils/dom-paint-applier";
 import {
+  closestComposed,
   findHostDocument,
   queryAllAcrossLightAndShadow,
   queryFirstAcrossLightAndShadow,
@@ -146,5 +147,22 @@ describe("host-context", () => {
     host.appendChild(lightMatch);
     expect(queryFirstAcrossLightAndShadow(host, "x-layout-canvas")).toBe(lightMatch);
     expect(queryFirstAcrossLightAndShadow(host, "x-layout-missing")).toBeNull();
+  });
+
+  it("closestComposed traverses nested shadow roots and respects maxDepth (NW-10)", () => {
+    const frame = document.createElement("x-layout-frame");
+    const outer = document.createElement("div");
+    const outerShadow = outer.attachShadow({ mode: "open" });
+    const inner = document.createElement("div");
+    const innerShadow = inner.attachShadow({ mode: "open" });
+    const leaf = document.createElement("span");
+    innerShadow.appendChild(leaf);
+    outerShadow.appendChild(inner);
+    frame.appendChild(outer);
+    document.body.appendChild(frame);
+
+    expect(closestComposed(leaf, "x-layout-frame")).toBe(frame);
+    expect(closestComposed(leaf, "x-layout-frame", 2)).toBeNull();
+    expect(closestComposed(leaf, "x-layout-missing")).toBeNull();
   });
 });
