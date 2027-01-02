@@ -284,7 +284,7 @@ export const remapInkOverridesMap = (
     }
   }
 
-  nonSurviving.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  nonSurviving.sort((a, b) => compareSpotPlateKeys(a[0], b[0]));
   for (const [, mappedKey, transformed] of nonSurviving) {
     if (
       !safeHasOwn(result, mappedKey) &&

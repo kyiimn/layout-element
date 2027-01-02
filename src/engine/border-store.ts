@@ -16,6 +16,17 @@ import type { FrameBorderStyle } from "@/types";
 import { SYSTEM_SWATCH_BLACK } from "@/types";
 import { isPositiveFiniteNumber } from "./color-resolver";
 
+/**
+ * 렌더링/인쇄 대상이 되는 가시적 테두리 면인지 판별하는 단일 SSOT.
+ * `style === 'none'` 또는 양의 유한수가 아닌 `width`는 제외한다.
+ */
+export const isVisibleBorderFace = (
+  face: Pick<BorderFace, 'width' | 'style'> | undefined,
+): boolean =>
+  face !== undefined &&
+  (face.style as string) !== 'none' &&
+  isPositiveFiniteNumber(face.width);
+
 /** 기본 면 값 (그리지 않음). */
 export const DEFAULT_BORDER_FACE: BorderFace = {
   width: 0,
@@ -403,7 +414,7 @@ export class TableBorderStore {
   // ── 렌더링용 변환 ──
 
   /**
-   * `width > 0`인 면만 선분으로 변환한다.
+   * 가시적 테두리 면(`style !== 'none' && width > 0`)만 선분으로 변환한다.
    *
    * @param rowHeights - 행 높이 배열 (mm)
    * @param colWidths - 열 너비 배열 (mm)
@@ -418,7 +429,7 @@ export class TableBorderStore {
       const y = rowHeights.slice(0, line).reduce((a, b) => a + b, 0);
       for (let col = 0; col < colCount; col++) {
         const face = this.getHFace(line, col);
-        if (!isPositiveFiniteNumber(face.width)) continue;
+        if (!isVisibleBorderFace(face)) continue;
         const x = colWidths.slice(0, col).reduce((a, b) => a + b, 0);
         const length = colWidths[col] ?? 0;
         if (!isPositiveFiniteNumber(length)) continue;
@@ -432,7 +443,7 @@ export class TableBorderStore {
       if (!isPositiveFiniteNumber(length)) continue;
       for (let line = 0; line <= colCount; line++) {
         const face = this.getVFace(row, line);
-        if (!isPositiveFiniteNumber(face.width)) continue;
+        if (!isVisibleBorderFace(face)) continue;
         const x = colWidths.slice(0, line).reduce((a, b) => a + b, 0);
         segments.push(buildBorderSegment(`v-${row}-${line}`, 'vertical', x, y, length, face, line));
       }

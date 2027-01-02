@@ -1049,7 +1049,7 @@ export class LayoutFrameElement extends HTMLElement {
       : maxPositiveFiniteMm([this.borderTopWidth, this.borderRightWidth, this.borderBottomWidth, this.borderLeftWidth]);
     const bgCss = resolveShapePaintCssColor(this._backgroundColor, this._backgroundTint) ?? 'transparent';
     const borderCss = resolveShapePaintCssColor(this.borderColor, this._borderTint) ?? 'transparent';
-    const hasBorder = this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
+    const hasBorder = this._isBorderStyleVisible() && this._hasVisibleBorderColor() && isPositiveFiniteNumber(strokeMm);
     const trimmedBg = this._backgroundColor?.trim() ?? '';
     const hasBackground = trimmedBg !== ''
       && !isSkippableShapePaintColorName(this._backgroundColor)
@@ -1462,7 +1462,7 @@ export class LayoutFrameElement extends HTMLElement {
       this._roundedBorderEl = null;
     }
 
-    if (this._hasVisibleBorderColor() && this.borderColor) {
+    if (this._isBorderStyleVisible() && this._hasVisibleBorderColor() && this.borderColor) {
       this.setAttribute('border', '');
       const borderPaintState = this._resolveBorderPaintState(ppm);
       const borderStyle: Partial<CSSStyleDeclaration> = {
@@ -2354,6 +2354,10 @@ export class LayoutFrameElement extends HTMLElement {
     };
   }
 
+  private _isBorderStyleVisible(): boolean {
+    return (this._borderStyle as string) !== 'none';
+  }
+
   private _resolveRoundedBorderOverprintInput(ppm: number): {
     strokeWidthMm: number | undefined;
     ppm: number;
@@ -2364,7 +2368,7 @@ export class LayoutFrameElement extends HTMLElement {
     const bottomPx = computePositivePxFromMm(this._borderBottomWidth, ppm);
     const leftPx = computePositivePxFromMm(this._borderLeftWidth, ppm);
     const hasVisibleBorder =
-      (this._borderStyle as string) !== 'none' &&
+      this._isBorderStyleVisible() &&
       (topPx !== undefined || rightPx !== undefined || bottomPx !== undefined || leftPx !== undefined);
     const maxWidth = maxPositiveFiniteMm([
       this._borderTopWidth,

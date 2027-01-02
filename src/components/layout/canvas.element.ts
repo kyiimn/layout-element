@@ -718,7 +718,7 @@ export class LayoutCanvasElement extends HTMLElement {
         // lineWidth는 scale 좌표계(unitsPerEm)에서 해석된다 — scale 이후 stroke이므로
         // 목표 px 두께를 scale 역수로 환산한다. 환산 없이 px를 그대로 넣으면
         // scale 0.015로 실질 소멸한다 (실측: 잉크 0 증가).
-        ctx.lineWidth = glyphScaleX > 0 ? syntheticBoldPx / glyphScaleX : syntheticBoldPx;
+        ctx.lineWidth = glyphScaleY > 0 ? syntheticBoldPx / glyphScaleY : syntheticBoldPx;
         ctx.lineJoin = 'round';
         ctx.stroke(path);
       }
@@ -775,7 +775,7 @@ export class LayoutCanvasElement extends HTMLElement {
     this._paintMissingGlyphHighlight(ctx, cmd, engine, ppm, bleedMm);
 
     ctx.save();
-    ctx.font = `${fontStyle} ${fontWeight} ${fontSizePx}px ${family}`;
+    ctx.font = `normal ${fontWeight} ${fontSizePx}px ${family}`;
     if (hasFill) ctx.fillStyle = cssColor;
     // glyph 경로와 동일 변환 순서: translate → italic shear → 장평 scale.
     // shear를 캔버스 원점(= baseline 이전)에 적용하면 y=baselinePx 만큼
@@ -796,7 +796,9 @@ export class LayoutCanvasElement extends HTMLElement {
       ctx.fillText(cmd.char, 0, 0);
       // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
       // fillText 좌표계는 이미 px라 역수 환산이 불필요하다.
-      const boldPx = syntheticBoldThicknessPx(fontWeight, fontSizePx, false);
+      const parsedFont = engine.resources?.fontLoader?.getParsedFont(family);
+      const isVar = parsedFont ? hasWeightAxis(parsedFont) : false;
+      const boldPx = syntheticBoldThicknessPx(fontWeight, fontSizePx, isVar);
       if (boldPx > 0) {
         ctx.strokeStyle = cssColor;
         ctx.lineWidth = boldPx;

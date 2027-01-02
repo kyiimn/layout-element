@@ -116,6 +116,8 @@ export class LayoutImageElement extends HTMLElement {
    * `render()`가 완전 동기 경로로 실행될 수 있다.
    */
   private _cachedResolvedUrl?: string | null;
+  private _hasRenderedImage = false;
+  private _cachedResolvedUrlChecked = false;
 
   private _renderGate?: GenerationGate;
   private _loadGate?: GenerationGate;
@@ -236,7 +238,7 @@ export class LayoutImageElement extends HTMLElement {
       tint: this._colorizeTint,
       overprint: this._colorizeOverprint,
       opacity: opacityVisible ? ownerOpacity : 0,
-      geometryVisible: Boolean(this._url?.trim()),
+      geometryVisible: Boolean(this._url?.trim()) && (this._hasRenderedImage || !this._cachedResolvedUrlChecked),
     });
     syncDomOverprintAttr(this, paint.overprintActive);
   }
@@ -395,6 +397,9 @@ export class LayoutImageElement extends HTMLElement {
 
     if (!resolvedUrl) {
       this._clearImageCache();
+      this._hasRenderedImage = false;
+      this._cachedResolvedUrlChecked = true;
+      this._syncHostOverprintAttribute();
       this._fillTransparent(ctx);
       // 엔진 rgbaData는 보존되므로 오버랩 회피도 유지된다 — 영향 단락만
       // 최신 상태로 갱신한다.
@@ -544,6 +549,11 @@ export class LayoutImageElement extends HTMLElement {
    * @param img - 로드된 이미지 (work 이미지)
    */
   private _drawImage(ctx: CanvasRenderingContext2D, img: HTMLImageElement): void {
+    this._hasRenderedImage = true;
+    this._cachedResolvedUrlChecked = true;
+    if (typeof this._syncHostOverprintAttribute === "function") {
+      this._syncHostOverprintAttribute();
+    }
     const ppm = this.dpi / 25.4;
     const canvas = this.canvas!;
 
@@ -674,6 +684,8 @@ export class LayoutImageElement extends HTMLElement {
    * 무효화된다.
    */
   private _clearImageCache(): void {
+    this._hasRenderedImage = false;
+    this._cachedResolvedUrlChecked = false;
     this._cachedImage = undefined;
     this._cachedImageSrc = undefined;
     this._imageLoadingPromise = undefined;

@@ -3,6 +3,7 @@ import { resolveInheritedSlotPaint, resolveTextRunPaint } from "@/engine/text-co
 import { type InheritStyle, type TextStyle } from "@/types/style";
 import {
   computePositiveOutlineStrokeMm,
+  isPositiveFiniteNumber,
   isSkippableShapePaintColorName,
   resolveImplicitBlackColorName,
 } from "@/engine/color-resolver";
@@ -110,6 +111,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           style: gArea.rule.style,
           widthMm: gArea.rule.weightMm,
           preResolvedCssColor: ruleCssColor,
+          geometryVisible: isPositiveFiniteNumber(gArea.rule.widthMm),
         });
         if (!ruleStroke.skip) {
           const ruleEl = document.createElement("div");
@@ -168,6 +170,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
           tint: decoPaint.tint,
           overprint: decoPaint.overprint,
           preResolvedCssColor: decoCssColor,
+          geometryVisible: isPositiveFiniteNumber(deco.widthMm) && isPositiveFiniteNumber(deco.heightMm),
         });
         syncDomOverprintAttr(decoEl, decoPaintResult.overprintActive);
         decoEl.style.position = "absolute";

@@ -82,7 +82,7 @@ export type UpdateMasterPagePatch = {
  * @returns 방문 훅이 적용된 복제 프레임
  * @throws 없음
  */
-const mapFrameTreeWithTable = (
+const mapFrameTreeShallow = (
   frame: FrameData,
   visitors: {
     onFrame: (cloned: FrameData) => void;
@@ -91,10 +91,10 @@ const mapFrameTreeWithTable = (
     onCell?: (cell: Record<string, unknown>) => void;
   },
 ): FrameData => {
-  const cloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
+  const cloned = { ...frame } as FrameData;
   visitors.onFrame(cloned);
   if (Array.isArray(cloned.children)) {
-    cloned.children = cloned.children.map((child) => mapFrameTreeWithTable(child, visitors));
+    cloned.children = cloned.children.map((child) => mapFrameTreeShallow(child, visitors));
     return cloned;
   }
   if (cloned.children && typeof cloned.children === "object") {
@@ -112,7 +112,7 @@ const mapFrameTreeWithTable = (
             visitors.onCell?.(cellRecord);
             if (Array.isArray(cellRecord.children)) {
               cellRecord.children = (cellRecord.children as FrameData[]).map((child) =>
-                mapFrameTreeWithTable(child, visitors),
+                mapFrameTreeShallow(child, visitors),
               );
             }
             return cellRecord;
@@ -124,6 +124,19 @@ const mapFrameTreeWithTable = (
     return cloned;
   }
   return cloned;
+};
+
+const mapFrameTreeWithTable = (
+  frame: FrameData,
+  visitors: {
+    onFrame: (cloned: FrameData) => void;
+    onChildObject?: (childObj: Record<string, unknown>) => void;
+    onRow?: (row: Record<string, unknown>) => void;
+    onCell?: (cell: Record<string, unknown>) => void;
+  },
+): FrameData => {
+  const rootCloned = (safeDeepClonePlainValue(frame, "skip") ?? { ...frame }) as FrameData;
+  return mapFrameTreeShallow(rootCloned, visitors);
 };
 
 /**

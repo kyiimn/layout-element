@@ -565,7 +565,7 @@ export class FrameEngine {
       borderLeftWidth: this._data.borderLeftWidth ?? 0,
       borderRightWidth: this._data.borderRightWidth ?? 0,
       borderStyle: this._data.borderStyle ?? DEFAULT_BORDER_STYLE,
-      backgroundOpacity: this._data.backgroundOpacity ?? 1,
+      backgroundOpacity: FrameEngine.normalizeOpacity(this._data.backgroundOpacity) ?? 1,
       priority: this._data.priority ?? 0,
       ...(declaredLock === true ? { lock: true } : {}),
       ...(masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
@@ -1049,8 +1049,16 @@ export class FrameEngine {
   }
 
   set backgroundOpacity(value: number | undefined) {
-    if (this._data.backgroundOpacity === value) return;
-    this._data = { ...this._data, backgroundOpacity: value };
+    const normalized = FrameEngine.normalizeOpacity(value);
+    if (normalized === undefined) {
+      if (!('backgroundOpacity' in this._data)) return;
+      const { backgroundOpacity: _omitted, ...rest } = this._data;
+      this._data = rest;
+      this._dirty = true;
+      return;
+    }
+    if (this._data.backgroundOpacity === normalized) return;
+    this._data = { ...this._data, backgroundOpacity: normalized };
     this._dirty = true;
   }
 
@@ -1836,7 +1844,7 @@ export class FrameEngine {
       ...(borderColorSpec !== undefined ? { colorSpec: borderColorSpec } : {}),
       backgroundColor: backgroundPaint.cmyk,
       ...(backgroundPaint.colorSpec !== undefined ? { backgroundColorSpec: backgroundPaint.colorSpec } : {}),
-      backgroundOpacity: this._data.backgroundOpacity ?? 1,
+      backgroundOpacity: FrameEngine.normalizeOpacity(this._data.backgroundOpacity) ?? 1,
       ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
       data: this.extractData,
       rect: {

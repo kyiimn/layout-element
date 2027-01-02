@@ -8,7 +8,7 @@
  */
 
 import { resolveTableGrid, type CellPlacement, type GridResolution } from "./table-grid-resolver";
-import { TableBorderStore } from "./border-store";
+import { TableBorderStore, isVisibleBorderFace } from "./border-store";
 import { measureCellRequiredHeightMm, resolveAutoRowHeights, TABLE_LAYOUT_EPSILON } from "./table-row-measure";
 import {
   buildTableFootnoteGlyphAreas,
@@ -1210,8 +1210,8 @@ export class TableEngine {
             if (!store) return 0;
             let max = 0;
             for (let c = fromCol; c <= toCol; c++) {
-              const w = store.getHFace(line, c).width;
-              if (w > max) max = w;
+              const face = store.getHFace(line, c);
+              if (isVisibleBorderFace(face) && face.width > max) max = face.width;
             }
             return max;
           };
@@ -1219,8 +1219,8 @@ export class TableEngine {
             if (!store) return 0;
             let max = 0;
             for (let r = fromRow; r <= toRow; r++) {
-              const w = store.getVFace(r, line).width;
-              if (w > max) max = w;
+              const face = store.getVFace(r, line);
+              if (isVisibleBorderFace(face) && face.width > max) max = face.width;
             }
             return max;
           };
@@ -1326,13 +1326,14 @@ export class TableEngine {
     const footnoteArea = this._tableFootnoteArea;
     if (footnoteArea !== undefined && footnoteArea.result.blocks.length > 0) {
       const contentAbs = this._parentFrame.contentAbsRect;
+      const liveColorRegistry = this._getColorRegistry() ?? footnoteArea.resources.colorRegistry;
       const liveInkManager = this._getInkManager() ?? footnoteArea.resources.inkManager;
       const parts = buildFootnotePrintParts({
         glyphAreas: buildTableFootnoteGlyphAreas(this),
         absLeftMm: contentAbs.absLeft,
         absTopMm: contentAbs.absTop,
         absTransform: tableTransform,
-        colorRegistry: footnoteArea.resources.colorRegistry,
+        colorRegistry: liveColorRegistry,
         fontLoader: footnoteArea.resources.fontLoader,
         ...(liveInkManager !== undefined ? { inkManager: liveInkManager } : {}),
         fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
@@ -1355,7 +1356,7 @@ export class TableEngine {
         ...(parts.chars.length > 0 ? { chars: parts.chars } : {}),
         ...(parts.decorations.length > 0 ? { decorations: parts.decorations } : {}),
         ...(parts.rules.length > 0 ? { footnoteRules: parts.rules } : {}),
-        ...(rotationFieldOf(tableTransform) !== undefined ? { rotation: tableRotation } : {}),
+        ...(tableRotation !== undefined ? { rotation: tableRotation } : {}),
       });
     }
 

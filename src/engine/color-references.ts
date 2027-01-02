@@ -38,7 +38,7 @@ import {
   SYSTEM_SWATCH_NONE,
   SYSTEM_SWATCH_PAPER,
 } from "@/types";
-import { mapDense } from "./dense-array";
+import { forEachExistingArrayItem, mapDense } from "./dense-array";
 import { collectPlacedSpotPlateKeys } from "./document-normalize";
 import {
   deduplicateMixedInkGroupInks,
@@ -113,17 +113,35 @@ const isNonSpotInkTarget = (doc: DocumentData, name: string): boolean => {
 const isInvalidAliasTarget = (doc: DocumentData, name: string): boolean => {
   if (!isValidInkAliasTargetName(name)) return true;
   if (PDF_PROCESS_COLORANT_NAMES.has(name)) return false;
-  const entry =
-    isPlainObjectRecord(doc.colors)
-    && safeHasOwn(doc.colors, name)
-      ? safeReadProp(doc.colors, name)
-      : undefined;
-  if (entry === undefined) return false;
-  return !isValidCustomSpotAliasSwatch(name, entry);
+  if (!isPlainObjectRecord(doc.colors)) return false;
+  if (safeHasOwn(doc.colors, name)) {
+    const entry = safeReadProp(doc.colors, name);
+    if (entry === undefined) return false;
+    return !isValidCustomSpotAliasSwatch(name, entry);
+  }
+  const targetPlate = normalizeSpotPlateKey(name);
+  for (const [k, entry] of safeObjectEntries(doc.colors)) {
+    if (isForbiddenSwatchKey(k)) continue;
+    if (normalizeSpotPlateKey(k) === targetPlate) {
+      if (entry === undefined) return false;
+      return !isValidCustomSpotAliasSwatch(k, entry);
+    }
+  }
+  return false;
 };
 
 /** 색상 이름 변환 함수 (동일 이름 반환 시 변경 없음). */
 type NameMapper = (name: string) => string;
+
+const safeWriteProp = (target: object, key: string, value: unknown): boolean => {
+  try {
+    if (Object.isFrozen(target)) return false;
+    (target as Record<string, unknown>)[key] = value;
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /**
  * 스타일 객체의 4개 색상 필드를 변환한다.
@@ -136,10 +154,10 @@ type NameMapper = (name: string) => string;
 const visitStyle = (style: Partial<TextStyle> | Partial<TextInlineStyle> | undefined, mapper: NameMapper): void => {
   if (!style || typeof style !== "object") return;
   for (const field of STYLE_COLOR_FIELDS) {
-    const value = (style as Record<string, unknown>)[field];
+    const value = safeReadProp(style, field);
     if (typeof value === "string" && value !== "") {
       const next = mapper(value);
-      if (next !== value) (style as Record<string, unknown>)[field] = next;
+      if (next !== value) safeWriteProp(style, field, next);
     }
   }
 };
@@ -156,11 +174,10 @@ const visitInlineContent = (
   content: string | (string | TextInlineData)[] | undefined,
   mapper: NameMapper,
 ): void => {
-  if (!Array.isArray(content)) return;
-  for (const item of content) {
-    if (!item || typeof item !== "object") continue;
-    visitStyle(item.textInlineStyle, mapper);
-  }
+  forEachExistingArrayItem(content, (item) => {
+    if (!item || typeof item !== "object") return;
+    visitStyle((item as TextInlineData).textInlineStyle, mapper);
+  });
 };
 
 /**
@@ -193,12 +210,12 @@ const visitParagraphBlocks = (
   paragraphs: ParagraphBlockStyle[] | undefined,
   mapper: NameMapper,
 ): void => {
-  if (!Array.isArray(paragraphs)) return;
-  for (const block of paragraphs) {
-    if (!block || typeof block !== "object") continue;
-    visitStyle(block.textStyle, mapper);
-    visitParagraphStyle(block.paragraphStyle, mapper);
-  }
+  forEachExistingArrayItem(paragraphs, (block) => {
+    if (!block || typeof block !== "object") return;
+    const b = block as ParagraphBlockStyle;
+    visitStyle(b.textStyle, mapper);
+    visitParagraphStyle(b.paragraphStyle, mapper);
+  });
 };
 
 /**
@@ -216,7 +233,7 @@ const visitTextFrame = (tf: TextFrameData, mapper: NameMapper): void => {
   visitInlineContent(tf.content, mapper);
   if (tf.columnRule && typeof tf.columnRule === "object" && typeof tf.columnRule.color === "string" && tf.columnRule.color !== "") {
     const next = mapper(tf.columnRule.color);
-    if (next !== tf.columnRule.color) tf.columnRule.color = next;
+    if (next !== tf.columnRule.color) safeWriteProp(tf.columnRule, "color", next);
   }
 };
 
@@ -244,7 +261,7 @@ const visitLegacyText = (td: TextData, mapper: NameMapper): void => {
 const visitImage = (image: ImageData, mapper: NameMapper, onImage?: (image: ImageData) => void): void => {
   if (typeof image.colorizeColor === "string" && image.colorizeColor !== "") {
     const next = mapper(image.colorizeColor);
-    if (next !== image.colorizeColor) image.colorizeColor = next;
+    if (next !== image.colorizeColor) safeWriteProp(image, "colorizeColor", next);
   }
   onImage?.(image);
 };
@@ -269,18 +286,16 @@ const visitTableCell = (
   visited.add(cell);
   if (typeof cell.backgroundColor === "string" && cell.backgroundColor !== "") {
     const next = mapper(cell.backgroundColor);
-    if (next !== cell.backgroundColor) cell.backgroundColor = next;
+    if (next !== cell.backgroundColor) safeWriteProp(cell, "backgroundColor", next);
   }
   if (typeof cell.diagonalColor === "string" && cell.diagonalColor !== "") {
     const next = mapper(cell.diagonalColor);
-    if (next !== cell.diagonalColor) cell.diagonalColor = next;
+    if (next !== cell.diagonalColor) safeWriteProp(cell, "diagonalColor", next);
   }
   const children = safeReadProp(cell, "children");
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
-    }
-  }
+  forEachExistingArrayItem(children, (child) => {
+    if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
+  });
 };
 
 /**
@@ -303,30 +318,26 @@ const visitTable = (
   visited.add(table);
   if (table.borders && typeof table.borders === "object") {
     for (const matrix of [table.borders.h, table.borders.v]) {
-      if (!Array.isArray(matrix)) continue;
-      for (const row of matrix) {
-        if (!Array.isArray(row)) continue;
-        for (const face of row) {
-          if (!face || typeof face !== "object") continue;
-          if (typeof face.color === "string" && face.color !== "") {
-            const next = mapper(face.color);
-            if (next !== face.color) (face as { color: string }).color = next;
+      forEachExistingArrayItem(matrix, (row) => {
+        forEachExistingArrayItem(row, (face) => {
+          if (!face || typeof face !== "object") return;
+          const color = safeReadProp(face, "color");
+          if (typeof color === "string" && color !== "") {
+            const next = mapper(color);
+            if (next !== color) safeWriteProp(face, "color", next);
           }
-        }
-      }
+        });
+      });
     }
   }
   const rows = safeReadProp(table, "children");
-  if (Array.isArray(rows)) {
-    for (const row of rows) {
-      if (!row || typeof row !== "object") continue;
-      const cells = safeReadProp(row, "children");
-      if (!Array.isArray(cells)) continue;
-      for (const cell of cells) {
-        if (cell && typeof cell === "object") visitTableCell(cell as TableCellData, mapper, onImage, visited, depth + 1);
-      }
-    }
-  }
+  forEachExistingArrayItem(rows, (row) => {
+    if (!row || typeof row !== "object") return;
+    const cells = safeReadProp(row, "children");
+    forEachExistingArrayItem(cells, (cell) => {
+      if (cell && typeof cell === "object") visitTableCell(cell as TableCellData, mapper, onImage, visited, depth + 1);
+    });
+  });
 };
 
 /**
@@ -349,22 +360,22 @@ const visitFrame = (
   visited.add(frame);
   if (typeof frame.backgroundColor === "string" && frame.backgroundColor !== "") {
     const next = mapper(frame.backgroundColor);
-    if (next !== frame.backgroundColor) frame.backgroundColor = next;
+    if (next !== frame.backgroundColor) safeWriteProp(frame, "backgroundColor", next);
   }
   if (typeof frame.borderColor === "string" && frame.borderColor !== "") {
     const next = mapper(frame.borderColor);
-    if (next !== frame.borderColor) frame.borderColor = next;
+    if (next !== frame.borderColor) safeWriteProp(frame, "borderColor", next);
   }
   if (frame.lineStyle && typeof frame.lineStyle.strokeColor === "string" && frame.lineStyle.strokeColor !== "") {
     const next = mapper(frame.lineStyle.strokeColor);
-    if (next !== frame.lineStyle.strokeColor) frame.lineStyle.strokeColor = next;
+    if (next !== frame.lineStyle.strokeColor) safeWriteProp(frame.lineStyle, "strokeColor", next);
   }
   const children = safeReadProp(frame, "children") as FrameData["children"];
   if (!children) return;
   if (Array.isArray(children)) {
-    for (const child of children) {
-      if (child && typeof child === "object") visitFrame(child, mapper, onImage, visited, depth + 1);
-    }
+    forEachExistingArrayItem(children, (child) => {
+      if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
+    });
     return;
   }
   if (typeof children !== "object") return;
@@ -421,12 +432,8 @@ const visitNoteOptions = (options: unknown, mapper: NameMapper): void => {
     const color = safeReadProp(rule, "color");
     if (typeof color === "string" && color !== "") {
       const next = mapper(color);
-      if (next !== color && !Object.isFrozen(rule)) {
-        try {
-          (rule as { color: string }).color = next;
-        } catch {
-          // read-only / throwing setter 방어
-        }
+      if (next !== color) {
+        safeWriteProp(rule, "color", next);
       }
     }
   }
@@ -445,16 +452,12 @@ const visitPage = (page: PageData, mapper: NameMapper, onImage?: (image: ImageDa
   if (!page || typeof page !== "object") return;
   visitStyle(page.textStyle, mapper);
   visitParagraphStyle(page.paragraphStyle, mapper);
-  if (Array.isArray(page.children)) {
-    for (const child of page.children) {
-      if (child && typeof child === "object") visitFrame(child, mapper, onImage, new WeakSet(), 0);
-    }
-  }
-  if (Array.isArray(page.stories)) {
-    for (const story of page.stories) {
-      if (story && typeof story === "object") visitStory(story, mapper);
-    }
-  }
+  forEachExistingArrayItem(page.children, (child) => {
+    if (child && typeof child === "object") visitFrame(child as FrameData, mapper, onImage, new WeakSet(), 0);
+  });
+  forEachExistingArrayItem(page.stories, (story) => {
+    if (story && typeof story === "object") visitStory(story as StoryData, mapper);
+  });
 };
 
 /**
@@ -489,80 +492,67 @@ export const visitDocumentColorSlots = (
   visitParagraphStyle(doc.paragraphStyle, mapper);
 
   if (Array.isArray(doc.pages)) {
-    for (const page of doc.pages) {
-      if (!page || typeof page !== "object") continue;
-      visitPage(page, mapper, onImage);
-    }
+    forEachExistingArrayItem(doc.pages, (page) => {
+      if (!page || typeof page !== "object") return;
+      visitPage(page as PageData, mapper, onImage);
+    });
   } else if (Array.isArray(doc.children)) {
     // WU-P58-03 (B-04): document-cleanup.ts와 대칭 — 비정규화 레거시 문서의 doc.children 순회
-    for (const frame of doc.children) {
-      if (!frame || typeof frame !== "object") continue;
-      visitFrame(frame, mapper, onImage, new WeakSet(), 0);
-    }
+    forEachExistingArrayItem(doc.children, (frame) => {
+      if (!frame || typeof frame !== "object") return;
+      visitFrame(frame as FrameData, mapper, onImage, new WeakSet(), 0);
+    });
   }
-  if (Array.isArray(doc.stories)) {
-    for (const story of doc.stories) {
-      if (!story || typeof story !== "object") continue;
-      visitStory(story, mapper);
-    }
-  }
-  if (Array.isArray(doc.footnotes)) {
-    for (const note of doc.footnotes) {
-      if (!note || typeof note !== "object") continue;
-      visitNoteItem(note, mapper);
-    }
-  }
-  if (Array.isArray(doc.endnotes)) {
-    for (const note of doc.endnotes) {
-      if (!note || typeof note !== "object") continue;
-      visitNoteItem(note, mapper);
-    }
-  }
-  if (Array.isArray(doc.tableStories)) {
-    for (const tableStory of doc.tableStories) {
-      if (!tableStory || typeof tableStory !== "object") continue;
-      if (tableStory.table) visitTable(tableStory.table, mapper, onImage, new WeakSet(), 0);
-    }
-  }
+  forEachExistingArrayItem(doc.stories, (story) => {
+    if (!story || typeof story !== "object") return;
+    visitStory(story as StoryData, mapper);
+  });
+  forEachExistingArrayItem(doc.footnotes, (note) => {
+    if (!note || typeof note !== "object") return;
+    visitNoteItem(note as NoteItemData, mapper);
+  });
+  forEachExistingArrayItem(doc.endnotes, (note) => {
+    if (!note || typeof note !== "object") return;
+    visitNoteItem(note as NoteItemData, mapper);
+  });
+  forEachExistingArrayItem(doc.tableStories, (tableStory) => {
+    if (!tableStory || typeof tableStory !== "object") return;
+    const table = (tableStory as { table?: TableData }).table;
+    if (table) visitTable(table, mapper, onImage, new WeakSet(), 0);
+  });
 
   if (scope === "body") return;
 
   // 구간 2: 카테고리-계획 슬롯 (scope === "all" 전용)
-  if (Array.isArray(doc.masters)) {
-    for (const master of doc.masters) {
-      if (!master || typeof master !== "object") continue;
-      const masterStyle = master.textStyle;
-      if (masterStyle !== undefined) visitStyle(masterStyle, mapper);
-      visitParagraphStyle((master as { paragraphStyle?: ParagraphStyle }).paragraphStyle, mapper);
-      if (Array.isArray(master.pages)) {
-        for (const page of master.pages) {
-          if (!page || typeof page !== "object") continue;
-          visitPage(page, mapper, onImage);
-        }
-      }
-    }
-  }
-  if (Array.isArray(doc.styles)) {
-    for (const style of doc.styles) {
-      if (!style || typeof style !== "object") continue;
-      visitStyle(style.textStyle, mapper);
-      visitParagraphStyle(style.paragraphStyle, mapper);
-    }
-  }
+  forEachExistingArrayItem(doc.masters, (master) => {
+    if (!master || typeof master !== "object") return;
+    const m = master as { textStyle?: Partial<TextStyle>; paragraphStyle?: ParagraphStyle; pages?: PageData[] };
+    if (m.textStyle !== undefined) visitStyle(m.textStyle, mapper);
+    visitParagraphStyle(m.paragraphStyle, mapper);
+    forEachExistingArrayItem(m.pages, (page) => {
+      if (!page || typeof page !== "object") return;
+      visitPage(page as PageData, mapper, onImage);
+    });
+  });
+  forEachExistingArrayItem(doc.styles, (style) => {
+    if (!style || typeof style !== "object") return;
+    const s = style as { textStyle?: Partial<TextStyle>; paragraphStyle?: ParagraphStyle };
+    visitStyle(s.textStyle, mapper);
+    visitParagraphStyle(s.paragraphStyle, mapper);
+  });
   visitNoteOptions(doc.footnoteOptions, mapper);
   visitNoteOptions(doc.endnoteOptions, mapper);
 
-  if (Array.isArray(doc.mixedInkGroups)) {
-    for (const group of doc.mixedInkGroups) {
-      if (!group || typeof group !== "object" || !Array.isArray(group.inks)) continue;
-      for (const ink of group.inks) {
-        if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
-          const next = mapper(ink.name);
-          if (next !== ink.name) ink.name = next;
-        }
+  forEachExistingArrayItem(doc.mixedInkGroups, (group) => {
+    if (!group || typeof group !== "object") return;
+    const inks = safeReadProp(group, "inks");
+    forEachExistingArrayItem(inks, (ink) => {
+      if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
+        const next = mapper(ink.name);
+        if (next !== ink.name) safeWriteProp(ink, "name", next);
       }
-    }
-  }
+    });
+  });
 
   if (includeInkManager && isPlainObjectRecord(doc.inkManager?.inks) && readOnly) {
     for (const [key, value] of safeObjectEntries(doc.inkManager.inks)) {
@@ -599,10 +589,10 @@ export const visitDocumentColorSlots = (
       if (entry.kind === "tint") {
         if (typeof entry.parentName === "string" && entry.parentName !== "") {
           const next = mapper(entry.parentName);
-          if (next !== entry.parentName) entry.parentName = next;
+          if (next !== entry.parentName) safeWriteProp(entry, "parentName", next);
         }
       } else if (entry.kind === "mixed-ink" && Array.isArray(entry.components)) {
-        for (const comp of entry.components) {
+        forEachExistingArrayItem(entry.components, (comp) => {
           if (
             isPlainObjectRecord(comp)
             && comp.type === "spot"
@@ -610,9 +600,9 @@ export const visitDocumentColorSlots = (
             && comp.name !== ""
           ) {
             const next = mapper(comp.name);
-            if (next !== comp.name) comp.name = next;
+            if (next !== comp.name) safeWriteProp(comp, "name", next);
           }
-        }
+        });
       }
     }
   }
@@ -1364,12 +1354,16 @@ export const renameColorInDocumentData = (
           if (normalizeSpotPlateKey(existingKey) === targetKeyPlate) {
             throw new Error(`Cannot rename spot swatch "${from}" to colliding plate key "${to}"`);
           }
-          if (!fromSpotName && !canPreserveFromAsSpotName) {
-            const existingSpotName = safeReadProp(existingNorm, "spotName") as
-              | string
-              | undefined;
-            const existingEffective = resolveEffectiveSpotName(existingSpotName, existingKey);
-            if (existingEffective !== undefined && normalizeSpotPlateKey(existingEffective) === targetPlateKey) {
+          const existingSpotName = safeReadProp(existingNorm, "spotName") as
+            | string
+            | undefined;
+          const existingEffective = resolveEffectiveSpotName(existingSpotName, existingKey);
+          if (existingEffective !== undefined) {
+            const existingEffectivePlate = normalizeSpotPlateKey(existingEffective);
+            if (existingEffectivePlate === targetKeyPlate) {
+              throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);
+            }
+            if (!fromSpotName && !canPreserveFromAsSpotName && existingEffectivePlate === targetPlateKey) {
               throw new Error(`Cannot rename spot swatch "${from}" to colliding spot plate "${to}"`);
             }
           }

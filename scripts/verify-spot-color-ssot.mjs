@@ -36,19 +36,20 @@ function isTestFile(rel) {
 
 function isS2Scope(rel) {
   if (rel === DOM_PAINT_APPLIER_REL) return false;
-  return rel.startsWith('components/') || rel.startsWith('edit/') || rel.startsWith('utils/');
+  return rel.startsWith('components/') || rel.startsWith('edit/') || rel.startsWith('utils/') || rel.startsWith('react/');
 }
 
 function isS3Scope(rel) {
   return (
     rel.startsWith('components/') ||
     rel.startsWith('edit/') ||
+    rel.startsWith('react/') ||
     (rel.startsWith('utils/') && rel !== 'utils/css-color.ts')
   );
 }
 
 function isS4Scope(rel) {
-  return rel.startsWith('components/') || rel.startsWith('edit/') || rel.startsWith('utils/');
+  return rel.startsWith('components/') || rel.startsWith('edit/') || rel.startsWith('utils/') || rel.startsWith('react/');
 }
 
 const violations = [];

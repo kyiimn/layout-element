@@ -62,6 +62,7 @@ export class FontLoader {
   private _lastFontsSignature?: string;
 
   private _initGate = new GenerationGate();
+  private _initInFlightCount = 0;
   private _parseGate = new GenerationGate();
 
   /**
@@ -124,8 +125,7 @@ export class FontLoader {
   }
 
   public async init(fonts?: Font[]) {
-    const gen = this._initGate.next();
-    if (this._ready) {
+    if (this._ready && this._initInFlightCount === 0) {
       const prevSignature = this._lastFontsSignature;
       const candidateSignature = fonts !== undefined
         ? this._computeFontsSignature(fonts)
@@ -134,6 +134,8 @@ export class FontLoader {
         return this._fontFaces;
       }
     }
+    const gen = this._initGate.next();
+    this._initInFlightCount += 1;
 
     try {
       fonts ??= await this._loadServer();
@@ -170,6 +172,8 @@ export class FontLoader {
     } catch (e) {
       logger.error("FontLoader load failed", e);
       throw e;
+    } finally {
+      this._initInFlightCount = Math.max(0, this._initInFlightCount - 1);
     }
   }
 
@@ -207,6 +211,7 @@ export class FontLoader {
     if (!this._parseGate.isCurrent(pGen)) return false;
 
     let allParsed = true;
+    const nextParsed = new Map<string, ParsedFont>();
     for (const f of fonts) {
       if (!f.base64Data && !f.ttfFilename) continue;
       try {
@@ -225,14 +230,20 @@ export class FontLoader {
         }
         if (!this._parseGate.isCurrent(pGen)) return false;
         const parsed = opentype.parse(buffer);
-        this._parsedFonts.set(f.family, parsed);
+        nextParsed.set(f.family, parsed);
       } catch (e) {
         logger.warn(`font parse failed for "${f.family}"`, e);
         allParsed = false;
       }
     }
     if (this._parseGate.isCurrent(pGen)) {
-      this._parsed = allParsed;
+      if (allParsed) {
+        this._parsedFonts = nextParsed;
+        this._parsed = true;
+      } else {
+        this._parsedFonts.clear();
+        this._parsed = false;
+      }
     }
     return allParsed;
   }

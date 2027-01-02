@@ -18,6 +18,7 @@ import {
 } from "@/types";
 import { clampTintPercent } from "../tint";
 import {
+  compareSpotPlateKeys,
   isValidIdentifierString,
   normalizeSpotPlateKey,
 } from "./plate-identity";
@@ -234,11 +235,10 @@ export const deduplicateMixedInkGroupInks = (
     }
   }
 
-  // Pass 2: 기존 프로세스 잉크 우선 보존, 치환 프로세스 잉크 및 별색 중복 제거
+  // Pass 2: 기존 프로세스 잉크 우선 보존, 치환 프로세스 잉크 및 별색 중복 제거 (NFC 우선)
   const deduped: MixedInkGroupInk[] = [];
   const seenProcess = new Set<string>();
-  const seenSpotPlates = new Set<string>();
-  const seenSpotNames = new Set<string>();
+  const spotIndexByPlate = new Map<string, number>();
 
   for (const i of validIndices) {
     const ink = readInk(i);
@@ -263,9 +263,16 @@ export const deduplicateMixedInkGroupInks = (
       plateKey = normalizeSpotPlateKey(name);
     }
     if (typeof plateKey !== "string") plateKey = normalizeSpotPlateKey(name);
-    if (seenSpotNames.has(name) || seenSpotPlates.has(plateKey)) continue;
-    seenSpotNames.add(name);
-    seenSpotPlates.add(plateKey);
+    const existingIdx = spotIndexByPlate.get(plateKey);
+    if (existingIdx !== undefined) {
+      const existingInk = deduped[existingIdx]!;
+      const existingName = readName(existingInk);
+      if (typeof existingName === "string" && compareSpotPlateKeys(name, existingName) < 0) {
+        deduped[existingIdx] = ink;
+      }
+      continue;
+    }
+    spotIndexByPlate.set(plateKey, deduped.length);
     deduped.push(ink);
   }
 

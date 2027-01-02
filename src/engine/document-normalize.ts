@@ -74,7 +74,7 @@ import {
   tryNormalizeSwatchEntry,
 } from "./color-resolver";
 import { resolveMixedSpotPlateKey, visitDocumentColorSlots } from "./color-references";
-import { mapDense, mapDenseWithChange } from "./dense-array";
+import { forEachExistingArrayItem, mapDense, mapDenseWithChange } from "./dense-array";
 import {
   breakInkAliasCycles,
   FORBIDDEN_INK_KEYS,
@@ -751,23 +751,19 @@ const cleanTextFrameColorDefaults = (tf: TextFrameData): TextFrameData => {
   const content = cleanInlineContentColorDefaults(tf.content);
   let columnRule = tf.columnRule;
   if (columnRule && typeof columnRule === "object") {
-    const record = columnRule as unknown as Record<string, unknown>;
-    const inheritsRuleColor = typeof record.color !== "string" || record.color.trim() === "";
-    const nextTint = "tint" in record
-      ? (inheritsRuleColor && typeof record.tint === "number" && Number.isFinite(record.tint)
-          ? clampTintPercent(record.tint)
-          : normalizeOptionalTint(record.tint))
-      : undefined;
-    const changedTint = "tint" in record && !Object.is(nextTint, record.tint);
-    const changedOverprint = "overprint" in record && typeof record.overprint !== "boolean";
-    if (changedTint || changedOverprint) {
-      const nextRule = { ...columnRule } as unknown as Record<string, unknown>;
-      if (changedTint) {
-        if (nextTint === undefined) delete nextRule.tint;
-        else nextRule.tint = nextTint;
-      }
-      if (changedOverprint) delete nextRule.overprint;
-      columnRule = nextRule as unknown as typeof columnRule;
+    const cleanedRule = cleanTintAndOverprintFields(
+      columnRule as unknown as Record<string, unknown>,
+      ["tint"],
+      ["overprint"],
+      {
+        clampInheritedTint: (_field, value, rec) =>
+          (typeof rec.color !== "string" || rec.color.trim() === "") &&
+          typeof value === "number" &&
+          Number.isFinite(value),
+      },
+    );
+    if (cleanedRule !== (columnRule as unknown as Record<string, unknown>)) {
+      columnRule = cleanedRule as unknown as typeof columnRule;
     }
   }
   if (
@@ -811,28 +807,67 @@ const VALID_PLACED_SPOT_FORMATS: ReadonlySet<string> = new Set([
  * 기존 경량 픽스처(`{ spotName }` 단독)와 하위 호환을 유지하기 위해 `alternate`/`sourceFormat`이
  * 생략된 엔트리는 유효 `spotName`이면 보존하되, 존재할 때는 형식을 검증한다.
  */
+const isValidCmykRecord = (raw: unknown): raw is { c: number; m: number; y: number; k: number } => {
+  if (!isPlainObjectRecord(raw)) return false;
+  const c = safeReadProp(raw, "c");
+  const m = safeReadProp(raw, "m");
+  const y = safeReadProp(raw, "y");
+  const k = safeReadProp(raw, "k");
+  return (
+    typeof c === "number" && Number.isFinite(c) && c >= 0 && c <= 255 &&
+    typeof m === "number" && Number.isFinite(m) && m >= 0 && m <= 255 &&
+    typeof y === "number" && Number.isFinite(y) && y >= 0 && y <= 255 &&
+    typeof k === "number" && Number.isFinite(k) && k >= 0 && k <= 255
+  );
+};
+
+const normalizeSpotAlternateSpec = (raw: unknown): Record<string, unknown> | undefined => {
+  if (!isPlainObjectRecord(raw)) return undefined;
+  const model = safeReadProp(raw, "model");
+  if (model === "cmyk") {
+    const cmyk = safeReadProp(raw, "cmyk");
+    if (!isValidCmykRecord(cmyk)) return undefined;
+    return { model: "cmyk", cmyk: { c: cmyk.c, m: cmyk.m, y: cmyk.y, k: cmyk.k } };
+  }
+  if (model === "lab") {
+    const lab = safeReadProp(raw, "lab");
+    if (!isPlainObjectRecord(lab)) return undefined;
+    const l = safeReadProp(lab, "l");
+    const a = safeReadProp(lab, "a");
+    const b = safeReadProp(lab, "b");
+    if (
+      typeof l !== "number" || !Number.isFinite(l) || l < 0 || l > 100 ||
+      typeof a !== "number" || !Number.isFinite(a) || a < -128 || a > 127 ||
+      typeof b !== "number" || !Number.isFinite(b) || b < -128 || b > 127
+    ) {
+      return undefined;
+    }
+    const fallbackCmyk = safeReadProp(raw, "fallbackCmyk");
+    return {
+      model: "lab",
+      lab: { l, a, b },
+      ...(isValidCmykRecord(fallbackCmyk)
+        ? { fallbackCmyk: { c: fallbackCmyk.c, m: fallbackCmyk.m, y: fallbackCmyk.y, k: fallbackCmyk.k } }
+        : {}),
+    };
+  }
+  return undefined;
+};
+
 export const normalizePlacedSpotInks = (
   raw: unknown,
 ): PlacedSpotInkInfo[] | undefined => {
   if (!Array.isArray(raw)) return undefined;
   const out: PlacedSpotInkInfo[] = [];
-  const len = raw.length;
-  for (let i = 0; i < len; i += 1) {
-    if (!(i in raw)) continue;
-    let item: unknown;
-    try {
-      item = raw[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainObjectRecord(item)) continue;
+  forEachExistingArrayItem(raw, (item) => {
+    if (!isPlainObjectRecord(item)) return;
     const spotName = safeReadProp(item, "spotName");
     if (typeof spotName !== "string" || normalizeSpotColorantName(spotName) === null) {
-      continue;
+      return;
     }
     const cleaned: Record<string, unknown> = { spotName };
     const alternate = safeReadProp(item, "alternate");
-    const safeAlt = safeDeepClonePlainValue(alternate, "abort");
+    const safeAlt = normalizeSpotAlternateSpec(safeDeepClonePlainValue(alternate, "abort"));
     if (safeAlt !== undefined) {
       cleaned.alternate = safeAlt;
     }
@@ -846,7 +881,7 @@ export const normalizePlacedSpotInks = (
       cleaned.sourceFormat = sourceFormat;
     }
     out.push(cleaned as PlacedSpotInkInfo);
-  }
+  });
   return out.length > 0 ? out : undefined;
 };
 
@@ -858,22 +893,13 @@ export const collectPlacedSpotPlateKeys = (
   raw: unknown,
   out: Set<string>,
 ): void => {
-  if (!Array.isArray(raw)) return;
-  const len = raw.length;
-  for (let i = 0; i < len; i += 1) {
-    if (!(i in raw)) continue;
-    let item: unknown;
-    try {
-      item = raw[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainObjectRecord(item)) continue;
+  forEachExistingArrayItem(raw, (item) => {
+    if (!isPlainObjectRecord(item)) return;
     const spotName = safeReadProp(item, "spotName");
     if (typeof spotName === "string" && normalizeSpotColorantName(spotName) !== null) {
       out.add(normalizeSpotPlateKey(spotName));
     }
-  }
+  });
 };
 
 const areSafeAltValuesEqual = (

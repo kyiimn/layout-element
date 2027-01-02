@@ -39,6 +39,7 @@ import {
   resolveMixedSpotPlateKey,
   visitDocumentColorSlots,
 } from "./color-references";
+import { collectDenseNonNull } from "./dense-array";
 import {
   isAllowedInkAliasTarget,
   mergeMixedInkComponentsByPlate,
@@ -346,23 +347,7 @@ const planNamedStyles = (
  * // Error: Book sync color cycle detected involving swatch "TintA"
  * ```
  */
-const toDenseNonNullArray = <T>(raw: unknown): T[] => {
-  if (!Array.isArray(raw)) return [];
-  const out: T[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    if (!(i in raw)) continue;
-    let item: unknown;
-    try {
-      item = raw[i];
-    } catch {
-      continue;
-    }
-    if (item !== null && item !== undefined) {
-      out.push(item as T);
-    }
-  }
-  return out;
-};
+const toDenseNonNullArray = <T>(raw: unknown): T[] => collectDenseNonNull<T>(raw);
 
 const assertNoColorSwatchCycle = (colors: CMYKColorSet): void => {
   const colorKeys = safeObjectKeys(colors);
@@ -497,7 +482,7 @@ const planColors = (
   const nfcRemapMap = new Map<string, string>();
   const processColorEntry = (name: string, applyNfcRemap: boolean): void => {
     if (isForbiddenSwatchKey(name)) return;
-    const sourceColor = source[name];
+    const sourceColor = safeReadProp(source, name) as ColorSwatchEntry | undefined;
     if (sourceColor === undefined) return;
     const rawIncoming = canonicalizeSyncSwatch(sourceColor);
     const incoming = applyNfcRemap && nfcRemapMap.size > 0
@@ -593,7 +578,7 @@ const planColors = (
   const nonBaseNames: string[] = [];
   for (const name of names) {
     if (isForbiddenSwatchKey(name)) continue;
-    const sourceColor = source[name];
+    const sourceColor = safeReadProp(source, name) as ColorSwatchEntry | undefined;
     if (sourceColor === undefined) continue;
     const incomingNorm = tryNormalizeSwatchEntry(canonicalizeSyncSwatch(sourceColor));
     if (incomingNorm?.kind === "base") {
@@ -605,7 +590,7 @@ const planColors = (
   baseNames.sort(compareSpotPlateKeys);
   const handledSourceSpotPlates = new Map<string, string>();
   for (const name of baseNames) {
-    const sourceColor = source[name];
+    const sourceColor = safeReadProp(source, name) as ColorSwatchEntry | undefined;
     const incomingNorm = sourceColor !== undefined
       ? tryNormalizeSwatchEntry(canonicalizeSyncSwatch(sourceColor))
       : undefined;
@@ -1692,7 +1677,8 @@ export const detectBookSyncDrift = (
   const documents: BookSyncDriftDocument[] = [];
   const driftedDocumentIds: string[] = [];
   const seen = new Set<string>();
-  for (const entry of book.documents) {
+  for (const entry of toDenseNonNullArray<{ id: string }>(book?.documents)) {
+    if (typeof entry?.id !== "string") continue;
     if (entry.id === sourceDocumentId || seen.has(entry.id)) continue;
     seen.add(entry.id);
     const target = docsById.get(entry.id);

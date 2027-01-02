@@ -795,6 +795,7 @@ export class ImageEngine {
     const rotated = !!t && !isTranslationOnly(t);
     if (rotated && t) {
       const contentOrigin = applyTransform(t, absRect.absLeft, absRect.absTop);
+      const imgRotation = rotationFieldOf(t);
       return [{
         data,
         rect: {
@@ -803,7 +804,7 @@ export class ImageEngine {
           width: absRect.absWidth,
           height: absRect.absHeight,
         },
-        rotation: rotationFieldOf(t),
+        ...(imgRotation !== undefined ? { rotation: imgRotation } : {}),
         ...clipEntry,
         ...(colorizeColorSpec !== undefined ? { colorizeColorSpec } : {}),
         ...placedSpotInks,

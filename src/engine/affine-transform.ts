@@ -891,34 +891,84 @@ export function intersectRotatedClipRect(
   itemClipRect: PrintRect,
   frameClipRect: PrintRect,
   rotation: number | undefined,
+  itemRotation?: number | undefined,
 ): PrintRect {
+  if (
+    !Number.isFinite(itemClipRect.x) ||
+    !Number.isFinite(itemClipRect.y) ||
+    !Number.isFinite(itemClipRect.width) ||
+    !Number.isFinite(itemClipRect.height) ||
+    !Number.isFinite(frameClipRect.x) ||
+    !Number.isFinite(frameClipRect.y) ||
+    !Number.isFinite(frameClipRect.width) ||
+    !Number.isFinite(frameClipRect.height) ||
+    (rotation !== undefined && !Number.isFinite(rotation)) ||
+    (itemRotation !== undefined && !Number.isFinite(itemRotation))
+  ) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const itemW = Math.max(0, itemClipRect.width);
+  const itemH = Math.max(0, itemClipRect.height);
+  const frameW = Math.max(0, frameClipRect.width);
+  const frameH = Math.max(0, frameClipRect.height);
   const hasRotation = rotation !== undefined && Math.abs(rotation) >= 1e-9;
-  if (!hasRotation) {
+  const effItemRot = itemRotation ?? rotation ?? 0;
+  const effFrameRot = rotation ?? 0;
+  const hasRelativeRotation = itemRotation !== undefined && Math.abs(effItemRot - effFrameRot) >= 1e-9;
+
+  if (!hasRotation && !hasRelativeRotation) {
     const x1 = Math.max(itemClipRect.x, frameClipRect.x);
     const y1 = Math.max(itemClipRect.y, frameClipRect.y);
-    const x2 = Math.min(
-      itemClipRect.x + itemClipRect.width,
-      frameClipRect.x + frameClipRect.width,
-    );
-    const y2 = Math.min(
-      itemClipRect.y + itemClipRect.height,
-      frameClipRect.y + frameClipRect.height,
-    );
+    const x2 = Math.min(itemClipRect.x + itemW, frameClipRect.x + frameW);
+    const y2 = Math.min(itemClipRect.y + itemH, frameClipRect.y + frameH);
     return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
   }
-  const rad = (rotation * Math.PI) / 180;
-  const cosA = Math.cos(rad);
-  const sinA = Math.sin(rad);
-  // 회전 좌표계에서는 frameClipRect 원점 기준 로컬 좌표로 역변환하여 교차 후
-  // 다시 페이지 좌표로 복원한다.
-  const dx = itemClipRect.x - frameClipRect.x;
-  const dy = itemClipRect.y - frameClipRect.y;
-  const localX = dx * cosA + dy * sinA;
-  const localY = -dx * sinA + dy * cosA;
-  const ix1 = Math.max(localX, 0);
-  const iy1 = Math.max(localY, 0);
-  const ix2 = Math.min(localX + itemClipRect.width, frameClipRect.width);
-  const iy2 = Math.min(localY + itemClipRect.height, frameClipRect.height);
+  const frameRad = (effFrameRot * Math.PI) / 180;
+  const cosA = Math.cos(frameRad);
+  const sinA = Math.sin(frameRad);
+
+  let localX1: number;
+  let localY1: number;
+  let localX2: number;
+  let localY2: number;
+
+  if (hasRelativeRotation) {
+    const itemRad = (effItemRot * Math.PI) / 180;
+    const cosI = Math.cos(itemRad);
+    const sinI = Math.sin(itemRad);
+    const corners: Array<[number, number]> = [
+      [itemClipRect.x, itemClipRect.y],
+      [itemClipRect.x + itemW * cosI, itemClipRect.y + itemW * sinI],
+      [itemClipRect.x - itemH * sinI, itemClipRect.y + itemH * cosI],
+      [itemClipRect.x + itemW * cosI - itemH * sinI, itemClipRect.y + itemW * sinI + itemH * cosI],
+    ];
+    localX1 = Number.POSITIVE_INFINITY;
+    localY1 = Number.POSITIVE_INFINITY;
+    localX2 = Number.NEGATIVE_INFINITY;
+    localY2 = Number.NEGATIVE_INFINITY;
+    for (const [cx, cy] of corners) {
+      const dx = cx - frameClipRect.x;
+      const dy = cy - frameClipRect.y;
+      const lx = dx * cosA + dy * sinA;
+      const ly = -dx * sinA + dy * cosA;
+      if (lx < localX1) localX1 = lx;
+      if (ly < localY1) localY1 = ly;
+      if (lx > localX2) localX2 = lx;
+      if (ly > localY2) localY2 = ly;
+    }
+  } else {
+    const dx = itemClipRect.x - frameClipRect.x;
+    const dy = itemClipRect.y - frameClipRect.y;
+    localX1 = dx * cosA + dy * sinA;
+    localY1 = -dx * sinA + dy * cosA;
+    localX2 = localX1 + itemW;
+    localY2 = localY1 + itemH;
+  }
+
+  const ix1 = Math.max(localX1, 0);
+  const iy1 = Math.max(localY1, 0);
+  const ix2 = Math.min(localX2, frameW);
+  const iy2 = Math.min(localY2, frameH);
   return {
     x: frameClipRect.x + ix1 * cosA - iy1 * sinA,
     y: frameClipRect.y + ix1 * sinA + iy1 * cosA,

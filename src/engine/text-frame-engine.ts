@@ -658,6 +658,7 @@ export class TextFrameEngine {
    */
   private _drawListCache: {
     hash: string;
+    paintKey: string;
     drawList: TextFrameDrawList;
   } | null = null;
 
@@ -674,16 +675,19 @@ export class TextFrameEngine {
    */
   get drawList(): TextFrameDrawList {
     if (this._dirty) throw createDirtyError('TextFrameEngine');
-    const hash = this._computeLayoutInputHash();
+    const layoutHash = this._computeLayoutInputHash();
+    const colorRev = this._resources.colorRegistry?.revision ?? 0;
+    const inkKey = getInkManagerKey(this._resources.inkManager);
+    const paintKey = `cr:${colorRev}\x00im:${inkKey}`;
+    const hash = `${layoutHash}\x00${paintKey}`;
     const cached = this._drawListCache;
     if (cached !== null && cached.hash === hash) {
       return cached.drawList;
     }
-    // ⑧ 레버 2 — 이전 drawList를 라인 재사용 소스로 전달한다 (lineSpans +
-    // lineEquals로 내용 불변 라인의 명령 객체 공유 — 재래핑 프레임의 라인
-    // 불변율 실측 99.2% — 명령 객체 신규 할당의 대부분 제거).
-    const drawList = buildTextFrameDrawList(this, cached?.drawList ?? null);
-    this._drawListCache = { hash, drawList };
+    // ⑧ 레버 2 — paintKey가 동일할 때만 이전 drawList를 라인 재사용 소스로 전달한다.
+    const reusePrev = cached !== null && cached.paintKey === paintKey ? cached.drawList : null;
+    const drawList = buildTextFrameDrawList(this, reusePrev);
+    this._drawListCache = { hash, paintKey, drawList };
     return drawList;
   }
 
@@ -5542,9 +5546,6 @@ export class TextFrameEngine {
    */
   public refreshStyleResources(): void {
     this.resetIncrementalState();
-    this._charOuterStyleCache = new _LRU(5000);
-    this._charFlatStyleTextCache = new _LRU(5000);
-    this._charFlatStyleTopCache = new _LRU(5000);
     if (this._columnContents.length > 0) {
       this._computeDecorations();
     }

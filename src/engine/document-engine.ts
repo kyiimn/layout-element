@@ -16,7 +16,7 @@
 
 import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData, type DataRecord, type BookDocumentRuntimeContext } from "@/types";
 import { createLogger } from "@/utils/logger";
-import { buildEngineResources } from "./color-resolver";
+import { buildEngineResources, getInkManagerKey } from "./color-resolver";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
 import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
@@ -173,6 +173,7 @@ export class DocumentEngine {
   private _fontLoader: FontLoaderEngine;
   private _colorRegistry: ColorRegistryEngine;
   private _pageEngines: PageEngine[] = [];
+  private _adoptedInkManagerKeys = new WeakMap<PageEngine, string>();
   private _masterVariableContext: PageVariableContext | undefined = undefined;
 
   /** 데이터 병합 활성 레코드 (런타임 전용, 직렬화 금지). */
@@ -524,6 +525,7 @@ export class DocumentEngine {
       ...(this._data.inkManager !== undefined && { inkManager: this._data.inkManager }),
     };
     let anyStylesChanged = false;
+    const nextInkKey = getInkManagerKey(docDefaults.inkManager);
     for (const pe of this._pageEngines) {
       const hasPriorDocDefaults =
         Object.prototype.hasOwnProperty.call(pe.docDefaults, "textStyle") ||
@@ -534,7 +536,9 @@ export class DocumentEngine {
         (hasPriorDocDefaults &&
           (pe.docDefaults.textStyle !== docDefaults.textStyle ||
             pe.docDefaults.paragraphStyle !== docDefaults.paragraphStyle));
-      const resourcesChanged = pe.docDefaults.inkManager !== docDefaults.inkManager;
+      const prevInkKey = this._adoptedInkManagerKeys.get(pe) ?? getInkManagerKey(pe.docDefaults.inkManager);
+      const resourcesChanged = prevInkKey !== nextInkKey;
+      this._adoptedInkManagerKeys.set(pe, nextInkKey);
       pe.docDefaults = docDefaults;
       // styles는 편집 세션 중 불변(T8)이므로 참조가 바뀐 최초 주입·재주입 시에만
       // 재레이아웃한다 — frameEngine이 이미 구축된 뒤 docDefaults가 주입되는

@@ -38,6 +38,7 @@ import {
   SYSTEM_SWATCH_REGISTRATION,
 } from "@/types";
 import { clampTintPercent } from "./tint";
+import { MAX_DENSE_ARRAY_SCAN_LENGTH } from "./dense-array";
 import {
   applyTintToRgb,
   blendSubtractiveInksToRgb,
@@ -262,13 +263,35 @@ const serializeInkManagerForKey = (value: unknown, seen: Set<object>): unknown =
   seen.add(value as object);
   try {
     if (safeIsArray(value)) {
-      const out: unknown[] = [];
       let len = 0;
       try {
         len = value.length;
       } catch {
         return [];
       }
+      if (len > MAX_DENSE_ARRAY_SCAN_LENGTH) {
+        const entries: Array<[number, unknown]> = [];
+        const indices: number[] = [];
+        let rawKeys: string[];
+        try {
+          rawKeys = Object.keys(value);
+        } catch {
+          return { __sparseLen: len, entries: [] };
+        }
+        for (const key of rawKeys) {
+          if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+          const idx = Number(key);
+          if (Number.isInteger(idx) && idx >= 0 && idx < len) indices.push(idx);
+        }
+        indices.sort((a, b) => a - b);
+        for (let i = 0; i < indices.length; i += 1) {
+          const idx = indices[i]!;
+          const elem = safeReadProp(value, String(idx));
+          entries.push([idx, serializeInkManagerForKey(elem, seen)]);
+        }
+        return { __sparseLen: len, entries };
+      }
+      const out: unknown[] = [];
       for (let i = 0; i < len; i += 1) {
         if (!safeHasOwn(value, String(i))) {
           out.push(null);
@@ -298,6 +321,7 @@ const serializeInkManagerForKey = (value: unknown, seen: Set<object>): unknown =
 /**
  * `InkManagerConfig`의 결정론적·키 순서 독립 캐시 키를 생성한다.
  * `undefined`와 빈 config는 구분되며, `undefined`는 `"undefined"` 문자열로 정규화한다.
+ * 엔진 레이아웃/드로우/리소스 캐시(`text-frame-engine.ts`, `document-engine.ts`) 공용 SSOT.
  *
  * @param config - Ink Manager 설정
  * @returns 결정론적 직렬화 키
@@ -435,6 +459,7 @@ type DeviceNPlateMergeState = {
   canonicalTint: number;
   alias: MutableDeviceNColorant | undefined;
   aliasSourceKey: string;
+  aliasSourceKeys: Set<string>;
   aliasTint: number;
 };
 
@@ -444,6 +469,7 @@ const createDeviceNPlateMergeState = (): DeviceNPlateMergeState => ({
   canonicalTint: 0,
   alias: undefined,
   aliasSourceKey: "",
+  aliasSourceKeys: new Set<string>(),
   aliasTint: 0,
 });
 
@@ -541,6 +567,7 @@ function mergeDeviceNColorantEntry(
       } else {
         state.alias = { ...incoming, name: normalizedName, tint: incomingTint };
         state.aliasSourceKey = sourceKey;
+        if (sourceKey !== "") state.aliasSourceKeys.add(sourceKey);
         state.aliasTint = incomingTint;
       }
       stateByKey.set(key, state);
@@ -569,13 +596,12 @@ function mergeDeviceNColorantEntry(
       if (incoming.solidity !== undefined) existing.solidity = incoming.solidity;
       else delete existing.solidity;
       if (incoming.inkType !== undefined) existing.inkType = incoming.inkType;
-      else delete existing.inkType;
+      else if (existing.inkType === undefined) delete existing.inkType;
       if (incomingIsCanonical) canonicalKeys?.add(key);
     } else if (prevTint === 0 && incomingTint > 0 && existingIsCanonical && !incomingIsCanonical) {
       if (incoming.solidity === undefined) delete existing.solidity;
       else if (existing.solidity === undefined) existing.solidity = incoming.solidity;
-      if (incoming.inkType === undefined) delete existing.inkType;
-      else if (existing.inkType === undefined) existing.inkType = incoming.inkType;
+      if (existing.inkType === undefined && incoming.inkType !== undefined) existing.inkType = incoming.inkType;
     }
     return;
   }
@@ -589,6 +615,7 @@ function mergeDeviceNColorantEntry(
     }
     canonicalKeys?.add(key);
   } else {
+    if (sourceKey !== "") state.aliasSourceKeys.add(sourceKey);
     state.aliasTint = combineSubtractiveTintPercent(state.aliasTint, incomingTint);
     if (state.alias === undefined) {
       state.alias = { ...incoming, name: normalizedName, tint: incomingTint };
@@ -612,11 +639,12 @@ function mergeDeviceNColorantEntry(
   applyDeviceNMetadata(existing, state);
   if (sourceKeyRecorder) {
     const recorded: string[] = [];
-    const pushKey = (key: string): void => {
-      if (key !== "" && !recorded.includes(key)) recorded.push(key);
+    const pushKey = (k: string): void => {
+      if (k !== "" && !recorded.includes(k)) recorded.push(k);
     };
     pushKey(state.canonicalSourceKey);
     pushKey(state.aliasSourceKey);
+    for (const k of state.aliasSourceKeys) pushKey(k);
     if (recorded.length === 0) pushKey(sourceKey);
     sourceKeyRecorder.set(existing, recorded);
   }
@@ -1963,6 +1991,7 @@ export class ColorResolver {
     name: string,
     tint?: number,
   ): { rgb: { r: number; g: number; b: number }; effectiveTint: number } | undefined {
+    if (!this._ready) return undefined;
     const localTint = clampTintPercent(tint);
     const walked = this._walkTintChain(name, 100);
     switch (walked.status) {
@@ -1978,7 +2007,16 @@ export class ColorResolver {
         return { rgb, effectiveTint: (chainTint * localTint) / 100 };
       }
       case "mixed-ink": {
+        const comps = (walked.entry as { components?: unknown }).components;
+        if (!Array.isArray(comps) || comps.length === 0) {
+          return undefined;
+        }
         const chainTint = walked.effectiveTint;
+        const spec = this.getPrintColorSpec(walked.key, { tint: chainTint });
+        if (spec === undefined || spec.kind === "none" || spec.kind === "paper") return undefined;
+        if (spec.kind === "devicen" && (!Array.isArray(spec.colorants) || spec.colorants.length === 0)) {
+          return undefined;
+        }
         const rgb = this._resolveRgb(walked.key, chainTint);
         return { rgb, effectiveTint: localTint };
       }

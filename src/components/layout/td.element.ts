@@ -709,6 +709,7 @@ export class LayoutTableCellElement extends HTMLElement {
     applyDomBackgroundPaint(hostRule.style, this, {
       colorName: this._backgroundColor,
       tint: this._backgroundTint,
+      overprint: this._backgroundOverprint,
       channelOpacity: this._backgroundOpacity,
     });
     this._syncHostOverprintAttribute();
@@ -739,12 +740,18 @@ export class LayoutTableCellElement extends HTMLElement {
   private _syncHostOverprintAttribute(): void {
     const ppm = this._getPpm();
     const hasLayoutBox = this.isConnected || this._cellEngine !== undefined;
+    const width = this._cellEngine?.width ?? this._width;
+    const height = this._cellEngine?.height ?? this._height;
+    const bgGeometryVisible =
+      !hasLayoutBox ||
+      (isPositiveFiniteNumber(width) && isPositiveFiniteNumber(height));
     const bgPaint = resolveDomSurfacePaint(this, {
       kind: 'shape-fill',
       colorName: this._backgroundColor,
       tint: this._backgroundTint,
       overprint: this._backgroundOverprint,
       channelOpacity: this._backgroundOpacity,
+      geometryVisible: bgGeometryVisible,
     });
     const diagPaint = resolveDomSurfacePaint(this, {
       kind: 'shape-stroke',

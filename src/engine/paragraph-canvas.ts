@@ -15,11 +15,11 @@
 
 import { DEFAULT_FONT_SIZE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
-import { computeStripRange, firstNonEmpty, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
+import { computeStripRange, firstNonEmpty, inlineStyleEqual, resolveFootnoteRuleColorDecision } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
 import { resolveInheritedSlotPaint, resolveTextRunPaint } from "./text-color-inheritance";
 import { isPositiveFiniteNumber } from "./color-resolver";
-import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
+import type { TextLineData, TextVariableKind } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
 /**
@@ -178,6 +178,8 @@ export type LineSpan = {
   markerEnd?: number;
   /** 라인 상단 절대 mm (라인 소속 판정 — cumulativeTop 변화 감지) */
   lineTopMm: number;
+  /** 컬럼 좌측 절대 mm (columnWidths/gaps 변화 감지) */
+  colLeftMm: number;
   /** 이 스팬이 산출된 라인 데이터 (동등 판정 소스 — live 참조) */
   lineData: TextLineData;
   /** 라인 데코에 베이크된 기본 텍스트 페인트 키 */
@@ -205,38 +207,6 @@ export type LineSpan = {
  * if (lineEquals(prevLine, nextLine, prevTop, nextTop)) reuse(prevSpan);
  * ```
  */
-const inlineStyleEquals = (
-  sa: TextInlineStyle | undefined,
-  sb: TextInlineStyle | undefined,
-): boolean => {
-  if (sa === sb) return true;
-  if (!sa || !sb) return false;
-  return (
-    sa.fontSize === sb.fontSize &&
-    sa.fontWeight === sb.fontWeight &&
-    sa.fontStyle === sb.fontStyle &&
-    sa.color === sb.color &&
-    sa.colorTint === sb.colorTint &&
-    sa.colorOverprint === sb.colorOverprint &&
-    sa.letterSpacing === sb.letterSpacing &&
-    sa.widthRatio === sb.widthRatio &&
-    sa.spaceRatio === sb.spaceRatio &&
-    sa.underline === sb.underline &&
-    sa.breakline === sb.breakline &&
-    sa.outline === sb.outline &&
-    sa.fontFamily === sb.fontFamily &&
-    sa.outlineColor === sb.outlineColor &&
-    sa.outlineColorTint === sb.outlineColorTint &&
-    sa.outlineColorOverprint === sb.outlineColorOverprint &&
-    sa.underlineColor === sb.underlineColor &&
-    sa.underlineColorTint === sb.underlineColorTint &&
-    sa.underlineColorOverprint === sb.underlineColorOverprint &&
-    sa.breaklineColor === sb.breaklineColor &&
-    sa.breaklineColorTint === sb.breaklineColorTint &&
-    sa.breaklineColorOverprint === sb.breaklineColorOverprint
-  );
-};
-
 const lineEquals = (
   prev: TextLineData,
   next: TextLineData,
@@ -258,7 +228,7 @@ const lineEquals = (
       prev.listMarker.text !== next.listMarker.text ||
       prev.listMarker.x !== next.listMarker.x ||
       prev.listMarker.width !== next.listMarker.width ||
-      !inlineStyleEquals(prev.listMarker.style, next.listMarker.style)
+      !inlineStyleEqual(prev.listMarker.style, next.listMarker.style)
     ) {
       return false;
     }
@@ -286,7 +256,7 @@ const lineEquals = (
     if (a.inlineStyles && b.inlineStyles) {
       if (a.inlineStyles.length !== b.inlineStyles.length) return false;
       for (let j = 0; j < a.inlineStyles.length; j++) {
-        if (!inlineStyleEquals(a.inlineStyles[j], b.inlineStyles[j])) return false;
+        if (!inlineStyleEqual(a.inlineStyles[j], b.inlineStyles[j])) return false;
       }
     }
     // hangs — 걸침 마킹 요소 비교 (대다수 라인은 undefined — O(1) 스킵)
@@ -392,11 +362,16 @@ export function buildTextFrameDrawList(
   const textStyle = engine.declaredTextStyle;
   const defaultLineHeightMm = engine.baseLineHeight;
   const paragraphStyleRef = { textStyle, inheritStyle };
-  // 이전 drawList의 라인 명령 위치 맵 — (colIdx, lineIdx) → LineSpan (⑧).
-  const prevSpans = new Map<number, LineSpan>();
+  // 이전 drawList의 라인 명령 위치 맵 — (colIdx, lineIdx) → LineSpan (중첩 맵으로 줄 수 제한 없음).
+  const prevSpansByCol = new Map<number, Map<number, LineSpan>>();
   if (previous?.lineSpans) {
     for (const span of previous.lineSpans) {
-      prevSpans.set(span.colIdx * 10000 + span.lineIdx, span);
+      let colMap = prevSpansByCol.get(span.colIdx);
+      if (!colMap) {
+        colMap = new Map<number, LineSpan>();
+        prevSpansByCol.set(span.colIdx, colMap);
+      }
+      colMap.set(span.lineIdx, span);
     }
   }
 
@@ -470,12 +445,13 @@ export function buildTextFrameDrawList(
       // 명령 객체 신규 할당 0. 라인 명령은 (lineLeftMm, lineTopMm)이 bake되어 있으므로
       // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
       // cumulativeTop이 이동) 판정 실패 — 재구성.
-      const prevSpan = prevSpans.get(colIdx * 10000 + li);
+      const prevSpan = prevSpansByCol.get(colIdx)?.get(li);
       const prev = previous;
       if (
         prev !== null &&
         prev !== undefined &&
         prevSpan &&
+        prevSpan.colLeftMm === colLeftMm &&
         prevSpan.defaultMainPaintKey === defaultMainPaintKey &&
         lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)
       ) {
@@ -516,7 +492,7 @@ export function buildTextFrameDrawList(
         // 이후 스팬의 [start, end)가 어긋나 paint slice가 다른 라인의 명령을
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
-        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, lineData, defaultMainPaintKey });
+        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, colLeftMm, lineData, defaultMainPaintKey });
         cumulativeTopMm += sb + lineH + sa;
         continue;
       }
@@ -662,7 +638,7 @@ export function buildTextFrameDrawList(
         decoStartMm += part.width;
       }
 
-      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, lineData, defaultMainPaintKey });
+      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, colLeftMm, lineData, defaultMainPaintKey });
       cumulativeTopMm += sb + lineH + sa;
     }
   }

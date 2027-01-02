@@ -9,10 +9,131 @@
  * @file src/engine/dense-array.ts
  */
 
+export const MAX_DENSE_ARRAY_SCAN_LENGTH = 100_000;
+
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+
+const collectSparseExistingIndices = (arr: readonly unknown[], length: number): number[] => {
+  const keys = Object.keys(arr);
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isInteger(idx) && idx >= 0 && idx < length) {
+      indices.push(idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  return indices;
+};
+
+/**
+ * 희소/거대 배열에서 null/undefined가 아닌 원소만 안전하게 수집한다.
+ * `length > MAX_DENSE_ARRAY_SCAN_LENGTH`이면 실제 존재하는 인덱스 키만 순회한다.
+ */
+export const collectDenseNonNull = <T>(raw: unknown): T[] => {
+  if (!Array.isArray(raw)) return [];
+  let len = 0;
+  try {
+    len = raw.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isInteger(len) || len <= 0) return [];
+  const out: T[] = [];
+  if (len <= MAX_DENSE_ARRAY_SCAN_LENGTH) {
+    for (let i = 0; i < len; i += 1) {
+      if (!(i in raw)) continue;
+      let item: unknown;
+      try {
+        item = raw[i];
+      } catch {
+        continue;
+      }
+      if (item != null) out.push(item as T);
+    }
+    return out;
+  }
+  let indices: number[];
+  try {
+    indices = collectSparseExistingIndices(raw, len);
+  } catch {
+    return [];
+  }
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    let item: unknown;
+    try {
+      item = raw[idx];
+    } catch {
+      continue;
+    }
+    if (item != null) out.push(item as T);
+  }
+  return out;
+};
+
+/**
+ * 배열의 실제 존재하는 슬롯만 안전하게 순회하며 getter 예외를 개별 격리한다.
+ * `length > MAX_DENSE_ARRAY_SCAN_LENGTH`이면 존재하는 숫자 키만 정렬 순회한다.
+ */
+export const forEachExistingArrayItem = (
+  raw: unknown,
+  visitor: (item: unknown, index: number) => void,
+): void => {
+  if (!Array.isArray(raw)) return;
+  let len = 0;
+  try {
+    len = raw.length;
+  } catch {
+    return;
+  }
+  if (!Number.isInteger(len) || len <= 0) return;
+  if (len <= MAX_DENSE_ARRAY_SCAN_LENGTH) {
+    for (let i = 0; i < len; i += 1) {
+      if (!(i in raw)) continue;
+      let item: unknown;
+      try {
+        item = raw[i];
+      } catch {
+        continue;
+      }
+      visitor(item, i);
+    }
+    return;
+  }
+  let indices: number[];
+  try {
+    indices = collectSparseExistingIndices(raw, len);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    let item: unknown;
+    try {
+      item = raw[idx];
+    } catch {
+      continue;
+    }
+    visitor(item, idx);
+  }
+};
+
 export const mapDense = <T, R>(
   arr: readonly T[],
   fn: (value: T, index: number) => R,
 ): R[] => {
+  if (arr.length > MAX_DENSE_ARRAY_SCAN_LENGTH) {
+    const indices = collectSparseExistingIndices(arr, arr.length);
+    const out: R[] = [];
+    for (let i = 0; i < indices.length; i += 1) {
+      const idx = indices[i]!;
+      out.push(fn(arr[idx] as T, idx));
+    }
+    return out;
+  }
   const out = new Array<R>(arr.length);
   for (let i = 0; i < arr.length; i += 1) {
     out[i] = fn(arr[i] as T, i);
@@ -36,6 +157,15 @@ export const mapDenseWithChange = <T, R>(
   arr: readonly T[],
   fn: (value: T, index: number) => R,
 ): DenseMapResult<R> => {
+  if (arr.length > MAX_DENSE_ARRAY_SCAN_LENGTH) {
+    const indices = collectSparseExistingIndices(arr, arr.length);
+    const out: R[] = [];
+    for (let i = 0; i < indices.length; i += 1) {
+      const idx = indices[i]!;
+      out.push(fn(arr[idx] as T, idx));
+    }
+    return { items: out, changed: true };
+  }
   const out = new Array<R>(arr.length);
   let changed = false;
   for (let i = 0; i < arr.length; i += 1) {

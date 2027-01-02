@@ -14,6 +14,7 @@ import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.t
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 import { type InheritStyle } from "@/types";
 import {
+  isPositiveFiniteNumber,
   isSkippableImplicitBlackPaintColorName,
 } from "@/engine/color-resolver";
 
@@ -496,6 +497,7 @@ export class LayoutColumnElement extends HTMLElement {
         tint: rect.colorTint,
         overprint: rect.colorOverprint,
         preResolvedCssColor: rect.color,
+        geometryVisible: isPositiveFiniteNumber(rect.width) && isPositiveFiniteNumber(rect.height),
       });
       syncDomOverprintAttr(decoEl, decoPaint.overprintActive);
       const needLeft = `${rect.x}mm`;

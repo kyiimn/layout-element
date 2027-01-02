@@ -104,7 +104,7 @@ const FORBIDDEN_IDENTIFIERS = new Set([
 ]);
 const FORBIDDEN_GLOBAL_SELF_PROPS = new Set(['globalThis', 'self', 'global', 'window']);
 const FORBIDDEN_DYNAMIC_EXEC_GLOBALS = new Set(['eval', 'Function']);
-const FORBIDDEN_ENGINE_IMPORT_RE = /(?:^|\/)(?:css-color|dom-paint-applier|note-band-dom|note-band-routing|components|resource)(?:\/|$|\.)|(?:^|\/)utils(?:\/index(?:\.[cm]?[jt]s)?)?$/;
+const FORBIDDEN_ENGINE_IMPORT_RE = /(?:^|\/)(?:css-color|dom-paint-applier|note-band-dom|note-band-routing|text-paint-applier|components|resource)(?:\/|$|\.)|(?:^|\/)utils(?:\/index(?:\.[cm]?[jt]s)?)?$/;
 
 function isForbiddenEngineImportSpecifier(spec) {
   if (typeof spec !== 'string') return false;

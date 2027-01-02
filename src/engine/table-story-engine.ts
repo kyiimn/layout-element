@@ -52,12 +52,16 @@ const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
  * // → { headerCount: 2, footerCount: 1 }
  * ```
  */
+const toSafeNonNegativeInt = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+
 export const resolveTableBandCounts = (
   masterTable: TableData,
   rowCount: number,
 ): { headerCount: number; footerCount: number } => {
-  const headerCount = Math.max(0, Math.min(rowCount, masterTable.headerRowCount ?? 0));
-  const footerCount = Math.max(0, Math.min(rowCount - headerCount, masterTable.footerRowCount ?? 0));
+  const safeRowCount = toSafeNonNegativeInt(rowCount);
+  const headerCount = Math.min(safeRowCount, toSafeNonNegativeInt(masterTable.headerRowCount));
+  const footerCount = Math.min(safeRowCount - headerCount, toSafeNonNegativeInt(masterTable.footerRowCount));
   return { headerCount, footerCount };
 };
 

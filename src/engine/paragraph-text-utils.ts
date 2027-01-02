@@ -61,7 +61,8 @@ export function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineSt
     a.breaklineColorOverprint === b.breaklineColorOverprint &&
     a.outlineColor === b.outlineColor &&
     a.outlineColorTint === b.outlineColorTint &&
-    a.outlineColorOverprint === b.outlineColorOverprint
+    a.outlineColorOverprint === b.outlineColorOverprint &&
+    a.baselineShift === b.baselineShift
   );
 }
 

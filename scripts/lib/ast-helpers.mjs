@@ -157,6 +157,8 @@ export function createStaticStringFolder(scopeStack) {
 
   const foldObjectProp = (obj, key, depth = 0) => {
     if (depth > 8) return undefined;
+    let found = undefined;
+    let hasMatch = false;
     for (const prop of obj.properties) {
       if (ts.isSpreadAssignment(prop)) return undefined;
       let name;
@@ -167,10 +169,12 @@ export function createStaticStringFolder(scopeStack) {
         name = fold(prop.name.expression, depth + 1);
       }
       if (name !== key) continue;
-      if (ts.isPropertyAssignment(prop)) return fold(prop.initializer, depth + 1);
-      if (ts.isShorthandPropertyAssignment(prop)) return fold(prop.name, depth + 1);
+      hasMatch = true;
+      if (ts.isPropertyAssignment(prop)) found = fold(prop.initializer, depth + 1);
+      else if (ts.isShorthandPropertyAssignment(prop)) found = fold(prop.name, depth + 1);
+      else found = undefined;
     }
-    return undefined;
+    return hasMatch ? found : undefined;
   };
 
   const fold = (expr, depth = 0) => {
