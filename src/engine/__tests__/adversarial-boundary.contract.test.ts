@@ -220,4 +220,131 @@ describe("adversarial-boundary contract harness (WU-16 / PU-08)", () => {
     expect(0 in preserved!).toBe(false);
     expect(preserved![3]).toBe("three");
   });
+
+  it("countSwatchReferences and renameColorInDocumentData survive toxic mixedInkGroups, inkManager, and swatch entries (MU-01)", () => {
+    const toxicNestedDocs: DocumentData[] = [
+      {
+        id: "mu01-1",
+        width: 210,
+        height: 297,
+        paragraphStyle: {},
+        textStyle: {},
+        columns: 1,
+        gap: 0,
+        pages: [],
+        mixedInkGroups: [
+          { name: "G", inks: [makeThrowingGetterObject(["type", "name"])] },
+        ],
+      } as unknown as DocumentData,
+      {
+        id: "mu01-2",
+        width: 210,
+        height: 297,
+        paragraphStyle: {},
+        textStyle: {},
+        columns: 1,
+        gap: 0,
+        pages: [],
+        inkManager: { inks: { SpotA: makeThrowingGetterObject(["aliasTo"]) } },
+      } as unknown as DocumentData,
+      {
+        id: "mu01-3",
+        width: 210,
+        height: 297,
+        paragraphStyle: {},
+        textStyle: {},
+        columns: 1,
+        gap: 0,
+        pages: [],
+        colors: { BadTint: makeThrowingGetterObject(["kind", "parentName", "components"]) },
+      } as unknown as DocumentData,
+      {
+        id: "mu01-4",
+        width: 210,
+        height: 297,
+        paragraphStyle: {},
+        textStyle: {},
+        columns: 1,
+        gap: 0,
+        pages: [],
+        colors: {
+          BadMix: { kind: "mixed-ink", components: makeRevokedProxy() },
+          BadCompMix: { kind: "mixed-ink", components: [makeThrowingGetterObject(["type", "name"])] },
+        },
+      } as unknown as DocumentData,
+    ];
+
+    for (const doc of toxicNestedDocs) {
+      expect(() => countSwatchReferences(doc, "SpotA")).not.toThrow();
+      expect(() => renameColorInDocumentData(doc, "SpotA", "SpotRenamed")).not.toThrow();
+    }
+    assertNoPrototypePollution();
+  });
+
+  it("strips prototype pollution keys from normalized colors while preserving valid swatches (MU-02A)", () => {
+    const pollutedColors = makeProtoPollutedMap();
+    const normalized = normalizeDocumentData({
+      id: "doc-proto-explicit",
+      width: 210,
+      height: 297,
+      colors: pollutedColors,
+    } as unknown as DocumentData);
+    const colors = normalized.colors ?? {};
+    expect(Object.prototype.hasOwnProperty.call(colors, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(colors, "constructor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(colors, "prototype")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(colors, "SpotA")).toBe(true);
+    assertNoPrototypePollution();
+  });
+
+  it("ColorResolver rejects prototype pollution keys while keeping valid swatches (MU-02B)", () => {
+    const resolver = new ColorResolver();
+    resolver.init(makeProtoPollutedMap() as never);
+    expect(resolver.has("SpotA")).toBe(true);
+    expect(resolver.has("__proto__")).toBe(false);
+    expect(resolver.has("constructor")).toBe(false);
+    expect(resolver.has("prototype")).toBe(false);
+    assertNoPrototypePollution();
+  });
+
+  it("resolveSurfacePaint survives throwingGetter and revokedProxy inkManager (MU-02C)", () => {
+    const backend = {
+      getCssColor: () => "#FF0000",
+      getPrintColorSpec: () => ({ kind: "spot" }) as never,
+    };
+    const throwingInkManager = makeThrowingGetterObject([
+      "inks",
+      "convertAllSpotsToProcess",
+      "allSpotsToProcess",
+      "overprintBlack100",
+    ]);
+    expect(() =>
+      resolveSurfacePaint(
+        {
+          kind: "shape-fill",
+          colorName: "SpotA",
+          overprint: true,
+          geometryVisible: true,
+          inkManager: throwingInkManager as never,
+          applyInkManagerOverrides: true,
+        },
+        backend,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      resolveSurfacePaint(
+        {
+          kind: "shape-fill",
+          colorName: "SpotA",
+          overprint: true,
+          geometryVisible: true,
+          inkManager: makeRevokedProxy() as never,
+          applyInkManagerOverrides: true,
+        },
+        backend,
+      ),
+    ).not.toThrow();
+    assertNoPrototypePollution();
+  });
 });

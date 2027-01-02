@@ -30,6 +30,7 @@ import { isForbiddenSwatchKey } from "./plate-identity";
 import {
   MAX_RECURSION_DEPTH,
   isPlainObjectRecord,
+  safeIsArray,
   safeObjectEntries,
   safeReadProp,
   safeWriteOwnProp,
@@ -221,7 +222,7 @@ const visitFrame = (
   }
   const children = safeReadProp(frame, "children") as FrameData["children"];
   if (!children) return;
-  if (Array.isArray(children)) {
+  if (safeIsArray(children)) {
     forEachExistingArrayItem(children, (child) => {
       if (child && typeof child === "object") {
         visitFrame(child as FrameData, mapper, onImage, visited, depth + 1);
@@ -312,12 +313,12 @@ export const walkDocumentColorSlots = (
 
   const pages = safeReadProp(doc, "pages");
   const children = safeReadProp(doc, "children");
-  if (Array.isArray(pages)) {
+  if (safeIsArray(pages)) {
     forEachExistingArrayItem(pages, (page) => {
       if (!page || typeof page !== "object") return;
       visitPage(page as PageData, mapper, onImage);
     });
-  } else if (Array.isArray(children)) {
+  } else if (safeIsArray(children)) {
     forEachExistingArrayItem(children, (frame) => {
       if (!frame || typeof frame !== "object") return;
       visitFrame(frame as FrameData, mapper, onImage, new WeakSet(), 0);
@@ -367,9 +368,12 @@ export const walkDocumentColorSlots = (
     if (!group || typeof group !== "object") return;
     const inks = safeReadProp(group, "inks");
     forEachExistingArrayItem(inks, (ink) => {
-      if (isPlainObjectRecord(ink) && ink.type === "spot" && typeof ink.name === "string" && ink.name !== "") {
-        const next = mapper(ink.name);
-        if (next !== ink.name) safeWriteOwnProp(ink, "name", next);
+      if (!isPlainObjectRecord(ink)) return;
+      const inkType = safeReadProp(ink, "type");
+      const inkName = safeReadProp(ink, "name");
+      if (inkType === "spot" && typeof inkName === "string" && inkName !== "") {
+        const next = mapper(inkName);
+        if (next !== inkName) safeWriteOwnProp(ink, "name", next);
       }
     });
   });
@@ -379,8 +383,10 @@ export const walkDocumentColorSlots = (
   if (includeInkManager && isPlainObjectRecord(docInks) && readOnly) {
     for (const [key, value] of safeObjectEntries(docInks)) {
       if (key !== "") mapper(key);
-      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
-        mapper(value.aliasTo);
+      if (!isPlainObjectRecord(value)) continue;
+      const aliasTo = safeReadProp(value, "aliasTo");
+      if (typeof aliasTo === "string" && aliasTo !== "") {
+        mapper(aliasTo);
       }
     }
   } else if (includeInkManager && isPlainObjectRecord(docInks)) {
@@ -391,8 +397,10 @@ export const walkDocumentColorSlots = (
         inkNeedsRemap = true;
         break;
       }
-      if (isPlainObjectRecord(value) && typeof value.aliasTo === "string" && value.aliasTo !== "") {
-        if (mapper(value.aliasTo) !== value.aliasTo) {
+      if (!isPlainObjectRecord(value)) continue;
+      const aliasTo = safeReadProp(value, "aliasTo");
+      if (typeof aliasTo === "string" && aliasTo !== "") {
+        if (mapper(aliasTo) !== aliasTo) {
           inkNeedsRemap = true;
           break;
         }
@@ -407,24 +415,27 @@ export const walkDocumentColorSlots = (
   if (isPlainObjectRecord(docColors)) {
     for (const [swatchKey, entry] of safeObjectEntries(docColors)) {
       if (isForbiddenSwatchKey(swatchKey)) continue;
-      if (!isPlainObjectRecord(entry) || !("kind" in entry)) continue;
-      if (entry.kind === "tint") {
-        if (typeof entry.parentName === "string" && entry.parentName !== "") {
-          const next = mapper(entry.parentName);
-          if (next !== entry.parentName) safeWriteOwnProp(entry, "parentName", next);
+      if (!isPlainObjectRecord(entry)) continue;
+      const entryKind = safeReadProp(entry, "kind");
+      if (entryKind === "tint") {
+        const parentName = safeReadProp(entry, "parentName");
+        if (typeof parentName === "string" && parentName !== "") {
+          const next = mapper(parentName);
+          if (next !== parentName) safeWriteOwnProp(entry, "parentName", next);
         }
-      } else if (entry.kind === "mixed-ink" && Array.isArray(entry.components)) {
-        forEachExistingArrayItem(entry.components, (comp) => {
-          if (
-            isPlainObjectRecord(comp) &&
-            comp.type === "spot" &&
-            typeof comp.name === "string" &&
-            comp.name !== ""
-          ) {
-            const next = mapper(comp.name);
-            if (next !== comp.name) safeWriteOwnProp(comp, "name", next);
-          }
-        });
+      } else if (entryKind === "mixed-ink") {
+        const components = safeReadProp(entry, "components");
+        if (safeIsArray(components)) {
+          forEachExistingArrayItem(components, (comp) => {
+            if (!isPlainObjectRecord(comp)) return;
+            const compType = safeReadProp(comp, "type");
+            const compName = safeReadProp(comp, "name");
+            if (compType === "spot" && typeof compName === "string" && compName !== "") {
+              const next = mapper(compName);
+              if (next !== compName) safeWriteOwnProp(comp, "name", next);
+            }
+          });
+        }
       }
     }
   }
