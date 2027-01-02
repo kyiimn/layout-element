@@ -143,6 +143,15 @@ const safeWriteProp = (target: object, key: string, value: unknown): boolean => 
   }
 };
 
+const safeDeleteProp = (target: object, key: string): boolean => {
+  if (Object.isFrozen(target)) return false;
+  try {
+    return Reflect.deleteProperty(target, key);
+  } catch {
+    return false;
+  }
+};
+
 /**
  * 스타일 객체의 4개 색상 필드를 변환한다.
  *
@@ -803,11 +812,11 @@ const cleanupMixedInksAfterReplacement = (
 
     if (components.length === 0 || !hasSpot || components.length > MAX_DEVICEN_CHANNELS) {
       degenerateKeys.add(mixedKey);
-      delete colors[mixedKey];
+      safeDeleteProp(colors, mixedKey);
       continue;
     }
     normalized.components = components;
-    (entry as MixedInkColorSwatch).components = components;
+    safeWriteProp(entry as object, "components", components);
   }
 
   if (degenerateKeys.size > 0) {
@@ -844,22 +853,28 @@ const cleanupMixedInkGroupsAfterReplacement = (
 
   const nextGroups: typeof groups = [];
   let changed = false;
-  for (const group of groups) {
-    if (!group || typeof group !== "object" || !Array.isArray(group.inks)) {
+  forEachExistingArrayItem(groups, (groupRaw) => {
+    if (!groupRaw || typeof groupRaw !== "object") {
       changed = true;
-      continue;
+      return;
+    }
+    const group = groupRaw as (typeof groups)[number];
+    if (!Array.isArray(group.inks)) {
+      changed = true;
+      return;
     }
     let groupChanged = false;
     const candidates: typeof group.inks = [];
     const replacedIndices = new Set<number>();
-    for (const ink of group.inks) {
-      if (!ink || typeof ink !== "object") {
+    forEachExistingArrayItem(group.inks, (inkRaw) => {
+      if (!inkRaw || typeof inkRaw !== "object") {
         groupChanged = true;
-        continue;
+        return;
       }
+      const ink = inkRaw as (typeof group.inks)[number];
       if (ink.type === "process") {
         candidates.push(ink);
-        continue;
+        return;
       }
       if (targetIsProcess && ink.name === targetName) {
         groupChanged = true;
@@ -870,14 +885,14 @@ const cleanupMixedInkGroupsAfterReplacement = (
           replacedIndices.add(candidates.length);
           candidates.push({ ...ink, name: "Black", type: "process" as const });
         }
-        continue;
+        return;
       }
       if (doc.colors !== undefined && !isValidMixedInkSpotComponent(doc.colors, ink.name)) {
         groupChanged = true;
-        continue;
+        return;
       }
       candidates.push(ink);
-    }
+    });
     const deduped = deduplicateMixedInkGroupInks(candidates, {
       replacedIndices,
       resolvePlateKey: (ink) => resolveMixedSpotPlateKey(doc.colors, ink.name),
@@ -888,17 +903,17 @@ const cleanupMixedInkGroupsAfterReplacement = (
     if (groupChanged) {
       changed = true;
       const hasSpot = deduped.some((ink) => ink.type === "spot");
-      if (!hasSpot) continue;
-      group.inks = deduped;
+      if (!hasSpot) return;
+      safeWriteProp(group, "inks", deduped);
     }
     nextGroups.push(group);
-  }
+  });
 
   if (!changed) return;
   if (nextGroups.length === 0) {
-    delete doc.mixedInkGroups;
+    safeDeleteProp(doc, "mixedInkGroups");
   } else {
-    doc.mixedInkGroups = nextGroups;
+    safeWriteProp(doc, "mixedInkGroups", nextGroups);
   }
 };
 
@@ -1112,7 +1127,7 @@ const cleanupTintsAfterReplacement = (doc: DocumentData, targetName: string): Se
       // Case C: target is mixed-ink, [None]/[Paper], missing, or creates self-cycle -> remove tint & remap
       passDegenerateKeys.add(tintKey);
       totalDegenerateTintKeys.add(tintKey);
-      delete colors[tintKey];
+      safeDeleteProp(colors, tintKey);
     }
 
     if (passDegenerateKeys.size > 0) {
@@ -1250,16 +1265,16 @@ const finalizeRemappedInkManagerInPlace = (doc: DocumentData, mapper: NameMapper
   breakInkAliasCycles(mappedInks);
   for (const [inkKey, override] of Object.entries(mappedInks)) {
     if (Object.keys(override).length === 0) {
-      delete mappedInks[inkKey];
+      safeDeleteProp(mappedInks, inkKey);
     }
   }
   if (Object.keys(mappedInks).length === 0) {
-    delete inkManager.inks;
+    safeDeleteProp(inkManager, "inks");
     if (Object.keys(inkManager).length === 0) {
-      delete doc.inkManager;
+      safeDeleteProp(doc, "inkManager");
     }
   } else {
-    inkManager.inks = mappedInks;
+    safeWriteProp(inkManager, "inks", mappedInks);
   }
 };
 

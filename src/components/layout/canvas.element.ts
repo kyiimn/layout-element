@@ -796,7 +796,7 @@ export class LayoutCanvasElement extends HTMLElement {
       ctx.fillText(cmd.char, 0, 0);
       // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
       // fillText 좌표계는 이미 px라 역수 환산이 불필요하다.
-      const parsedFont = engine.resources?.fontLoader?.getParsedFont(family);
+      const parsedFont = (fontLoader ?? engine.resources?.fontLoader)?.getParsedFont(fontFamilyName);
       const isVar = parsedFont ? hasWeightAxis(parsedFont) : false;
       const boldPx = syntheticBoldThicknessPx(fontWeight, fontSizePx, isVar);
       if (boldPx > 0) {

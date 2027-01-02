@@ -638,7 +638,14 @@ export class LayoutImageElement extends HTMLElement {
     if (typeof ctx.getImageData !== "function" || typeof ctx.putImageData !== "function") return;
     let spot: { rgb: { r: number; g: number; b: number }; effectiveTint: number } | undefined;
     try {
-      const registry = ColorRegistry.getInstance();
+      const docEl = this.closest?.("x-layout-document") as
+        | { colorRegistry?: ColorRegistry; resources?: { colorRegistry?: ColorRegistry } }
+        | null
+        | undefined;
+      const registry =
+        docEl?.colorRegistry ??
+        docEl?.resources?.colorRegistry ??
+        ColorRegistry.getInstance();
       if (!registry.ready) return;
       spot = registry.resolveColorizeSpotRgb(this._colorizeColor, this._colorizeTint ?? 100);
     } catch {

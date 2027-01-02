@@ -4835,3 +4835,136 @@ describe("Patch 75 — DOM P75 contracts (P75-M-I/J/K-L-DOM)", () => {
     }
   });
 });
+
+describe("Patch 76.1 — DOM regression matrix (P1C-02/03/04, P2C-03/06/07/08)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("P1C-02 & P1C-03: zero-width/zero-height connected <x-layout-td> omits host data-overprint even with backgroundOverprint", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const td = document.createElement("x-layout-td") as LayoutTableCellElement;
+    docEl.appendChild(td);
+    td.backgroundColor = "SpotA";
+    td.backgroundTint = 100;
+    td.backgroundOverprint = true;
+    (td as unknown as { _width: number; _height: number })._width = 0;
+    (td as unknown as { _width: number; _height: number })._height = 10;
+    (td as unknown as { _syncHostOverprintAttribute: () => void })._syncHostOverprintAttribute();
+    expect(td.hasAttribute("data-overprint")).toBe(false);
+
+    (td as unknown as { _width: number; _height: number })._width = 20;
+    (td as unknown as { _width: number; _height: number })._height = 10;
+    (td as unknown as { _syncHostOverprintAttribute: () => void })._syncHostOverprintAttribute();
+    expect(td.getAttribute("data-overprint")).toBe("true");
+  });
+
+  it("P2C-03: rect and ellipse frames omit host and child data-overprint when borderStyle is 'none'", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+
+    for (const shape of ["rect", "ellipse"] as const) {
+      const frame = document.createElement("x-layout-frame") as LayoutFrameElement;
+      docEl.appendChild(frame);
+      frame.shape = shape;
+      frame.borderColor = "SpotA";
+      frame.borderTint = 100;
+      frame.borderOverprint = true;
+      frame.borderStyle = "none" as never;
+      frame.borderTopWidth = 2;
+      frame.borderRightWidth = 2;
+      frame.borderBottomWidth = 2;
+      frame.borderLeftWidth = 2;
+      frame.layout();
+      expect(frame.hasAttribute("data-overprint")).toBe(false);
+      expect(frame.shadowRoot?.querySelectorAll("[data-overprint]").length ?? 0).toBe(0);
+    }
+  });
+
+  it("P2C-06 & P1C-04: image clears data-overprint when urlLoader resolves null and prefers document colorRegistry", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const image = document.createElement("x-layout-image") as LayoutImageElement;
+    docEl.appendChild(image);
+    const imgPriv = image as unknown as {
+      _url?: string;
+      _colorizeColor?: string;
+      _colorizeTint?: number;
+      _colorizeOverprint?: boolean;
+      _hasRenderedImage: boolean;
+      _cachedResolvedUrlChecked: boolean;
+      _syncHostOverprintAttribute: () => void;
+      _applyColorize: (ctx: unknown, w: number, h: number) => void;
+    };
+    imgPriv._url = "missing.png";
+    imgPriv._colorizeColor = "SpotA";
+    imgPriv._colorizeTint = 100;
+    imgPriv._colorizeOverprint = true;
+    imgPriv._hasRenderedImage = false;
+    imgPriv._cachedResolvedUrlChecked = true;
+    imgPriv._syncHostOverprintAttribute();
+    expect(image.hasAttribute("data-overprint")).toBe(false);
+
+    // P1C-04: custom document colorRegistry is preferred over singleton
+    const customSpy = vi.fn(() => ({ rgb: { r: 255, g: 0, b: 0 }, effectiveTint: 100 }));
+    Object.defineProperty(docEl, "colorRegistry", {
+      configurable: true,
+      value: { ready: true, resolveColorizeSpotRgb: customSpy },
+    });
+    const fakeCtx = {
+      getImageData: () => ({ data: new Uint8ClampedArray([128, 128, 128, 255]) }),
+      putImageData: vi.fn(),
+    };
+    imgPriv._applyColorize(fakeCtx, 1, 1);
+    expect(customSpy).toHaveBeenCalledWith("SpotA", 100);
+  });
+
+  it("P2C-07 & P2C-08: note-band-dom omits data-overprint for zero-width rules/decos and honors injected colorRegistry", async () => {
+    await ColorRegistry.getInstance().init(colorSet);
+    const host = document.createElement("div");
+    const customRegistry = {
+      ready: true,
+      getCSSColor: vi.fn(() => "rgb(10, 20, 30)"),
+    };
+    renderFootnoteAreasToDom({
+      host,
+      areas: [
+        {
+          colLeftMm: 0,
+          colWidthMm: 50,
+          rule: { xMm: 0, yMm: 0, widthMm: 0, weightMm: 1, style: "solid", colorName: "SpotA", tint: 100, overprint: true },
+          blocks: [
+            {
+              footnoteId: "fn-p761",
+              yMm: 1,
+              heightMm: 5,
+              decos: [{ xMm: 0, yMm: 2, widthMm: 0, heightMm: 1, colorName: "SpotA", colorOverprint: true }],
+              glyphs: [
+                {
+                  char: "A",
+                  xMm: 0,
+                  yMm: 1,
+                  widthMm: 2,
+                  inlineStyle: { outline: 0.1, outlineColor: "SpotA" },
+                },
+              ],
+            },
+          ],
+        },
+      ] as never,
+      fnEffText: { fontSize: 4 },
+      fallbackTextStyle: {},
+      datasetAttr: "footnoteArea",
+      originMm: { left: 0, top: 0 },
+      glyphTopRelativeToBlock: true,
+      colorRegistry: customRegistry as never,
+    });
+    expect(host.querySelectorAll('[data-overprint="true"]').length).toBe(0);
+    expect(customRegistry.getCSSColor).toHaveBeenCalled();
+  });
+});

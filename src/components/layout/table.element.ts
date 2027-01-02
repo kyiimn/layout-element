@@ -366,6 +366,11 @@ export class LayoutTableElement extends HTMLElement {
     }
     const areas = buildTableFootnoteGlyphAreas(engine);
     const fnStyles = areaData.metricsEngine.resolveFootnoteEffectiveStyles();
+    const docEl = this.closest?.("x-layout-document") as
+      | { colorRegistry?: unknown; resources?: { colorRegistry?: unknown } }
+      | null
+      | undefined;
+    const colorRegistry = (areaData.resources.colorRegistry ?? docEl?.colorRegistry ?? docEl?.resources?.colorRegistry) as Parameters<typeof renderFootnoteAreasToDom>[0]["colorRegistry"];
     renderFootnoteAreasToDom({
       host,
       areas,
@@ -376,6 +381,7 @@ export class LayoutTableElement extends HTMLElement {
       originMm: areaData.frameContentOffsetMm,
       glyphTopRelativeToBlock: true,
       blockInteractive: true,
+      ...(colorRegistry !== undefined ? { colorRegistry } : {}),
       onBlockCreated: (blkEl, footnoteId) => {
         blkEl.addEventListener('mousedown', (ev: MouseEvent) => {
           const engineNow = this._engine;

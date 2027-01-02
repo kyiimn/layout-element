@@ -398,4 +398,144 @@ describe("canvas outlineColorTint preservation (WU-P8.1-11)", () => {
     expect(strokes).toEqual(["#123456"]);
     expect(fills).toEqual(["#123456"]);
   });
+
+  it("P2C-01: _paintChar italic sets ctx.font to 'normal' and applies 14deg shear once", () => {
+    const el = new LayoutCanvasElement() as unknown as {
+      _paintChar: (...args: unknown[]) => void;
+    };
+    const fonts: string[] = [];
+    const transforms: number[][] = [];
+    const ctx = {
+      save: () => undefined,
+      restore: () => undefined,
+      translate: () => undefined,
+      scale: () => undefined,
+      transform: (...m: number[]) => transforms.push(m),
+      fillText: () => undefined,
+      strokeText: () => undefined,
+      set font(v: string) { fonts.push(v); },
+      get font() { return fonts[fonts.length - 1] ?? ""; },
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineJoin: "miter",
+    };
+    const mockRegistry = {
+      ready: true,
+      getCSSColor: () => "#000000",
+    };
+    const mockEngine = {
+      widthRatio: 1,
+      _getCharVerticalOffset: () => 0,
+      getCharAscentMm: () => 3,
+      _getMissingGlyphSet: () => undefined,
+      isMissingGlyph: () => false,
+      resources: { fontLoader: { getParsedFont: () => null } },
+    };
+    const mockFontLoader = {
+      getFamily: () => "TestFont",
+      getFontFamily: () => "TestFont",
+      getParsedFont: () => null,
+    };
+    el._paintChar(
+      ctx,
+      {
+        kind: "char",
+        char: "A",
+        charOffsetMm: 0,
+        lineLeftMm: 0,
+        lineTopMm: 0,
+        widthMm: 3,
+        fontSizeMm: 4,
+        lineMaxFontSizeMm: 4,
+        runStyle: {
+          inlineStyle: { fontStyle: "italic", fontWeight: 400, color: "[Black]" },
+          textFrame: { textStyle: {}, inheritStyle: {} },
+        },
+      },
+      mockEngine,
+      mockRegistry,
+      96 / 25.4,
+      0,
+      mockFontLoader,
+    );
+    expect(fonts.length).toBeGreaterThan(0);
+    expect(fonts[0]?.startsWith("normal ")).toBe(true);
+    const expectedSkew = -Math.tan((14 * Math.PI) / 180);
+    expect(transforms).toHaveLength(1);
+    expect(transforms[0]?.[2]).toBeCloseTo(expectedSkew, 6);
+  });
+
+  it("P2C-02: _paintChar looks up variable font using raw fontFamilyName and skips synthetic bold strokeText", () => {
+    const el = new LayoutCanvasElement() as unknown as {
+      _paintChar: (...args: unknown[]) => void;
+    };
+    const lookedUpKeys: Array<string | undefined> = [];
+    let strokeCalls = 0;
+    const ctx = {
+      save: () => undefined,
+      restore: () => undefined,
+      translate: () => undefined,
+      scale: () => undefined,
+      transform: () => undefined,
+      fillText: () => undefined,
+      strokeText: () => { strokeCalls += 1; },
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineJoin: "miter",
+    };
+    const mockRegistry = {
+      ready: true,
+      getCSSColor: () => "#000000",
+    };
+    const variableFont = {
+      tables: {
+        fvar: {
+          axes: [{ tag: "wght", minValue: 100, defaultValue: 400, maxValue: 900 }],
+        },
+      },
+    };
+    const mockFontLoader = {
+      getFamily: () => '"MyVarFont", sans-serif',
+      getFontFamily: () => '"MyVarFont", sans-serif',
+      getParsedFont: (name?: string) => {
+        lookedUpKeys.push(name);
+        return name === "MyVarFont" ? variableFont : null;
+      },
+    };
+    const mockEngine = {
+      widthRatio: 1,
+      _getCharVerticalOffset: () => 0,
+      getCharAscentMm: () => 3,
+      _getMissingGlyphSet: () => undefined,
+      isMissingGlyph: () => false,
+      resources: { fontLoader: mockFontLoader },
+    };
+    el._paintChar(
+      ctx,
+      {
+        kind: "char",
+        char: "B",
+        charOffsetMm: 0,
+        lineLeftMm: 0,
+        lineTopMm: 0,
+        widthMm: 3,
+        fontSizeMm: 4,
+        lineMaxFontSizeMm: 4,
+        runStyle: {
+          inlineStyle: { fontFamily: "MyVarFont", fontWeight: 700, color: "[Black]" },
+          textFrame: { textStyle: {}, inheritStyle: {} },
+        },
+      },
+      mockEngine,
+      mockRegistry,
+      96 / 25.4,
+      0,
+      mockFontLoader,
+    );
+    expect(lookedUpKeys).toContain("MyVarFont");
+    expect(strokeCalls).toBe(0);
+  });
 });

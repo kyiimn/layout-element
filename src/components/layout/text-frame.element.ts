@@ -758,6 +758,11 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
     const glyphAreas = buildFootnoteGlyphAreas(model);
     const fnStyles = model.resolveFootnoteEffectiveStyles();
+    const docEl = this.closest?.("x-layout-document") as
+      | { colorRegistry?: unknown; resources?: { colorRegistry?: unknown } }
+      | null
+      | undefined;
+    const colorRegistry = (docEl?.colorRegistry ?? docEl?.resources?.colorRegistry) as Parameters<typeof renderFootnoteAreasToDom>[0]["colorRegistry"];
     renderFootnoteAreasToDom({
       host,
       areas: glyphAreas,
@@ -765,6 +770,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       fallbackTextStyle: model.effectiveTextStyle,
       fallbackInheritStyle: model.inheritStyle,
       datasetAttr: "footnoteArea",
+      ...(colorRegistry !== undefined ? { colorRegistry } : {}),
     });
   }
 

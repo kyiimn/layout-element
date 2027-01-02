@@ -48,6 +48,7 @@ export type FootnoteAreasDomOptions = {
   glyphTopRelativeToBlock?: boolean;
   blockInteractive?: boolean;
   onBlockCreated?: (blkEl: HTMLDivElement, footnoteId: string) => void;
+  colorRegistry?: Parameters<typeof resolveTextOutlineCssColor>[0];
 };
 
 /**
@@ -70,6 +71,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
     glyphTopRelativeToBlock = false,
     blockInteractive = false,
     onBlockCreated,
+    colorRegistry,
   } = options;
   const inheritedDefaultPaint = resolveTextRunPaint(
     undefined,
@@ -226,7 +228,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
             fallbackInheritStyle,
           );
           const outlineCssColor = resolveTextOutlineCssColor(
-            ColorRegistry.getInstance(),
+            colorRegistry ?? ColorRegistry.getInstance(),
             { name: outlinePaint.name, tint: outlinePaint.tint },
           );
           if (outlineCssColor !== undefined) {
